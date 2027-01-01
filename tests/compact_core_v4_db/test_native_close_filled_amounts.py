@@ -227,3 +227,81 @@ class NativeCancelledCloseFilledAmounts(unittest.TestCase):
                 actual_zero_cancel=True,positive_sibling_notional="20",cross_pointer_denied=True,
                 empty_pointer_denied=True,existing_close_unchanged=True,native_duplicate=0),flush=True)
         finally:case.tearDown()
+
+    def test_actual_kr_raw_gross_nonterminating_price_and_corruption(self):
+        import os
+        from datetime import datetime,timezone
+        from trader.execution_state import SemanticActionIdentity
+        from trader.compact_core_v4.settlement_inbox import IsolatedSettlementInbox
+        from trader.compact_core_v4.kr_sell_native_amount import NativeKRSellBook,raw_rows_digest,receive_native_kr_sell
+        from trader.compact_core_v4.custody_refresh import IsolatedCustodyRefresh
+        from trader.compact_core_v4.close_review import FinalBrokerHolding,inspect_final_order_close
+        from trader.compact_core_v4.close_order_review import FinalOrder
+        prior=os.getenv("CC_V4_KR_REPORT_PRICE_BASELINE")=="1"
+        case=original.FinalCancelledOrderClose("test_zero_kr_cancel")
+        case.setUp()
+        try:
+            case.setup_order("KR")
+            self.assertEqual("CASH_REFRESHED_CANCELLED_BUY_NO_ORDER_AUTHORITY",case.apply(0))
+            h,_,_=case.state();scope=case.scope;refresh=IsolatedCustodyRefresh(case.g)
+            self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",refresh.refresh(
+                scope=scope,symbol="A",writer_term=1,expected_revision=h["revision"],previous_snapshot_id=h["snapshot_id"],
+                new_snapshot_id="zero-final",broker_holding=0,broker_orderable=0,verified_fresh_custody=True))
+            # Original fixture physical B plus the actual exact native KR
+            # receive adapter. Gross61 / qty3 is a nonterminating decimal;
+            # broker avg_prvs20 is accepted by original native display rule.
+            # Evidence stores derived 20.33333333, not display20 or gross60.
+            symbol="005930";physical=dict(market="KR",account=case.account,symbol=symbol)
+            with case.engine.begin() as db:
+                db.execute(case.g.custody.update().where(case.g.custody.c.market=="KR",case.g.custody.c.symbol=="B").values(symbol=symbol,holding=5,orderable=5))
+                db.execute(case.g.binding.update().where(case.g.binding.c.market=="KR",case.g.binding.c.symbol=="B").values(symbol=symbol))
+            ident=SemanticActionIdentity("practice",case.account,"KR",scope.epoch,"PB1","life3","SELL:TP1",scope.trading_date)
+            self.assertEqual("RESERVED_NOT_DISPATCH_AUTHORIZED",case.g.reserve_sell(scope=scope,identity=ident,
+                symbol=symbol,attempt_id="raw-sell",client_order_key="raw-key",qty=3,writer_term=1,
+                custody_snapshot_id="snap",verified_fresh_custody=True).status)
+            inbox=IsolatedSettlementInbox(case.g);odno="0000000777"
+            self.assertEqual("ACK_BOUND_NO_DISPATCH",inbox.bind_ack(identity=ident,symbol=symbol,attempt_id="raw-sell",
+                client_key="raw-key",broker_order_no=odno,exchange="KRX",proof_digest="raw-native-ack",authoritative_ack=True))
+            row=dict(pdno=symbol,sll_buy_dvsn_cd="01",ord_qty="3",tot_ccld_qty="3",tot_ccld_amt="61",
+                avg_prvs="20",odno=odno,ord_dt=scope.trading_date.strftime("%Y%m%d"),ord_tmd="100000",market="J",cncl_yn="N")
+            book=NativeKRSellBook(case.account,scope.epoch,scope.trading_date,"kis_authenticated_order_book",
+                True,True,"raw-fixture-book",1,(row,),raw_rows_digest((row,)))
+            d=receive_native_kr_sell(inbox,identity=ident,symbol=symbol,attempt_id="raw-sell",client_key="raw-key",
+                broker_order_no=odno,requested_qty=3,book=book)
+            self.assertEqual("APPLIED",inbox.drain(d));self.assertEqual("APPLIED",inbox.drain(d))
+            with case.engine.connect() as db:
+                h=db.execute(sa.select(case.g.custody).where(case.g._where(case.g.custody,physical))).mappings().one()
+                app=db.execute(sa.select(applications)).mappings().one()
+                ev=db.execute(sa.select(evidence).where(evidence.c.evidence_id==app["last_evidence_id"])).mappings().one()
+            self.assertEqual((3,Decimal(61),Decimal("20.33333333")),(app["applied_qty"],app["applied_notional"],ev["execution_price"]))
+            self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",refresh.refresh(
+                scope=scope,symbol=symbol,writer_term=1,expected_revision=h["revision"],previous_snapshot_id=h["snapshot_id"],
+                new_snapshot_id="raw-final",broker_holding=2,broker_orderable=2,verified_fresh_custody=True))
+            cutoff=datetime.combine(scope.trading_date,datetime.min.time(),tzinfo=timezone.utc)+timedelta(hours=6)
+            balance=FinalBrokerSnapshot(scope,cutoff,"a"*64,True,True,"KRW",Decimal(100),
+                (FinalBrokerHolding("A",0,0),FinalBrokerHolding(symbol,2,2)))
+            orders=FinalOrderSnapshot(scope,cutoff,"b"*64,True,(
+                FinalOrder("A","KRX","original","BUY",3,0,3,0,Decimal(0),"cancel-original"),
+                FinalOrder(symbol,"KRX",odno,"SELL",3,3,0,0,Decimal(61))))
+            def review():
+                return inspect_final_order_close(case.g,scope=scope,expected_holdings=frozenset({"A",symbol}),
+                    day_exit_symbols=frozenset(),buy_gate=case.buy,broker_snapshot=balance,original_orders=orders,
+                    close_cutoff=cutoff,reviewed_at=cutoff+timedelta(seconds=10))
+            good=review();self.assertEqual("ISOLATED_FULL_CLOSE_COMPARISON_CLEAR",good.state,good)
+            self.assertEqual((3,Decimal(61)),(good.native_filled_amounts.sell.filled_qty,good.native_filled_amounts.sell.gross_notional))
+            where=evidence.c.evidence_id==ev["evidence_id"]
+            for bad in (Decimal("999999"),ev["execution_price"]+Decimal("0.00000001")):
+                with case.engine.begin() as db:db.execute(evidence.update().where(where).values(execution_price=bad))
+                try:
+                    changed=review()
+                    self.assertEqual(good.state,changed.state)
+                    if prior:self.assertEqual(good.native_filled_amounts,changed.native_filled_amounts)
+                    else:self.assertIsNone(changed.native_filled_amounts)
+                finally:
+                    with case.engine.begin() as db:db.execute(evidence.update().where(where).values(execution_price=ev["execution_price"]))
+                self.assertEqual(good,review())
+            print("V4_KR_NATIVE_PRICE_CONSISTENCY",dict(prior_false_certificate=prior,
+                raw_gross="61",qty=3,display_price="20",stored_derived_price=str(ev["execution_price"]),
+                exact_notional_unchanged=True,absurd_and_one_ulp_corruption_tested=True,report_unavailable=not prior,
+                existing_close_unchanged=True,native_duplicate=0),flush=True)
+        finally:case.tearDown()

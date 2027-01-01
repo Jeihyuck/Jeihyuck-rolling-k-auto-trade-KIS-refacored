@@ -87,8 +87,17 @@ def _compared_amounts(snapshot, scope, account, matches):
                         or not isinstance(amount, Decimal) or not amount.is_finite() or amount <= 0):
                     return None
                 exact = amount.quantize(quantum)
-                if (exact != amount or exact != original.notional
-                        or (scope.market == "US" and price * original.filled != amount)):
+                if exact != amount or exact != original.notional:
+                    return None
+                # Exact KR native observations derive their compatible
+                # evidence price from original cumulative gross / qty, not
+                # the broker's rounded avg_prvs. The evidence column is
+                # Numeric(24,8); allow only half of its final decimal unit
+                # per share. Never derive/replace the original gross amount.
+                price_difference = abs(price * Decimal(original.filled) - amount)
+                if ((scope.market == "US" and price_difference != 0)
+                        or (scope.market == "KR" and price_difference >
+                            Decimal("0.000000005") * Decimal(original.filled))):
                     return None
                 side = original.side
                 counts[side] += 1
