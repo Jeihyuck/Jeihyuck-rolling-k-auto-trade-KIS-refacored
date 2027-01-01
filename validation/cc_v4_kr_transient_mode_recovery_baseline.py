@@ -21,7 +21,8 @@ from test_kr_session_gate import at
 class Scenario(KRAccountBalanceRefresh):
     def exercise(self,case,owner):
         self.now=at(12,54) if owner=="am" else at(13,20)
-        self.restart(owner)
+        runtime_owner="am" if owner=="am" else "afternoon"
+        self.restart(runtime_owner)
         calls=[];mode=os.environ.get("NONTRADING_EVAL_MODE")
         def source(scope):
             calls.append("fresh")
@@ -39,7 +40,7 @@ class Scenario(KRAccountBalanceRefresh):
         p=self.rt.arm_sell(identity=tp.identity,symbol="005930",attempt_id="pending-tp",
             writer_term=1,custody_snapshot_id=initial["005930"],verified_fresh_quote=True)
         self.assertEqual("FAKE_ACK_LOST",self.rt.dispatch_sell_fake(p,f,verified_fresh_quote=True))
-        self.restart(owner)
+        self.restart(runtime_owner)
         def pending():
             with self.engine.connect() as db:
                 rows=[]
@@ -67,7 +68,7 @@ class Scenario(KRAccountBalanceRefresh):
         out=self.reserve(blocked,"denied",custody_snapshot_id=initial["086280"],verified_fresh_custody=True)
         self.assertEqual(("CUSTODY_UNPROVEN",None,0),(out.status,out.identity,out.qty))
         ev=event_identity(blocked.item)
-        self.restart(owner)
+        self.restart(runtime_owner)
         with self.engine.connect() as c:
             row=c.execute(sa.select(self.rt._inbox.events).filter_by(identity=ev)).mappings().one()
             self.assertEqual(("NO_ORDER","CUSTODY_UNPROVEN"),(row["state"],row["no_order_reason"]))
@@ -85,7 +86,7 @@ class Scenario(KRAccountBalanceRefresh):
         snap=dict(ready.snapshots)["086280"];self.assertNotEqual(initial["086280"],snap)
         self.assertEqual(before["005930"],self.rows()["005930"]);self.assertEqual(before["122630"],self.rows()["122630"])
         self.assertEqual(frozen,pending());self.assertEqual(["fresh",case,"fresh"],calls)
-        self.restart(owner)
+        self.restart(runtime_owner)
         now=self.now
         stop=self.reserve(self.claim("086280",94,2),"fresh-stop",contract=None,verified_stage_state=False,custody_snapshot_id=snap)
         self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",10),(stop.status,stop.qty))
@@ -105,7 +106,7 @@ class Scenario(KRAccountBalanceRefresh):
             book=NativeKRSellBook(self.account,self.scope.epoch,self.scope.trading_date,"kis_authenticated_order_book",
                 True,True,"fixture793",1,(raw,),raw_rows_digest((raw,)))
             d=self.rt.receipts.receive_sell(**args,broker_order_no="0000000521",book=book)
-            self.restart(owner);self.assertEqual("APPLIED",self.rt.receipts.drain_sell(d))
+            self.restart(runtime_owner);self.assertEqual("APPLIED",self.rt.receipts.drain_sell(d))
             self.assertEqual("APPLIED",self.rt.receipts.drain_sell(d))
         with self.engine.connect() as db:
             a=db.execute(sa.select(applications)).mappings().one()
@@ -114,7 +115,7 @@ class Scenario(KRAccountBalanceRefresh):
         self.assertEqual((0,0),(self.rows()["086280"]["holding"],self.rows()["086280"]["orderable"]))
         self.assertEqual(frozen,pending());self.assertEqual(["pending-tp"],f.requests);self.assertEqual(["fresh-stop"],h.requests)
         self.assertEqual(mode,os.environ.get("NONTRADING_EVAL_MODE"))
-        print("KR793_V4_BASELINE "+json.dumps(dict(backend=self.engine.dialect.name,owner=owner,case=case,
+        print("KR793_V4_BASELINE "+json.dumps(dict(backend=self.engine.dialect.name,owner=owner,runtime_owner=runtime_owner,case=case,
             initial_source="VERIFIED",failure=lost.source_status,old_source_invalidated=True,deferred_calls=0,source_calls=len(calls),
             stale_denial=out.status,fresh=ready.source_status,pending_unchanged=True,healthy_qty=10,healthy_gross="940",
             target_fake=1,sibling_fake=1,duplicate=0,actual_orders=0,network=0,explicit_gate_only=True),sort_keys=True),flush=True)

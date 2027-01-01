@@ -82,7 +82,7 @@ jobs:
           python - "$RUNNER_TEMP/kr793.log" <<'PY'
           import json,sys
           rows=[json.loads(l.split("KR793_V4_BASELINE ",1)[1]) for l in open(sys.argv[1]) if l.startswith("KR793_V4_BASELINE ")]
-          assert len(rows)==16 and {x["backend"] for x in rows}=={"sqlite","postgresql"} and {x["owner"] for x in rows}=={"am","pm"}
+          assert len(rows)==16 and {x["backend"] for x in rows}=={"sqlite","postgresql"} and {x["owner"] for x in rows}=={"am","pm"} and all(x["runtime_owner"]==("am" if x["owner"]=="am" else "afternoon") for x in rows)
           assert all(x["old_source_invalidated"] and x["pending_unchanged"] and x["source_calls"]==3 and x["deferred_calls"]==0 and x["healthy_qty"]==10 and x["healthy_gross"]=="940" and x["actual_orders"]==x["network"]==x["duplicate"]==0 and x["target_fake"]==x["sibling_fake"]==1 and x["explicit_gate_only"] for x in rows)
           print("KR793_ACTUAL",len(rows),"explicit source invalidation and fresh protection, not an operating mode transition")
           PY
