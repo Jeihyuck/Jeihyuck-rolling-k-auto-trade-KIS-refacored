@@ -1,0 +1,74 @@
+name: V4 KR balance denial receipt rearm baseline
+on:
+  push:
+    branches: ["validation-cc-v4-kr-balance-denial-receipt-baseline-0101"]
+permissions:
+  contents: read
+jobs:
+  native-kr-buy-drain:
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [0,1]
+        load: [5]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+
+      - name: Exact current and approved predecessor, unchanged runtime
+        run: |
+          set -euo pipefail
+          git diff --exit-code 34278f558d5c350c1ff35ade317386b7a0214cc3 HEAD -- trader migrations
+          git worktree add --detach "$RUNNER_TEMP/kr-balance-old" d232515e7375610fc4e94e9bcbdd788dbb818827
+          cp tests/compact_core_v4_db/test_kr_balance_rearm_current_receipt.py "$RUNNER_TEMP/kr-balance-old/tests/compact_core_v4_db/"
+          git -C "$RUNNER_TEMP/kr-balance-old" diff --exit-code HEAD -- trader migrations
+          cat > "$RUNNER_TEMP/kr-buy-drain-run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          if os.environ["CC_V4_ISOLATED_PG"]=="1":
+              import sqlalchemy as sa
+              engine=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              with engine.connect() as c:
+                  name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+                  assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                  ip=ipaddress.IPv4Address(addr)
+                  assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+                  assert c.execute(sa.text("select count(*) from information_schema.tables where table_schema='public'")).scalar_one()==0
+              engine.dispose()
+          from test_kr_balance_rearm_current_receipt import KRBalanceNativeCurrent
+          suite=unittest.TestSuite([KRBalanceNativeCurrent("test_real_rearm_original_current_partial_and_full_after_restart")])
+          r=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert r.testsRun==1 and not r.skipped and r.wasSuccessful()
+          PY
+
+          run_arm () {
+            DIRECTORY="$1"; EXPECT="$2"
+            (
+              cd "$DIRECTORY"
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="${{ matrix.pg }}" V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_KR_BALANCE_RECEIPT_EXPECT="$EXPECT" python -B "$RUNNER_TEMP/kr-buy-drain-run.py"
+            )
+          }
+          run_arm "$RUNNER_TEMP/kr-balance-old" accept
+          run_arm "$GITHUB_WORKSPACE" reject
