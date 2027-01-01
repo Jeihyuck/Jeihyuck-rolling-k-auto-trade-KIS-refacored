@@ -349,14 +349,14 @@ class IsolatedSettlementInbox:
             reservation=self._check_observation(conn,identity,physical,attempt_id,observation,receiving=True,native_proof=_native_kr_book_proof,body=body)
             row=conn.execute(sa.select(self.g.receipts).where(self.g.receipts.c.digest==digest)).mappings().one_or_none()
             if row is not None and row["state"]=="APPLIED" and row["body"]==body:
-                from .kr_current_receive_claim import current_kind,eligible,claim_for_observation,parameters
+                from .kr_current_receive_claim import current_kind,eligible,current_claim_under_writer
                 # Only an exact current/higher native KR PB1 watermark is
                 # a candidate current claim certificate. Previously APPLIED
                 # lower watermarks and APPLIED drain retain historical audit.
                 if (current_kind(identity,observation) and reservation["filled"]<=observation.cumulative_qty
                         and (not eligible(identity,observation,authoritative_fill)
-                        or conn.execute(sa.select(claim_for_observation(self.g)),
-                            parameters(identity,symbol,attempt_id,observation)).scalar_one() is not True)):
+                        or not current_claim_under_writer(conn,self.g,identity=identity,symbol=symbol,
+                            attempt_id=attempt_id,obs=observation))):
                     raise SettlementConflict("KR_CURRENT_NATIVE_RECEIVE_CLAIM_UNPROVEN")
             if row is None:
                 conn.execute(self.g.receipts.insert().values(**physical,attempt_id=attempt_id,digest=digest,body=body,state="PENDING",
