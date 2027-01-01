@@ -1,0 +1,166 @@
+name: Current account generation custody handoff baseline (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-account-custody-generation-handoff-0102"]
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+        market: [US,KR]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact approved original account generation and native prepared runtime
+        run: |
+          set -euo pipefail
+          git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts
+          test "$(git hash-object validation/test_account_custody_generation_handoff_0102.py)" = 71be43c85158bcf577543306ea7da8ce9f0bc81a
+          test "$(git hash-object validation/test_native_final_send_profile.py)" = 90aa7331a578ca20dbea62876c0f1ec60f3ffc3f
+          test "$(git hash-object validation/validation_native_writer_blocked_transport.py)" = 021a0b8e5e41aa085eea0c52ef83d91765f04f87
+          test "$(git hash-object trader/compact_core_v4/balance_poll.py)" = 5cdc29b2ba2c5efd1d5b04f010524c174c2e5138
+          test "$(git hash-object trader/compact_core_v4/custody_refresh.py)" = 49d976af35ea03e782f0eb2c49931e8597cf859f
+          test "$(git hash-object trader/compact_core_v4/balance_custody_evidence.py)" = e80df891861a8736694d08839093ad9cbed59114
+          test "$(git hash-object trader/compact_core_v4/kr_new_holding_admission.py)" = 3512bfe4e0813d80602e01c62f4025f727c6b7b3
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_protection_gate.py)" = 8e2f149358faeae720c2d72eed10f246d5f9df76
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_lifecycle.py)" = a61a5f48010c98e1485a021ae50fd119c27a7543
+          test "$(git hash-object tests/compact_core_v4_db/test_balance_poll.py)" = 709749436427070492dd9dc0b005e2663100e33f
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Actual natural and controlled per-symbol handoff
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/mutation-run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.IPv4Address(addr)
+                      assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          from test_account_custody_generation_handoff_0102 import BalanceGeneration,KRBalanceGeneration
+          market=os.environ["KRUS_BALANCE_MARKET"]
+          modes=[("natural",i) for i in range(3)]
+          modes += [("controlled-hold",0),("controlled-sell",0),("controlled-stale-sell",0)] if market=="US" else [("controlled-sell",0)]
+          for mode,slot in modes:
+              os.environ["KRUS_BALANCE_HANDOFF_MODE"]=mode;os.environ["KRUS_BALANCE_HANDOFF_SLOT"]=str(slot)
+              reset_disposable()
+              cls,name=(BalanceGeneration,"test_handoff") if market=="US" else (KRBalanceGeneration,"test_handoff_kr")
+              result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([cls(name)]))
+              assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          PY
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/validation" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_SEND_BLOCK_LOAD="${{ matrix.load }}" KRUS_BALANCE_MARKET="${{ matrix.market }}" python -B "$RUNNER_TEMP/mutation-run.py" | tee "$RUNNER_TEMP/balance.log"
+          python - "$RUNNER_TEMP/balance.log" "${{ matrix.market }}" "${{ matrix.load }}" <<'PY'
+          import json,statistics,sys
+          market=sys.argv[2];n=int(sys.argv[3]);marker=market+"_BALANCE_GENERATION_BASELINE "
+          rows=[json.loads(x.split(marker,1)[1]) for x in open(sys.argv[1]) if marker+"{" in x]
+          assert len(rows)==(6 if market=="US" else 4)
+          assert all(r["n"]==n and r["actual_source_callbacks"]==1 and r["economics_verified"] and r["duplicate"]==0 and not r["real_auth"] for r in rows)
+          natural=[r for r in rows if r["mode"]=="natural"];assert len(natural)==3 and {r["slot"] for r in natural}=={0,1,2}
+          assert all(len(r["handoffs"])==n and r["sql"]["writer_lock"]==n+2 for r in rows)
+          def dist(k):
+              a=[r[k] for r in natural];return dict(mean=statistics.mean(a),p95=max(a),raw=a)
+          timing={k:dist(k) for k in ("source_return_to_first_ms","source_return_to_last_ms","first_to_last_ms","whole_ms")}
+          print("ACCOUNT_CUSTODY_GENERATION_SUMMARY "+json.dumps(dict(market=market,n=n,timing=timing,sql=natural[0]["sql"],
+              controlled=[dict(mode=r["mode"],first_to_last_ms=r["first_to_last_ms"],sold_before_release=r["sell_before_tail_release"],
+                  sell_fake=r["sell_fake"],receipts=r["receipts"],sql=r["sql"]) for r in rows if r["mode"]!="natural"])),flush=True)
+          PY
+  original-controls:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact approved original account generation and native prepared runtime
+        run: |
+          set -euo pipefail
+          git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts
+          test "$(git hash-object validation/test_account_custody_generation_handoff_0102.py)" = 71be43c85158bcf577543306ea7da8ce9f0bc81a
+          test "$(git hash-object validation/test_native_final_send_profile.py)" = 90aa7331a578ca20dbea62876c0f1ec60f3ffc3f
+          test "$(git hash-object validation/validation_native_writer_blocked_transport.py)" = 021a0b8e5e41aa085eea0c52ef83d91765f04f87
+          test "$(git hash-object trader/compact_core_v4/balance_poll.py)" = 5cdc29b2ba2c5efd1d5b04f010524c174c2e5138
+          test "$(git hash-object trader/compact_core_v4/custody_refresh.py)" = 49d976af35ea03e782f0eb2c49931e8597cf859f
+          test "$(git hash-object trader/compact_core_v4/balance_custody_evidence.py)" = e80df891861a8736694d08839093ad9cbed59114
+          test "$(git hash-object trader/compact_core_v4/kr_new_holding_admission.py)" = 3512bfe4e0813d80602e01c62f4025f727c6b7b3
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_protection_gate.py)" = 8e2f149358faeae720c2d72eed10f246d5f9df76
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_lifecycle.py)" = a61a5f48010c98e1485a021ae50fd119c27a7543
+          test "$(git hash-object tests/compact_core_v4_db/test_balance_poll.py)" = 709749436427070492dd9dc0b005e2663100e33f
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Original account and coverage fault controls
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/mutation-run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.IPv4Address(addr)
+                      assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          from test_balance_poll import KRAccountBalanceRefresh,USAccountBalanceRefresh
+          from test_us_prepared_protection_gate import PreparedCoverage
+          cases=[(KRAccountBalanceRefresh,n) for n in ("test_account_guard_30_holdings_one_read_each","test_pending_receipt_and_active_buy_remain_symbol_isolated","test_concurrent_fill_revision_missing_and_deferred_no_repair","test_old_account_observation_cannot_refresh_later_symbol")]+[(USAccountBalanceRefresh,n) for n in ("test_us_account_guard_single_identity_read","test_verified_account_snapshot_to_us_hard_stop_and_native_receipt")]+[(PreparedCoverage,"test_source_failure_and_same_time_new_full_roster_fence_old_holds")]
+          for cls,name in cases:
+              reset_disposable()
+              result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([cls(name)]))
+              assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          print("ACCOUNT_CUSTODY_ORIGINAL_CONTROLS",len(cases))
+          PY
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/validation" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 python -B "$RUNNER_TEMP/mutation-run.py" | tee "$RUNNER_TEMP/controls.log"
+          grep -E '^ACCOUNT_CUSTODY_ORIGINAL_CONTROLS 7$' "$RUNNER_TEMP/controls.log"
