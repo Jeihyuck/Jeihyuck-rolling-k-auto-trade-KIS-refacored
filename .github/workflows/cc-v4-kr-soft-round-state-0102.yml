@@ -1,0 +1,125 @@
+name: KR exact independent soft-stop round persistence (validation)
+on:
+  push:
+    branches: ["validation-cc-v4-kr-soft-round-state-0102"]
+permissions:
+  contents: read
+jobs:
+  native-v4:
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [5, 10, 15]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Exact native soft observation and reopen, independent sibling
+        run: |
+          set -euo pipefail
+          test -z "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests scripts migrations)"
+          test "$(git hash-object trader/compact_core_v4/kr_infinite_unit_state.py)" = 1f1aff59fcb4e677fe914ed2923d21acd19b380b
+          test "$(git hash-object trader/compact_core_v4/kr_session_runtime.py)" = 81f8ed2c253e72f057ab21d22463d9765d004d4a
+          test "$(git hash-object trader/compact_core_v4/buy_cash_gate.py)" = f1a7b53a0889cb5e9564c8fee24b0cc92a613deb
+          test "$(git hash-object trader/compact_core_v4/buy_preio_fence.py)" = 937696dbf38d22ba01d6dea87c733e49b762bcec
+          test "$(git hash-object trader/compact_core_v4/buy_settlement_inbox.py)" = 3dda2ce2c42e98c3072597153c0e6c81ba267def
+          test "$(git hash-object trader/compact_core_v4/buy_cash_refresh.py)" = 7004c82ae0f06c61808573ef60785d91afdb1802
+          test "$(git hash-object trader/compact_core_v4/kr_infinite_add.py)" = 30a32e5216deee1ea0fc6fb87b109e0593a052cd
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_infinite_add.py)" = 0a15a0226debb25f61ec5e778c02718dda8d38b4
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_session_runtime.py)" = ced375c19d2ada18d7898e1290f3a80227f64230
+          test "$(git hash-object tests/compact_core_v4_db/test_native_quote_runtime_bridge.py)" = b3a2b73ec6f75c365a0a174db07d923b5cd7999b
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_session_gate.py)" = ecb38f66524b8c538e3df803945b70aade2f516d
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_native_buy_handoff.py)" = f4a8f6853ce30fed306e5169656f10b2f5134cd7
+          test "$(git hash-object validation/test_cc_v4_kodex_prior_unit_profile_0102.py)" = 84d9af99077ac0f276fcbf2a8822bbdcfe146425
+          test "$(git hash-object trader/kr/paper_stop36_policy.py)" = 3d39710867235ff51a806d7d78c338e0ac044c77
+          test "$(git hash-object trader/compact_core_v4/kr_pb1_native_proposal.py)" = e87c2fa32152c468227b8c15dca6fad8d1e4dd28
+          test "$(git hash-object trader/compact_core_v4/kr_session_runtime.py)" = 81f8ed2c253e72f057ab21d22463d9765d004d4a
+          test "$(git hash-object trader/compact_core_v4/durable_decision_inbox.py)" = 9c96a67a5226ec8332101a3c9ae560a70eaf8311
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_session_runtime.py)" = ced375c19d2ada18d7898e1290f3a80227f64230
+          test "$(git hash-object validation/test_v4_kr_soft_round_state_0102.py)" = 63c601aac87d1fd7966221fcd963b916f8147834
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+
+          cat > "$RUNNER_TEMP/run.py" <<'PY'
+          import os,sys,unittest,ipaddress,json,io,contextlib
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,host,port=c.execute(sa.text("select current_database(),current_user,inet_server_addr()::text,inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.ip_interface(host).ip;assert ip.version==4 and (ip.is_private or ip.is_loopback)
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          def run(test):
+              reset_disposable()
+              result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([test]))
+              assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+
+          from test_v4_kr_soft_round_state_0102 import NativeSoftState
+          run(NativeSoftState("test_state"))
+          PY
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/validation" GITHUB_ACTIONS=true V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 KODEX_LOAD=${{ matrix.n }} KODEX_MODE=plain python -B "$RUNNER_TEMP/run.py" 2>&1 | tee "$RUNNER_TEMP/profile.log"
+          test "$(grep -c 'V4_KR_SOFT_OBS {' "$RUNNER_TEMP/profile.log")" = 5
+          test "$(grep -c 'V4_KR_SOFT_STATE {' "$RUNNER_TEMP/profile.log")" = 1
+  original-da:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original persistence and fake order lineage
+        run: |
+          set -euo pipefail
+          test -z "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests scripts migrations)"
+          v4="$PWD"; da="$RUNNER_TEMP/da"
+          git worktree add --detach "$da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git hash-object "$da/trader/kr/paper_stop36_policy.py")" = 3d39710867235ff51a806d7d78c338e0ac044c77
+          test "$(git hash-object "$da/trader/pb1_engine.py")" = fee878c4333fa162957da17343cb6cde6bfc9a7c
+          test "$(git hash-object "$da/trader/reconcile_kis.py")" = b43816a03812e76fc25d9e3e4b5ec2109c8c3958
+          test "$(git hash-object "$da/tests/kr/test_kr257_paper_stop36_e2e.py")" = 5551ab99ec78024ace69daa691170d1d4e5f4f1f
+          test "$(git hash-object "$da/tests/kr/test_pr144_pb1_ambiguous_order_paths.py")" = d0ae97f8da868799d02e9da843048939716b9275
+          test "$(git hash-object validation/test_da_kr_soft_round_state_0102.py)" = 6596c7982b6b03e6c5f6e476d558f84328842f8d
+          python -m pip install -r "$da/requirements.txt"
+          python -m pip install pytest SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+          cat > "$RUNNER_TEMP/pytest_guard.py" <<'PY'
+          import sys
+          def guard(event,args):
+              if event in ("socket.connect","socket.getaddrinfo","subprocess.Popen","os.system"):
+                  raise RuntimeError("isolated fixture forbids external I/O and process launch")
+          sys.addaudithook(guard)
+          import pytest
+          raise SystemExit(pytest.main(sys.argv[1:]))
+          PY
+          (cd "$da"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$da:$da/tests/kr" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 PYTHON_DOTENV_DISABLED=1 python -B "$RUNNER_TEMP/pytest_guard.py" -q -s tests/kr/test_kr257_paper_stop36_e2e.py "$v4/validation/test_da_kr_soft_round_state_0102.py") 2>&1 | tee "$RUNNER_TEMP/da.log"
+          test "$(grep -c '^DA_KR_SOFT_OBS ' "$RUNNER_TEMP/da.log")" = 4
+          test "$(grep -c '^DA_KR_SOFT_STATE ' "$RUNNER_TEMP/da.log")" = 1
+          grep -E '8 passed' "$RUNNER_TEMP/da.log"
