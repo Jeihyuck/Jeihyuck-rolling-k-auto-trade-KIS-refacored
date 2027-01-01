@@ -26,6 +26,7 @@ BIND=dict(market="KR",env="practice",account=ACCOUNT,epoch=EPOCH,date=str(DAY),s
 def canonical(x):return json.dumps(x,sort_keys=True,separators=(",",":"),allow_nan=False,ensure_ascii=True)
 def digest(x):return hashlib.sha256(canonical(x).encode()).hexdigest()
 def bytes_sha(x):return hashlib.sha256(x).hexdigest()
+def uuid4_hex(x):return type(x) is str and re.fullmatch("[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}",x) is not None
 def guard(e,a):
     if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external transport/process")
 sys.addaudithook(guard)
@@ -101,7 +102,7 @@ class FakeOrigin:
         assert method=="GET" and url.endswith("/quotations/inquire-time-itemchartprice")
         assert headers["tr_id"]=="FHKST03010200" and set(headers).issubset({"tr_id","tr_cont","accept","Connection"})
         assert params["fid_input_iscd"]==x["symbol"] and params["fid_input_hour_1"]==x["cursor"]
-        assert params["fid_cond_mrkt_div_code"]=="J" and timeout
+        assert params=={"fid_cond_mrkt_div_code":"J","fid_input_iscd":x["symbol"],"fid_input_hour_1":x["cursor"],"fid_pw_data_incu_yn":"Y","fid_etc_cls_code":""} and timeout
         resp=x.get("reuse") or FakeResponse(x["body"])
         # Stamp two DISTINCT clock domains at actual fake return, before
         # original client's parsing. Simulated clock was supplied at call.
@@ -112,15 +113,16 @@ class FakeOrigin:
         self.objects.append(resp)
         self.calls.append((x["symbol"],x["cursor"],x["kind"]))
         entry=dict(binding=BIND,symbol=x["symbol"],cursor=x["cursor"],wire_order=len(self.arrivals)+1,
-                   tr_id=headers["tr_id"],method=method,native_path=url.split("/quotations/")[-1],request_market=params["fid_cond_mrkt_div_code"],
+                   tr_id=headers["tr_id"],method=method,native_path=url.split("/quotations/")[-1],request_market=params["fid_cond_mrkt_div_code"],request_fields=dict(params),
                    actual_http_status=resp.status_code,raw_body=copy.deepcopy(resp.body),raw_body_digest=digest(resp.body),
-                   host_receipt_utc=host_utc.isoformat(),host_monotonic_ns=host_mono,simulated_receipt_at=self.virtual_now.isoformat(),
+                   host_receipt_utc=host_utc.isoformat(),host_monotonic_ns=host_mono,host_clock_domain="CI_HOST_UTC_MONOTONIC",simulated_receipt_at=self.virtual_now.isoformat(),simulated_clock_domain="SYNTHETIC_KRX_FIXTURE",
                    synthetic=True,broker_authenticated=False,order_authority=False,kind=x["kind"],fresh_fake_response_identity=fresh_object)
         if x["kind"]=="owner-lost":self.active=False;self.generation="synthetic-retired-generation"
         self.arrivals.append(entry);self.pending=(resp,entry)
         return resp
     def read(self,code,now,body,kind="forward",reuse=None,cursor=None):
         assert self.pending is None
+        if not self.current():return "SOURCE_OWNER_FENCED_BEFORE_GET",None,None,None
         cursor=cursor or now.strftime("%H%M%S")
         self.virtual_now=now;self.request=dict(symbol=code,cursor=cursor,kind=kind,body=body,reuse=reuse)
         before=len(self.calls);started=self.current()
@@ -134,7 +136,7 @@ class FakeOrigin:
             if not started or not self.current():return "SOURCE_OWNER_FENCED",e,out,resp
             if not e["fresh_fake_response_identity"]:return "REUSED_FAKE_RESPONSE_OBJECT",e,out,resp
             if out is None or e["actual_http_status"]!=200 or e["raw_body"].get("rt_cd")!="0":return "NATIVE_CLIENT_REJECTED",e,out,resp
-            if type(rid) is not str or re.fullmatch("[0-9a-f]{32}",rid) is None or rid in self.ids:return "NATIVE_RESPONSE_ID_UNPROVEN",e,out,resp
+            if not uuid4_hex(rid) or rid in self.ids:return "NATIVE_RESPONSE_ID_UNPROVEN",e,out,resp
             self.ids.add(rid)
             rows=e["raw_body"].get("output2")
             if type(rows) is not list or not rows or len(rows)>30 or not all(row_shape(r,code) for r in rows):return "RAW_NATIVE_SCOPE_OR_SHAPE_UNPROVEN",e,out,resp
@@ -273,6 +275,10 @@ def capture():
         assert status=="SIMULATED_SOURCE_CLOCK_REGRESSION";adverse.append(("simulated-clock-regression",status))
         fenced=Stream("790023");status,*_=run(fenced,[0],OPEN+timedelta(minutes=1,seconds=1),"owner-lost")
         assert status=="SOURCE_OWNER_FENCED" and not fenced.records;adverse.append(("owner-lost-after-return",status))
+        count=len(origin.calls)
+        denied=origin.read(fenced.code,OPEN+timedelta(minutes=2,seconds=1),get_rows(fenced.code,[1,0]),"owner-already-retired")
+        assert denied==("SOURCE_OWNER_FENCED_BEFORE_GET",None,None,None) and len(origin.calls)==count
+        adverse.append(("owner-retired-before-read",denied[0]))
         # Unrelated exact original source from earlier forward roster retained.
         assert all(len(st.records)==46 and not st.blocked for st in streams.values())
         assert len(origin.calls)==len(origin.rate_calls) and len(origin.arrivals)==len(origin.calls)
@@ -299,6 +305,21 @@ def verify():
     scope=Scope("KR",ACCOUNT,DAY,EPOCH);worker=IsolatedOwnedNativeMinuteEntry.__new__(IsolatedOwnedNativeMinuteEntry)
     worker._scope=scope;worker._source=SOURCE;worker._open=OPEN;worker._close=CLOSE
     old_by={x["code"]:x for x in original["vectors"]};seen_ids=set();all_receipts=[]
+    def verify_receipt(receipt,code,i):
+        synthetic=OPEN+timedelta(minutes=i+1,seconds=1)
+        assert receipt["binding"]==BIND and receipt["symbol"]==code and receipt["tr_id"]=="FHKST03010200" and receipt["method"]=="GET" and receipt["request_market"]=="J"
+        assert receipt["native_path"]=="inquire-time-itemchartprice" and receipt["request_fields"]=={"fid_cond_mrkt_div_code":"J","fid_input_iscd":code,"fid_input_hour_1":synthetic.strftime("%H%M%S"),"fid_pw_data_incu_yn":"Y","fid_etc_cls_code":""}
+        assert receipt["synthetic"] is True and receipt["broker_authenticated"] is False and receipt["order_authority"] is False and receipt["kind"]=="forward"
+        assert receipt["fresh_fake_response_identity"] is True and receipt["qualified_shape"] is True and receipt["actual_http_status"]==200 and receipt["raw_body"]["rt_cd"]=="0"
+        assert uuid4_hex(receipt["response_id"]) and receipt["raw_body_digest"]==digest(receipt["raw_body"])
+        assert receipt["host_clock_domain"]=="CI_HOST_UTC_MONOTONIC" and receipt["simulated_clock_domain"]=="SYNTHETIC_KRX_FIXTURE" and type(receipt["host_monotonic_ns"]) is int and receipt["host_monotonic_ns"]>0
+        assert type(receipt["host_receipt_utc"]) is str and receipt["host_receipt_utc"].endswith("+00:00")
+        host=datetime.fromisoformat(receipt["host_receipt_utc"]);assert host.utcoffset()==timedelta(0) and host.date()!=DAY
+        assert receipt["simulated_receipt_at"]==synthetic.isoformat() and receipt["cursor"]==synthetic.strftime("%H%M%S")
+        native=receipt["raw_body"]["output2"];assert type(native) is list and len(native)==min(30,i+1) and all(row_shape(r,code) for r in native)
+        assert [stamp(r) for r in native]==[OPEN+timedelta(minutes=j) for j in range(i,max(-1,i-30),-1)]
+        assert receipt["parsed_digest"]==digest(parsed_rows(receipt["raw_body"],receipt["response_id"]))
+        return native
     for x in new["vectors"]:
         code=x["code"];old=old_by[code];w=origin["symbols"][code]
         assert digest(w)==x["forward_origin_digest"] and w["binding"]==BIND and len(w["records"])==len(w["receipts"])==46
@@ -311,9 +332,10 @@ def verify():
         raw_records=[]
         for i,(rec,receipt) in enumerate(zip(w["records"],w["receipts"])):
             all_receipts.append(receipt)
+            native=verify_receipt(receipt,code,i)
             assert receipt["binding"]==BIND and receipt["symbol"]==code and receipt["tr_id"]=="FHKST03010200" and receipt["method"]=="GET" and receipt["request_market"]=="J"
             assert receipt["fresh_fake_response_identity"] and receipt["qualified_shape"] and receipt["actual_http_status"]==200 and receipt["raw_body"]["rt_cd"]=="0"
-            rid=receipt["response_id"];assert re.fullmatch("[0-9a-f]{32}",rid) and rid not in seen_ids;seen_ids.add(rid)
+            rid=receipt["response_id"];assert uuid4_hex(rid) and rid not in seen_ids;seen_ids.add(rid)
             assert receipt["raw_body_digest"]==digest(receipt["raw_body"])
             native=receipt["raw_body"]["output2"];assert 1<=len(native)<=30 and all(row_shape(r,code) for r in native) and len({stamp(r) for r in native})==len(native)
             assert receipt["parsed_digest"]==digest(parsed_rows(receipt["raw_body"],rid))
@@ -354,7 +376,21 @@ def verify():
     b=NativeMinuteBatch(scope,"790001",SOURCE,GEN,None,tuple(r for _,r in rows),True,True)
     status,bars=worker._make_bars(_Symbol(),"790001",b,NOW+timedelta(seconds=1))
     assert status in {"MINUTE_REBUILD_REQUIRED","MINUTE_SOURCE_UNVERIFIED"} and bars is None,(status,bars)
-    print("KR_FORWARD_V4_SOURCE_PURE",canonical(dict(cohort=COHORT,source_records=460,actual_851_pure_full_batches=10,late_original_raw_records=46,late_851_status=status,late_adversarial_flags_only=True,original_source_auth=False,queue_or_order_authority=False,adverse=origin["adverse"])))
+    # Independent verifier must deny even coherent re-digested metadata;
+    # caller hash alone is not accepted fixture-origin evidence.
+    first_code=new["vectors"][0]["code"];w=origin["symbols"][first_code];tamper=[]
+    for label,fn in (("native-path",lambda r:r.update(native_path="foreign-endpoint")),("request-scope",lambda r:r["request_fields"].update(fid_input_iscd="999999")),
+                   ("synthetic-marker",lambda r:r.update(synthetic=False)),("auth-marker",lambda r:r.update(broker_authenticated=True)),("order-marker",lambda r:r.update(order_authority=True)),
+                   ("uuid-version",lambda r:r.update(response_id="0"*32)),("host-mono-type",lambda r:r.update(host_monotonic_ns="1")),("host-clock-domain",lambda r:r.update(host_clock_domain="SYNTHETIC_KRX_FIXTURE")),
+                   ("raw-page-order",lambda r:r["raw_body"]["output2"].reverse())):
+        changed=copy.deepcopy(w);receipt=changed["receipts"][1];fn(receipt)
+        receipt["raw_body_digest"]=digest(receipt["raw_body"]);receipt["parsed_digest"]=digest(parsed_rows(receipt["raw_body"],receipt["response_id"]))
+        coherent_digest=digest(changed);assert coherent_digest!=new["vectors"][0]["forward_origin_digest"]
+        try:verify_receipt(receipt,first_code,1)
+        except AssertionError:tamper.append(label)
+        else:raise AssertionError("coherent receipt metadata accepted "+label)
+    assert len(tamper)==9
+    print("KR_FORWARD_V4_SOURCE_PURE",canonical(dict(cohort=COHORT,source_records=460,actual_851_pure_full_batches=10,late_original_raw_records=46,late_851_status=status,late_adversarial_flags_only=True,independent_coherent_tamper_denied=tamper,original_source_auth=False,queue_or_order_authority=False,adverse=origin["adverse"])))
 
 if MODE=="capture":capture()
 elif MODE=="verify":verify()
