@@ -1,6 +1,7 @@
 """Candidate narrowed #705 active joint proof, actual isolated native source.
 No live transport, operating DB or authority. Original baseline stays separate."""
 import copy,json,os,sys,unittest
+from copy import deepcopy
 from unittest.mock import patch
 from trader.execution_state import SemanticActionIdentity
 from trader.us.infinite.risk_adapter import effective_regime
@@ -284,6 +285,7 @@ class SettledNativeRiskOff(source.BridgeFixture,unittest.TestCase):
             obs=us.receipt(ident,client,broker,"BUY",4,q,"52.95")
             d=self.runtime.receipts.receive(identity=ident,symbol="TQQQ",attempt_id="tq",observation=obs,authoritative_fill=True)
             self.assertEqual("APPLIED",self.runtime.receipts.drain(d))
+        full_digest=d
         with self.engine.connect() as db:
             cash=db.execute(sa.select(self.buy.cash).where(self.buy.cash.c.market=="US")).mappings().one()
             custody=db.execute(sa.select(self.g.custody).where(self.g.custody.c.market=="US",self.g.custody.c.symbol=="TQQQ")).mappings().one()
@@ -316,12 +318,61 @@ class SettledNativeRiskOff(source.BridgeFixture,unittest.TestCase):
         tables=(self.g.actions,self.g.attempts,self.buy.reserved,self.g.ack_bindings,self.g.dispatch_journal,self.g.receipts,self.buy.tqqq_cycle_state,self.buy.cash,self.g.custody,applications,evidence)
         def snapshot():
             with self.engine.connect() as db:return [list(map(dict,db.execute(sa.select(t).order_by(*list(t.primary_key.columns))).mappings())) for t in tables]
-        before=snapshot()
-        out=self.runtime.reserve_tqqq_native_tp(c,native=native,holdings=h,verified_quote_owner=True,max_quote_age=timedelta(seconds=5),
-            attempt_id="next-day-risk-off",writer_term=1,custody_snapshot_id="snap2",verified_fresh_custody=True,buy_witness=w,max_cash_age=timedelta(seconds=20))
-        self.assertEqual("TQQQ_NATIVE_JOINT_HOLD_RECORDED",out.status)
-        self.assertEqual(("NO_ORDER","US_TQQQ_NATIVE_RISK_OFF_BLOCK_BOTH",None),(self.event(c)["state"],self.event(c)["no_order_reason"],self.event(c)["coverage_proof"]))
+        before=snapshot();old_event=dict(self.event(c))
+        def attempt():
+            return self.runtime.reserve_tqqq_native_tp(c,native=native,holdings=h,verified_quote_owner=True,max_quote_age=timedelta(seconds=5),
+                attempt_id="next-day-risk-off",writer_term=1,custody_snapshot_id="snap2",verified_fresh_custody=True,buy_witness=w,max_cash_age=timedelta(seconds=20)).status
+        def denied():
+            self.assertNotEqual("TQQQ_NATIVE_JOINT_HOLD_RECORDED",attempt())
+            self.assertEqual(old_event,dict(self.event(c)))
+        g=self.g;rec=g.receipts
+        extra=dict(market="US",account=self.account,symbol="TQQQ",attempt_id="tq",digest="e"*64,body={},state="APPLIED")
+        with self.engine.begin() as db:db.execute(rec.insert().values(**extra))
+        if os.getenv("TQQQ705_HISTORY_BEFORE")=="1":
+            self.assertEqual("TQQQ_NATIVE_JOINT_HOLD_RECORDED",attempt())
+            self.assertEqual(("NO_ORDER","US_TQQQ_NATIVE_RISK_OFF_BLOCK_BOTH"),(self.event(c)["state"],self.event(c)["no_order_reason"]))
+            self.assertEqual(1,self.count(self.buy.reserved))
+            print("TQQQ705_PRIOR_FALSE_HISTORY "+canonical(dict(extra_malformed_same_attempt=True,false_no_order=True,previous_buy=4,new_orders=0)))
+            return
+        denied()
+        with self.engine.begin() as db:db.execute(rec.delete().where(rec.c.digest==extra["digest"]))
         self.assertEqual(before,snapshot())
-        print("TQQQ705_VALID_HISTORY "+canonical(dict(previous_buy=4,holding=33,prior_cash_released=True,current="NO_ORDER",unchanged_all_economic_state=True,new_orders=0)))
+        # Genuine original retained receipt, then coherent wrong-scope or
+        # amount/digest contradiction. No replacement economics or repair.
+        with self.engine.connect() as db:
+            original=dict(db.execute(sa.select(rec).where(rec.c.attempt_id=="tq",rec.c.digest==full_digest)).mappings().one())
+        badbody=deepcopy(original["body"]);badbody["observation"]["execution_price"]="53.01"
+        with self.engine.begin() as db:db.execute(rec.update().where(rec.c.digest==full_digest).values(body=badbody))
+        denied()
+        with self.engine.begin() as db:db.execute(rec.update().where(rec.c.digest==full_digest).values(body=original["body"]))
+        from trader.compact_core_v4.settlement_inbox import _digest
+        badbody=deepcopy(original["body"]);badbody["observation"]["account_scope"]="foreign"
+        new_digest=_digest(badbody)
+        with self.engine.begin() as db:db.execute(rec.insert().values(**(original|{"digest":new_digest,"body":badbody})))
+        denied()
+        with self.engine.begin() as db:db.execute(rec.delete().where(rec.c.digest==new_digest))
+        self.assertEqual(before,snapshot())
+        mutations=(
+            (g.actions,g.actions.c.action_key==ident.action_key,{"cumulative_filled_qty":3}),
+            (g.attempts,g.attempts.c.attempt_id=="tq",{"cumulative_filled_qty":3}),
+            (self.buy.reserved,self.buy.reserved.c.attempt_id=="tq",{"filled_qty":3}),
+            (g.dispatch_journal,g.dispatch_journal.c.attempt_id=="tq",{"status":"FAKE_UNPROVEN"}),
+            (g.dispatch_journal,g.dispatch_journal.c.attempt_id=="tq",{"snapshot_id":"wrong"}),
+            (applications,applications.c.client_order_key==client,{"applied_notional":Decimal("212.80")}),
+            (evidence,sa.and_(evidence.c.client_order_key==client,evidence.c.confirmed_cumulative_qty==4),{"execution_price":Decimal("53.01")}),
+        )
+        for table,where,fields in mutations:
+            with self.engine.begin() as db:
+                saved=dict(db.execute(sa.select(table).where(where)).mappings().one());db.execute(table.update().where(where).values(**fields))
+            denied()
+            with self.engine.begin() as db:db.execute(table.update().where(where).values(**{k:saved[k] for k in fields}))
+            self.assertEqual(before,snapshot())
+        # A genuinely unrelated physical account is not our retained actor.
+        with self.engine.begin() as db:db.execute(rec.insert().values(**(extra|{"account":"foreign","attempt_id":"foreign"})))
+        before_foreign=snapshot()
+        self.assertEqual("TQQQ_NATIVE_JOINT_HOLD_RECORDED",attempt())
+        self.assertEqual(("NO_ORDER","US_TQQQ_NATIVE_RISK_OFF_BLOCK_BOTH",None),(self.event(c)["state"],self.event(c)["no_order_reason"],self.event(c)["coverage_proof"]))
+        self.assertEqual(before_foreign,snapshot())
+        print("TQQQ705_VALID_HISTORY "+canonical(dict(previous_buy=4,holding=33,prior_cash_released=True,current="NO_ORDER",unchanged_all_economic_state=True,new_orders=0,corruptions_denied=10,foreign_unchanged=True)))
 
 if __name__=="__main__":unittest.main(verbosity=2)

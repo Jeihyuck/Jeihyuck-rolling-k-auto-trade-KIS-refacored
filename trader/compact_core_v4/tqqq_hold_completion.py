@@ -42,6 +42,8 @@ def _risk_off_unresolved_query(runtime,claim,account,physical):
         return sa.and_(*terms)
     def terminal_reservation(table):
         return sa.exists(sa.select(1).select_from(joined).where(scope,valid_attempt,matches(table))).correlate(table)
+    def has_receipt(table):
+        return sa.exists(sa.select(1).select_from(rec).where(g._where(rec,physical),rec.c.attempt_id==table.c.attempt_id,rec.c.state=="APPLIED")).correlate(table)
     def linked(side):
         rb=sa.exists(sa.select(1).select_from(buy).where(matches(buy))).correlate(t,a)
         rs=sa.exists(sa.select(1).select_from(sell).where(matches(sell))).correlate(t,a)
@@ -64,8 +66,8 @@ def _risk_off_unresolved_query(runtime,claim,account,physical):
         sa.exists(sa.select(1).select_from(a).where(scope,sa.or_(a.c.action_state.notin_(terminal_actions),a.c.claim_conflicts!=0,
             ~sa.exists(sa.select(1).select_from(t).where(t.c.action_key==a.c.action_key)).correlate(a)))),
         sa.exists(sa.select(1).select_from(joined).where(scope,sa.or_(t.c.attempt_state.notin_(terminal_attempts),t.c.authoritative.is_not(True)))),
-        sa.exists(sa.select(1).select_from(sell).where(g._where(sell,physical),~terminal_reservation(sell))),
-        sa.exists(sa.select(1).select_from(buy).where(g._where(buy,physical),~terminal_reservation(buy))),
+        sa.exists(sa.select(1).select_from(sell).where(g._where(sell,physical),sa.or_(~terminal_reservation(sell),sa.and_(sell.c.filled>0,~has_receipt(sell))))),
+        sa.exists(sa.select(1).select_from(buy).where(g._where(buy,physical),sa.or_(~terminal_reservation(buy),sa.and_(buy.c.filled_qty>0,~has_receipt(buy))))),
         sa.exists(sa.select(1).select_from(ack).where(g._where(ack,physical),~valid_ack)),
         sa.exists(sa.select(1).select_from(rec).where(g._where(rec,physical),sa.or_(rec.c.state!="APPLIED",~valid_receipt))),
         sa.exists(sa.select(1).select_from(j.join(a,j.c.action_key==a.c.action_key)).where(scope,sa.or_(
@@ -173,7 +175,10 @@ def complete_protection_only_hold(runtime,claim,*,native,state,position,prior,de
     try:
         # Pure query construction outside the account writer. Every result is
         # still read in the fresh locked transaction; no row/evidence cache.
-        unresolved=_risk_off_unresolved_query(runtime,claim,account,custody_key) if risk_off else None
+        if risk_off:
+            from .tqqq_risk_off_history import risk_off_history_proven
+            unresolved=_risk_off_unresolved_query(runtime,claim,account,custody_key)
+        else:unresolved=None
         with inbox.engine.begin() as db:
             # Match the reservation lock order: lane, account writer, custody.
             owner=inbox._lock(db,key)
@@ -237,7 +242,7 @@ def complete_protection_only_hold(runtime,claim,*,native,state,position,prior,de
                     a.c.strategy_owner=="TQQQ_INFINITE",sa.or_(a.c.active_attempt_id.is_not(None),
                     a.c.action_state.in_(("IN_FLIGHT","UNCERTAIN")))).limit(1)).first():
                 return False
-            if risk_off and db.execute(unresolved).scalar_one() is not False:return False
+            if risk_off and (db.execute(unresolved).scalar_one() is not False or not risk_off_history_proven(db,runtime,custody_key)):return False
             if first_exit(db,g,scope=claim.scope,cycle=state.cycle_id,
                           outcomes=runtime._sell.outcomes,events=inbox.events)!=prior:return False
             e=inbox.events
