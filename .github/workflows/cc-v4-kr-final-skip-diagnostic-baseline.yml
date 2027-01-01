@@ -1,0 +1,88 @@
+name: KR #777 original final-skip diagnostic and current native protection reason (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-kr-final-skip-diagnostic-baseline-0102"]
+permissions:
+  contents: read
+jobs:
+  original-and-v4:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original and approved source, disposable PG
+        run: |
+          set -euo pipefail
+          test -z "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests)"
+          git worktree add --detach "$RUNNER_TEMP/da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git -C "$RUNNER_TEMP/da" hash-object tests/kr/test_kr_tp_block_diagnostic_20261230.py)" = 96c1ee3505fb29066cf1edcbbdcf50ddd096758b
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_session_runtime.py)" = ced375c19d2ada18d7898e1290f3a80227f64230
+          test "$(git hash-object trader/compact_core_v4/kr_pb1_native_proposal.py)" = e87c2fa32152c468227b8c15dca6fad8d1e4dd28
+          test "$(git hash-object trader/compact_core_v4/kr_session_runtime.py)" = 81f8ed2c253e72f057ab21d22463d9765d004d4a
+          test "$(git hash-object trader/compact_core_v4/durable_decision_inbox.py)" = 9c96a67a5226ec8332101a3c9ae560a70eaf8311
+          test "$(git hash-object trader/compact_core_v4/order_activity_review.py)" = 7f15bbbcb546576d5c6fa823bc6a4411b38e29a8
+          python -m pip install -r "$RUNNER_TEMP/da/requirements.txt"
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 pytest
+          mkdir -p "$RUNNER_TEMP/timestamp-font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/timestamp-font" python -c 'import matplotlib.font_manager'
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+      - name: Original actual #777 durable final-skip BLOCK vs hold
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/da"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" MPLCONFIGDIR="$RUNNER_TEMP/timestamp-font" PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 python -B - <<'PY'
+          import sys,os,pytest
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("NO_EXTERNAL_IO")
+          sys.addaudithook(guard)
+          raise SystemExit(pytest.main(["-q","tests/kr/test_kr_tp_block_diagnostic_20261230.py",
+              "--junitxml="+os.environ["HOME"]+"/kr777-original.xml"]))
+          PY
+          python - "$RUNNER_TEMP/kr777-original.xml" <<'PY'
+          import xml.etree.ElementTree as E,sys
+          c=E.parse(sys.argv[1]).findall(".//testcase")
+          assert len(c)==5 and all(not any(x.find(n) is not None for n in ("failure","error","skipped")) for x in c)
+          print("KR777_DA_ORIGINAL",5,"actual original final skip BLOCK high/low, genuine hold, unknown quote, funnel")
+          PY
+          test -z "$(git diff HEAD -- trader migrations tests scripts)"
+      - name: Actual current pending native TP lost ACK and durable reason after reopen
+        run: |
+          set -euo pipefail
+          for pg in 0 1; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" MPLCONFIGDIR="$RUNNER_TEMP/timestamp-font" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG="$pg" python -B validation/cc_v4_kr_final_skip_diagnostic_baseline.py Baseline.test_current_durable_reason | tee -a "$RUNNER_TEMP/kr777.log"
+          done
+          python - "$RUNNER_TEMP/kr777.log" <<'PY'
+          import json,sys
+          rows=[json.loads(l.split("KR777_V4_BASELINE ",1)[1]) for l in open(sys.argv[1]) if l.startswith("KR777_V4_BASELINE ")]
+          assert len(rows)==2 and {x["backend"] for x in rows}=={"sqlite","postgresql"}
+          assert all(len(x["cases"])==6 and x["initial_pending_unchanged"] and x["actual_orders"]==x["network"]==x["duplicate"]==0 and x["target_fake"]==x["sibling_fake"]==1 for x in rows)
+          assert all(all(v["status"]==v["durable_reason"] and v["qty"]==0 and not v["authority"] for v in x["cases"]) for x in rows)
+          print("KR777_ACTUAL",len(rows),"six current reasons each, original pending unchanged and separate sibling protection")
+          PY
+          test -z "$(git diff HEAD -- trader migrations tests scripts)"
