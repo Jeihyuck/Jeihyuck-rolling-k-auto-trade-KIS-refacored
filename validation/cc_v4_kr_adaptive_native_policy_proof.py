@@ -129,19 +129,32 @@ def validate():
         def __init__(self,e,name,expected_digest=None):
             self.guard=RLock();self.store=SharedQuoteStore();self.owner=GEN;self.term=TERM
             self.policy=name;self.revision=e["revision"];self.expected_digest=expected_digest or digest(e)
+            self.raw_quote_digest=digest(e["source_row"]["quote"]);self.raw_quote_sequence=1;self.synthetic_clock_delta=timedelta(0)
             self.q=normalized_quote(e["source_row"])
             assert self.store.activate(scope,QUOTE_SOURCE,GEN,TERM)
             if self.q is not None:assert self.store.publish(self.q)
         def current(self,e,name,q,now):
-            actual_digest=digest(e)
+            actual_digest=digest(e);raw_digest=digest(e["source_row"]["quote"])
             with self.guard:
                 return (self.owner==GEN and self.term==TERM and self.policy==name and self.revision==e["revision"]
-                        and self.expected_digest==actual_digest and q is not None and self.store.read(scope,QUOTE_SOURCE,e["source_row"]["code"],now=now,
+                        and self.expected_digest==actual_digest and self.raw_quote_digest==raw_digest and q is not None and self.raw_quote_sequence==q.event.sequence and self.store.read(scope,QUOTE_SOURCE,e["source_row"]["code"],now=now,
                         max_source_age=timedelta(seconds=15),max_observed_age=timedelta(seconds=15),require_two_sided=True,require_exchange_clock=True)==q)
         def newer_quote(self,e):
             with self.guard:
                 x=copy.deepcopy(e["source_row"]);x["quote"]["ask"]+=50;x["quote"]["last"]+=50
                 q=normalized_quote(x,sequence=2);assert q and self.store.publish(q)
+                self.raw_quote_digest=digest(x["quote"]);self.raw_quote_sequence=2
+        def newer_raw_metadata(self,e):
+            with self.guard:
+                x=copy.deepcopy(e["source_row"]);x["quote"].update(book_source="KIS_REST_ORDERBOOK_OUTPUT1",book_source_identity="SUPERSEDED_RAW_BOOK")
+                q=normalized_quote(x);assert q==self.q and digest(x["quote"])!=self.raw_quote_digest
+                self.raw_quote_digest=digest(x["quote"])
+        def advance_clock(self,seconds):
+            with self.guard:self.synthetic_clock_delta+=timedelta(seconds=seconds)
+        def effective_now(self,now,start_mono):
+            elapsed=time.monotonic_ns()-start_mono;need(elapsed>=0,"FINAL_CLOCK_REGRESSION")
+            with self.guard:delta=self.synthetic_clock_delta
+            return now+timedelta(seconds=elapsed/1e9)+delta
         def newer_owner(self):
             with self.guard:
                 self.term+=1;self.owner="synthetic-new-generation"
@@ -207,7 +220,7 @@ def validate():
         return x,raw,art
 
     def evaluate(e,state,name,now,expected,hook=None,loader_hook=None):
-        start=time.perf_counter_ns();cpu=time.process_time_ns()
+        start=time.perf_counter_ns();cpu=time.process_time_ns();start_mono=time.monotonic_ns()
         try:
             need(name in POLICIES,"POLICY_UNSUPPORTED")
             x,raw,art=source_validate(e,expected,now)
@@ -236,7 +249,13 @@ def validate():
                     verdict=actual_policy(x,now,name)
                     need(len(reads)==1 and reads[0]==art,"ACTUAL_LOADER_READ_UNPROVEN")
                     if hook:hook(state)
-                    need(flags(name) and path.read_bytes()==raw and state.current(e,name,q,now),"CURRENT_PROOF_SUPERSEDED")
+                    effective=state.effective_now(now,start_mono)
+                    need(aware(BINDING["entry_start"])<=effective<aware(BINDING["entry_end"]),"FINAL_RUNTIME_ENTRY_WINDOW")
+                    need(timedelta(0)<=effective-aware(art["as_of"])<=timedelta(seconds=180) and timedelta(0)<=effective-aware(art["bars"][-1]["timestamp"])<=timedelta(seconds=180),"FINAL_SOURCE_STALE")
+                    need(flags(name) and path.read_bytes()==raw and state.current(e,name,q,effective),"CURRENT_PROOF_SUPERSEDED")
+                    if verdict["quote"] is not None:
+                        final_quote=validate_live_quote(code=x["code"],timing=verdict["geometry"],quote=x["quote"],now=effective,order_price=float(x["quote"]["ask"]))
+                        need((final_quote["state"],final_quote["reason"])==(verdict["quote"]["state"],verdict["quote"]["reason"]),"FINAL_LIVE_QUOTE_SUPERSEDED")
                 finally:
                     ob.load_opening_proof=original_loader
                     if old_runtime is None:os.environ.pop("TRADER_RUNTIME_DIR",None)
@@ -288,6 +307,13 @@ def validate():
     check("stale-artifact",t=now+timedelta(seconds=181))
     check("outside-entry-window",t=OPEN.replace(hour=10))
     check("same-clock-new-quote-during-eval",hook=lambda state:state.newer_quote(target))
+    check("same-normalized-quote-raw-book-during-eval",hook=lambda state:state.newer_raw_metadata(target))
+    check("actual-near-source-quote-expiry",t=now+timedelta(seconds=13.9),hook=lambda state:time.sleep(.25))
+    assert negative[-1][1]=="CURRENT_PROOF_SUPERSEDED"
+    check("final-source-expiry",hook=lambda state:state.advance_clock(181))
+    assert negative[-1][1]=="FINAL_SOURCE_STALE"
+    check("final-entry-cutoff",hook=lambda state:state.advance_clock((OPEN.replace(hour=10)-now).total_seconds()))
+    assert negative[-1][1]=="FINAL_RUNTIME_ENTRY_WINDOW"
     check("owner-new-generation-during-eval",hook=lambda state:state.newer_owner())
     check("source-revision-during-eval",hook=lambda state:state.newer_source())
     check("frozen-policy-drift-during-eval",hook=lambda state:state.policy_change())
@@ -322,7 +348,7 @@ def validate():
         qcap=validate_live_quote(code=target["source_row"]["code"],timing=original_ready,quote=target["source_row"]["quote"],now=now,order_price=cap+50)
         assert qcap["state"]=="WAIT" and qcap["reason"]=="ORDER_PRICE_ABOVE_CONFIRMED_CAP",qcap
         negative.extend([("original-wrong-book-source","LIVE_QUOTE_DENIED"),("fresh-native-price-above-cap","GEOMETRY_DENIED"),("original-live-price-cap","ORDER_PRICE_ABOVE_CONFIRMED_CAP")])
-    assert len(negative)==(23 if COHORT=="B" else 20),negative
+    assert len(negative)==(27 if COHORT=="B" else 24),negative
     assert counts[("V3",1,"READY_SHADOW")]==(7 if COHORT=="B" else 0)
     assert counts[("V2",1,"READY_SHADOW")]==(3 if COHORT=="B" else 0)
     vals=[q[0] for q in durations];print("KR_ADAPTIVE_PROOF_RESULTS",canonical(dict(cohort=COHORT,baseline_hash=pack["baseline_hash"],original_vectors=10,exact_policy_comparisons=len(results),results=results,negative=negative,local_cost_ms=dict(calls=len(vals),mean=sum(vals)/len(vals),max=max(vals)),source_authenticated=False,operating_authority=False,order_authority=False)))
