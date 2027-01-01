@@ -1,0 +1,84 @@
+name: Original native minute GET-return forward capture baseline
+on:
+  push:
+    branches: ["validation-cc-v4-native-minute-forward-capture-0101"]
+permissions:
+  contents: read
+jobs:
+  capture-source:
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt psycopg2-binary==2.9.10
+      - name: Exact approved V4 and DA client methods
+        run: |
+          set -euo pipefail
+          git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests
+          test "$(git rev-parse HEAD:trader/us/execution/kis_us_client.py)" = 2f96a8af1f41f228f1e3f24e3e05b5105ab4b438
+          test "$(git rev-parse HEAD:trader/kis_wrapper.py)" = 3453cdb170ee390b9c2adc4dff08692279080d0d
+          git worktree add --detach "$RUNNER_TEMP/da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git -C "$RUNNER_TEMP/da" rev-parse HEAD)" = 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git -C "$RUNNER_TEMP/da" rev-parse HEAD:trader/us/execution/kis_us_client.py)" = eb5e015fbeb40570a34afa7f9152f97280985a76
+          test "$(git -C "$RUNNER_TEMP/da" rev-parse HEAD:trader/kis_wrapper.py)" = fbfe63b2456f7a2f247a36d0921ed003fd65f42a
+          python - "$RUNNER_TEMP/da" <<'PY'
+          import ast,sys,hashlib
+          from pathlib import Path
+          for p,name in (("trader/us/execution/kis_us_client.py","get_us_intraday_1m_page"),("trader/kis_wrapper.py","get_intraday_candles_today")):
+              def method(path):
+                  t=path.read_text();n=[n for n in ast.walk(ast.parse(t)) if isinstance(n,ast.FunctionDef) and n.name==name]
+                  assert len(n)==1;return ast.get_source_segment(t,n[0])
+              a,b=method(Path(p)),method(Path(sys.argv[1])/p)
+              assert a==b
+              print("EXACT_NATIVE_METHOD",name,len(a),hashlib.sha256(a.encode()).hexdigest())
+          PY
+      - name: Same original client fake HTTP methods, real local capture clock, no current authority
+        run: |
+          set -euo pipefail
+          root="$PWD";mkdir -p "$RUNNER_TEMP/capture-runtime" "$RUNNER_TEMP/mpl-cache"
+          # Warm local fonts before source guard; no source or auth call.
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/mpl-cache" python -c 'import matplotlib.font_manager'
+          cat > "$RUNNER_TEMP/guarded.py" <<'PY'
+          import sys,os,runpy
+          from pathlib import Path
+          ns={};exec(compile(Path(os.environ["GUARD_PATH"]).read_text().split("sys.addaudithook(guard)")[0],"<existing-guard>","exec"),ns)
+          def deny(event,args):
+              if event=="sqlite3.connect":raise RuntimeError("No DB permitted for source replay")
+              ns["guard"](event,args)
+          sys.addaudithook(deny)
+          assert os.environ["CC_V4_ISOLATED_PG"]=="0"
+          assert os.environ["DRY_RUN"]=="1" and os.environ["ALLOW_REAL_ORDER"]=="0" and os.environ["LIVE_TRADING_ENABLED"]=="0"
+          runpy.run_path(os.environ["CAPTURE_SCRIPT"],run_name="__main__")
+          PY
+          for arm in v4 da;do
+            dir="$root";if [ "$arm" = da ];then dir="$RUNNER_TEMP/da";fi
+            (cd "$dir" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" RUNNER_TEMP="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/mpl-cache" PYTHONPATH="$dir" TRADER_RUNTIME_DIR="$RUNNER_TEMP/capture-runtime-$arm" CAPTURE_TREE="$dir" CAPTURE_ARM="$arm" CC_V4_MINUTE_LOAD="${{ matrix.load }}" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=0 GUARD_PATH="$root/tests/compact_core_v4_db/run_isolated.py" CAPTURE_SCRIPT="$root/validation/cc_v4_forward_minute_capture_source.py" python -B "$RUNNER_TEMP/guarded.py") | tee "$RUNNER_TEMP/capture-$arm.log"
+          done
+          git -C "$RUNNER_TEMP/da" diff --exit-code -- trader tests
+          git diff --exit-code -- trader tests
+          python - "$RUNNER_TEMP" "${{ matrix.load }}" <<'PY'
+          from pathlib import Path
+          import ast,sys
+          p=Path(sys.argv[1]);n=int(sys.argv[2]);arms={}
+          for a in ("v4","da"):
+              rows=[ast.literal_eval(s.split("NATIVE_FORWARD_CAPTURE_SOURCE ",1)[1]) for s in (p/f"capture-{a}.log").read_text().splitlines() if s.startswith("NATIVE_FORWARD_CAPTURE_SOURCE ")]
+              assert len(rows)==2 and {r["market"] for r in rows}=={"KR","US"}
+              assert all(r["arm"]==a and r["n"]==n and r["actual_fake_gets"]==2*n+9 and r["shape_only_receipts"]==2*n
+                         and r["denied9"] and r["extra_gets"]==0 and not r["broker_authenticated"] and not r["order_auth"] and not r["current_source_authority"]
+                         and r["raw_order_preserved"] and not r["chronological_local_sequence_compatible"] for r in rows)
+              arms[a]=[{k:v for k,v in r.items() if k!="arm"} for r in rows]
+          assert arms["v4"]==arms["da"],arms
+          print("NATIVE_FORWARD_CAPTURE_SOURCE_BASELINE",dict(n=n,methods_equal=True,rows_equal=True,
+                fake_gets_total=4*(2*n+9),shape_only_total=8*n,missing_original_record_sequence=True,
+                chronological_rebuild_requires_separate_contract=True,no_current_authority=True))
+          PY
