@@ -1,0 +1,134 @@
+name: V4 KR BUY drain exact phase attribution
+on:
+  push:
+    branches: ["validation-cc-v4-kr-buy-drain-phase-0101"]
+permissions:
+  contents: read
+jobs:
+  native-kr-buy-drain:
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [1]
+        load: [5,10,15]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+
+      - name: Exact unchanged predecessor and candidate product
+        run: |
+          set -euo pipefail
+          BASE=d232515e7375610fc4e94e9bcbdd788dbb818827
+          git merge-base --is-ancestor "$BASE" HEAD
+          test "$(git diff --name-only "$BASE" HEAD -- trader migrations)" = trader/compact_core_v4/kr_receipt_runtime.py
+          for f in trader/compact_core_v4/buy_settlement_inbox.py trader/compact_core_v4/kr_buy_native_amount.py tests/compact_core_v4_db/test_kr_session_runtime.py tests/compact_core_v4_db/test_kr_infinite_add.py tests/compact_core_v4_db/run_isolated.py; do
+            test "$(git rev-parse HEAD:"$f")" = "$(git rev-parse "$BASE":"$f")"
+          done
+          git worktree add --detach "$RUNNER_TEMP/kr-buy-old" "$BASE"
+          cp tests/compact_core_v4_db/test_kr_buy_drain_projection.py "$RUNNER_TEMP/kr-buy-old/tests/compact_core_v4_db/"
+          git -C "$RUNNER_TEMP/kr-buy-old" diff --exit-code HEAD -- trader migrations
+      - name: Actual same source old and new native receipt lifecycle
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/kr-buy-drain-run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          if os.environ["CC_V4_ISOLATED_PG"]=="1":
+              import sqlalchemy as sa
+              engine=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              with engine.connect() as c:
+                  name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+                  assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                  ip=ipaddress.IPv4Address(addr)
+                  assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+                  assert c.execute(sa.text("select count(*) from information_schema.tables where table_schema='public'")).scalar_one()==0
+              engine.dispose()
+          from test_kr_buy_drain_projection import KRBuyDrainCost
+          if os.environ["CC_V4_KR_BUY_DRAIN_MODE"]=="cost":
+              tests=[KRBuyDrainCost("test_native_buy_pending_and_repeated_receipt_load")]
+          else:
+              from test_kr_infinite_add import KRInfiniteAdd
+              tests=[KRBuyDrainCost("test_original_link_corruptions_and_live_pending_reread")]
+              if os.environ["CC_V4_KR_BUY_DRAIN_LOAD"]=="5":
+                  tests.append(KRInfiniteAdd("test_native_add_partial_and_final_update_unit_once_atomically"))
+          r=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(tests))
+          assert r.testsRun==len(tests) and not r.skipped and r.wasSuccessful()
+          PY
+          run_arm () {
+            ARM=$1; MODE=$2; DIRECTORY="$GITHUB_WORKSPACE"
+            if [ "$ARM" = old ];then DIRECTORY="$RUNNER_TEMP/kr-buy-old";fi
+            (
+              cd "$DIRECTORY"
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="${{ matrix.pg }}" V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_KR_BUY_DRAIN_LOAD="${{ matrix.load }}" CC_V4_KR_BUY_DRAIN_MODE="$MODE" python -B "$RUNNER_TEMP/kr-buy-drain-run.py"
+            )
+          }
+          for rep in 1 2 3;do
+            if [ $(( (rep + ${{ matrix.load }} / 5) % 2 )) = 0 ];then ARMS="old new";else ARMS="new old";fi
+            for arm in $ARMS;do run_arm "$arm" cost | tee "$RUNNER_TEMP/kr-buy-$arm-$rep.log";done
+          done
+          python - "$RUNNER_TEMP" "${{ matrix.load }}" "${{ matrix.pg }}" <<'PY'
+          import ast,sys,math,statistics
+          from pathlib import Path
+          root=Path(sys.argv[1]);n=int(sys.argv[2]);pg=int(sys.argv[3])
+          def read(arm,rep):
+              rows=[ast.literal_eval(x.split("V4_KR_BUY_DRAIN_COST ",1)[1]) for x in (root/f"kr-buy-{arm}-{rep}.log").read_text().splitlines() if x.startswith("V4_KR_BUY_DRAIN_COST ")]
+              assert len(rows)==1 and rows[0]["n"]==n and rows[0]["orders"]==1 and rows[0]["duplicate"]==0
+              return rows[0]
+          old=[read("old",r) for r in (1,2,3)];new=[read("new",r) for r in (1,2,3)]
+          for a,b in zip(old,new):
+              for phase in ("partial_apply","full_apply"):
+                  assert a[phase]["wrapper_sql"]==2 and b[phase]["wrapper_sql"]==1
+                  assert a[phase]["sql"]==b[phase]["sql"]+1 and a[phase]["writes"]==b[phase]["writes"] and a[phase]["locked"]==b[phase]["locked"]
+              for phase in ("partial_replay","full_before","terminal_replay"):
+                  assert a[phase]["samples"]==b[phase]["samples"]==30
+                  assert a[phase]["wrapper_sql"]==60 and b[phase]["wrapper_sql"]==30
+                  assert a[phase]["sql"]==b[phase]["sql"]+30 and a[phase]["writes"]==b[phase]["writes"] and a[phase]["locked"]==b[phase]["locked"]
+          def stats(rows,phase):
+              xs=sorted(x for r in rows for x in r[phase]["samples_ms"])
+              assert len(xs)==90 and all(math.isfinite(x) and x>0 for x in xs)
+              return dict(mean=statistics.mean(xs),p50=statistics.median(xs),p95=xs[math.ceil(.95*len(xs))-1],max=xs[-1],
+                          sql=sum(r[phase]["sql"] for r in rows),wrapper_sql=sum(r[phase]["wrapper_sql"] for r in rows),
+                          writes=sum(r[phase]["writes"] for r in rows),locked=sum(r[phase]["locked"] for r in rows))
+          for phase in ("partial_replay","full_before","terminal_replay"):
+              a,b=stats(old,phase),stats(new,phase)
+              print("V4_KR_BUY_DRAIN_PAIRED",dict(n=n,pg=pg,phase=phase,old=a,new=b,
+                  mean_change_pct=(b["mean"]/a["mean"]-1)*100,p95_change_pct=(b["p95"]/a["p95"]-1)*100))
+          metrics=("ms","wrapper_ms","wrapper_cpu_ms","wrapper_sql_ms","wrapper_gc_ms","lower_ms","lower_cpu_ms","lower_sql_ms","lower_gc_ms","exact_closed_ms","exact_closed_cpu_ms")
+          def attribution(arm,rows,phase):
+              rs=[x for r in rows for x in r[phase]["phase_rows"]]
+              assert len(rs)==90
+              # All observed samples retained; inclusive proof/SQL measurements
+              # overlap lower wall, not additive. CPU is current worker thread.
+              assert all((r.get("exact_closed_result") is (phase=="terminal_replay")) for r in rs)
+              summary={}
+              for m in metrics:
+                  xs=sorted(r[m] for r in rs)
+                  assert all(math.isfinite(x) and x>=0 for x in xs)
+                  summary[m]=dict(mean=statistics.mean(xs),p50=statistics.median(xs),p95=xs[math.ceil(.95*len(xs))-1],max=xs[-1])
+              print("V4_KR_BUY_DRAIN_PHASE_ATTRIBUTION",dict(n=n,arm=arm,phase=phase,summary=summary,
+                    slowest=sorted(rs,key=lambda r:r["ms"],reverse=True)[:5]))
+          for phase in ("partial_replay","full_before","terminal_replay"):
+              attribution("old",old,phase);attribution("new",new,phase)
+          PY

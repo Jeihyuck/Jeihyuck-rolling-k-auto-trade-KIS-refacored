@@ -3,7 +3,8 @@ from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
 from statistics import mean,median
-from time import perf_counter
+from time import perf_counter,thread_time
+import gc
 from zoneinfo import ZoneInfo
 from math import ceil
 import os,unittest
@@ -101,21 +102,46 @@ class KRBuyDrainCost(unittest.TestCase):
         self.assertEqual("CASH_REFRESH_ALREADY_APPLIED",self.rt.refresh_buy_cash(**self.bound,proof=proof,source=source))
 
     def measured(self,call):
-        statements=[];boundaries=[]
-        lower=self.rt.receipts.buy.drain
+        statements=[];boundaries=[];sql_ms={"wrapper":0.,"lower":0.};sql_start={}
+        phase="wrapper";gc_start=[];gc_ms={"wrapper":0.,"lower":0.};parts={}
+        lower=self.rt.receipts.buy.drain;proof=self.rt.receipts.buy._exact_closed_pb1_replay
         def bound(*a,**kw):
-            boundaries.append(len(statements));return lower(*a,**kw)
-        def count(c,cur,stmt,params,ctx,many):statements.append(stmt)
-        sa.event.listen(self.engine,"before_cursor_execute",count)
+            nonlocal phase
+            q=perf_counter();u=thread_time();boundaries.append(len(statements))
+            parts["wrapper_ms"]=(q-t)*1000;parts["wrapper_cpu_ms"]=(u-cpu)*1000
+            phase="lower"
+            try:return lower(*a,**kw)
+            finally:
+                parts["lower_ms"]=(perf_counter()-q)*1000;parts["lower_cpu_ms"]=(thread_time()-u)*1000
+        def exact(*a,**kw):
+            q=perf_counter();u=thread_time()
+            try:
+                result=proof(*a,**kw);parts["exact_closed_result"]=result;return result
+            finally:
+                parts["exact_closed_ms"]=(perf_counter()-q)*1000
+                parts["exact_closed_cpu_ms"]=(thread_time()-u)*1000
+        def before(c,cur,stmt,params,ctx,many):
+            statements.append(stmt);sql_start[id(ctx)]=(phase,perf_counter())
+        def after(c,cur,stmt,params,ctx,many):
+            lane,q=sql_start.pop(id(ctx));sql_ms[lane]+=(perf_counter()-q)*1000
+        def on_gc(event,info):
+            if event=="start":gc_start.append((phase,perf_counter()))
+            elif gc_start:
+                lane,q=gc_start.pop();gc_ms[lane]+=(perf_counter()-q)*1000
+        sa.event.listen(self.engine,"before_cursor_execute",before)
+        sa.event.listen(self.engine,"after_cursor_execute",after);gc.callbacks.append(on_gc)
         try:
-            with patch.object(self.rt.receipts.buy,"drain",side_effect=bound):
-                t=perf_counter();call();ms=(perf_counter()-t)*1000
-            self.assertEqual(1,len(boundaries))
-        finally:sa.event.remove(self.engine,"before_cursor_execute",count)
+            with patch.object(self.rt.receipts.buy,"drain",side_effect=bound),patch.object(self.rt.receipts.buy,"_exact_closed_pb1_replay",side_effect=exact):
+                t=perf_counter();cpu=thread_time();call();ms=(perf_counter()-t)*1000
+            self.assertEqual(1,len(boundaries));self.assertFalse(sql_start)
+        finally:
+            gc.callbacks.remove(on_gc)
+            sa.event.remove(self.engine,"before_cursor_execute",before);sa.event.remove(self.engine,"after_cursor_execute",after)
+        parts.update(wrapper_sql_ms=sql_ms["wrapper"],lower_sql_ms=sql_ms["lower"],
+            wrapper_gc_ms=gc_ms["wrapper"],lower_gc_ms=gc_ms["lower"])
         return dict(ms=ms,sql=len(statements),writes=sum(s.lstrip().upper().startswith(("INSERT","UPDATE","DELETE")) for s in statements),
-            locked=sum("FOR UPDATE" in s.upper() for s in statements),
-            wrapper_sql=boundaries[0],
-            select_count=sum(s.lstrip().upper().startswith("SELECT") for s in statements))
+            locked=sum("FOR UPDATE" in s.upper() for s in statements),wrapper_sql=boundaries[0],
+            select_count=sum(s.lstrip().upper().startswith("SELECT") for s in statements),parts=parts)
 
     def sample(self,d):
         old=self.state()
@@ -126,7 +152,7 @@ class KRBuyDrainCost(unittest.TestCase):
         return dict(mean=mean(times),p50=median(times),p95=times[ceil(.95*len(times))-1],max=times[-1],
             sql=sum(x["sql"] for x in values),writes=sum(x["writes"] for x in values),locked=sum(x["locked"] for x in values),
             select_count=sum(x["select_count"] for x in values),wrapper_sql=sum(x["wrapper_sql"] for x in values),
-            samples=len(values),samples_ms=times)
+            samples=len(values),samples_ms=times,phase_rows=[dict(ms=x["ms"],**x["parts"]) for x in values])
 
     def test_native_buy_pending_and_repeated_receipt_load(self):
         n=int(os.getenv("CC_V4_KR_BUY_DRAIN_LOAD","5"));self.assertIn(n,(5,10,15))
