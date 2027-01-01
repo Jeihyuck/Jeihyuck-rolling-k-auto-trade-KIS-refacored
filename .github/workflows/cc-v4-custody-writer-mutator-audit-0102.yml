@@ -1,7 +1,7 @@
 name: Exact ordinary custody writer mutator inventory (validation only)
 on:
   push:
-    branches: ["validation-cc-v4-custody-writer-complete-audit-0102"]
+    branches: ["validation-cc-v4-custody-writer-external-audit-0102"]
 permissions:
   contents: read
 jobs:
@@ -21,3 +21,5 @@ jobs:
           set -euo pipefail
           git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts
           python -B validation/audit_custody_writer_mutators_0102.py
+          echo "CUSTODY_MUTATOR_EXTERNAL_COMPACT_REFERENCES"
+          git grep -n -E 'compact_core_v4|IsolatedReservationGateway|IsolatedCustodyRefresh' -- trader scripts migrations ':!trader/compact_core_v4' || test "$?" = 1
