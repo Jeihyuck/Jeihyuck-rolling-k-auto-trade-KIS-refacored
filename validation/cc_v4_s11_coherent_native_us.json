@@ -135,5 +135,48 @@
     }
   ],
   "common_full_native_fixture_proven": false,
-  "operating_action": false
+  "operating_action": false,
+  "v4_source_head": "d232515e7375610fc4e94e9bcbdd788dbb818827",
+  "v4_source_blobs": [
+    {
+      "path": "trader/compact_core_v4/entry_comparison.py",
+      "blob": "2b3e5ae2ab0b12170e792d9829295876ba4eaf93"
+    },
+    {
+      "path": "trader/compact_core_v4/us_entry_advisory.py",
+      "blob": "39d614be123875c7e088986aaa54ead1b185e75d"
+    },
+    {
+      "path": "trader/compact_core_v4/native_quote_adapter.py",
+      "blob": "df8949c1cc0c2d082e5c012ac58fac103460e826"
+    },
+    {
+      "path": "trader/compact_core_v4/native_bar_adapter.py",
+      "blob": "93701878f353221d1e130efe897bbe4a8c0a916d"
+    },
+    {
+      "path": "trader/compact_core_v4/decision_events.py",
+      "blob": "b8f8bffa6acec40ef7a073e54c9951a611df8091"
+    },
+    {
+      "path": "trader/compact_core_v4/decision_inputs.py",
+      "blob": "bfcc6703e6aa8912ea28927e426d22e36557e48f"
+    },
+    {
+      "path": "trader/compact_core_v4/completed_bars.py",
+      "blob": "24151aeab4d9db7a9727de079fca877c6113d127"
+    },
+    {
+      "path": "trader/compact_core_v4/shared_quotes.py",
+      "blob": "55692e6ab462337ef1665d9a092022cc0397e405"
+    },
+    {
+      "path": "trader/compact_core_v4/us_native_trade_clock.py",
+      "blob": "6f07d172d4d17adbe2ddd9e3b9fcc40cb197e6f1"
+    },
+    {
+      "path": "trader/us/entry_timing/opportunity.py",
+      "blob": "c3ed8b699641274ab6d9c95cff1cadcd4ce4a0b2"
+    }
+  ]
 }

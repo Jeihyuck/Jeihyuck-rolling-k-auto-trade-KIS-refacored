@@ -249,13 +249,40 @@ def main():
             kwargs=dict(tickers=None,provider=provider,sold_today=set(),available_cash_usd=50000,position_count=0,capital_usd_cap=cap,
                          now=NOW,max_new_entries=1,watchlist_entries=readback,current_position_symbols=set(),available_new_slots=slots)
             diagnostics={}
-            intents=generate_entry_intents(**kwargs,diagnostics=diagnostics)
+            actual_timing=[]; actual_executable=[]
+            original_timing=opportunity.evaluate_price_opportunity
+            original_price=opportunity.select_us_executable_buy_price
+            def observe_timing(**k):
+                value=original_timing(**k);actual_timing.append((deepcopy(k),deepcopy(value)));return value
+            def observe_price(**k):
+                value=original_price(**k);actual_executable.append((deepcopy(k),value));return value
+            # Trace exact input/output only; no return substitution, no gates
+            # mocked, original source computes all verdicts and prices.
+            with pytest.MonkeyPatch.context() as traces:
+                traces.setattr(opportunity,"evaluate_price_opportunity",observe_timing)
+                traces.setattr(opportunity,"select_us_executable_buy_price",observe_price)
+                intents=generate_entry_intents(**kwargs,diagnostics=diagnostics)
             report["generator"]={"intents":len(intents),"price_opportunities":diagnostics.get("price_opportunity"),"blocked":diagnostics.get("blocked"),"quote_reads":provider.quote_reads}
             assert all(intent["symbol"]==sym for intent in intents)
             # only observe final signed signal via existing route, never actual
             # order persistence, order gateway or final runtime callback.
             if not intents:return {**report,"result":"ACTUAL_GENERATOR_NO_INTENT","signed":None}
-            assert len(intents)==1
+            assert len(intents)==1 and len(actual_timing)==len(actual_executable)==1
+            inputs,actual_advisory=actual_timing[0]
+            price_inputs,price_result=actual_executable[0]
+            assert inputs["verified_bars"]==bars and inputs["quote"]==wire and inputs["trade_date"]==DAY and inputs["now_et"]==NOW
+            assert actual_advisory["state"]=="READY" and actual_advisory["broker_authorized"] is False
+            # Verify exact JSON transfer does not change the actual source
+            # outcome or threshold/result before V4 comparison.
+            replay=json.loads(canonical(inputs))
+            replay["now_et"]=datetime.fromisoformat(replay["now_et"])
+            if replay.get("feature_scope") is not None:replay["feature_scope"]=tuple(replay["feature_scope"])
+            assert original_timing(**replay)==actual_advisory
+            assert original_price(**json.loads(canonical(price_inputs)))==price_result
+            report["actual_advisory_input"]=inputs;report["actual_advisory_output"]=actual_advisory
+            report["actual_advisory_input_digest"]=digest(inputs)
+            report["actual_executable_input"]=price_inputs;report["actual_executable_output"]=price_result
+            report["actual_executable_input_digest"]=digest(price_inputs)
             intent=intents[0];timing=intent["meta"]["us_entry_opportunity_v1"]
             assert timing["state"]=="READY" and timing["mode"]=="ENFORCE",timing
             routed=route_order(intent,signal_only=True,current_position_symbols=set(),allowed_symbols={s for s,_ in locked})
