@@ -1,0 +1,89 @@
+name: Current US fresh ENTRY known WAIT head-of-line (validation)
+on:
+  push:
+    branches: ["validation-cc-v4-us-fresh-entry-head-wait-0102"]
+permissions:
+  contents: read
+jobs:
+  native-entry:
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [5, 10, 15]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Exact fresh immutable WAIT, transient and risk/unknown head
+        run: |
+          set -euo pipefail
+          test -z "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests scripts migrations)"
+          test "$(git hash-object trader/compact_core_v4/us_prepared_session.py)" = 7f8f51f504a706193bf73b9348e32f430b485d86
+          test "$(git hash-object trader/compact_core_v4/us_session_runtime.py)" = c24857f22415ee11fbaafdec79bb002fabdb6dd5
+          test "$(git hash-object trader/compact_core_v4/durable_decision_inbox.py)" = 9c96a67a5226ec8332101a3c9ae560a70eaf8311
+          test "$(git hash-object trader/compact_core_v4/buy_decision_handoff.py)" = df9bac1888c3470d413657f44f86a1fbdf30c546
+          test "$(git hash-object trader/compact_core_v4/us_entry_advisory.py)" = 39d614be123875c7e088986aaa54ead1b185e75d
+          test "$(git hash-object trader/us/entry_timing/opportunity.py)" = c3ed8b699641274ab6d9c95cff1cadcd4ce4a0b2
+          test "$(git hash-object trader/compact_core_v4/us_entry_policy.py)" = 0b586647e007b9eff2462268c21b9db7fc2eef3f
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_lifecycle.py)" = a61a5f48010c98e1485a021ae50fd119c27a7543
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_protection_gate.py)" = 8e2f149358faeae720c2d72eed10f246d5f9df76
+          test "$(git hash-object tests/compact_core_v4_db/test_us_verified_entry_policy.py)" = 1ce20f6dfe9814ac727ec515f16082d0c0a25e0e
+          test "$(git hash-object tests/compact_core_v4_db/test_native_quote_runtime_bridge.py)" = b3a2b73ec6f75c365a0a174db07d923b5cd7999b
+          test "$(git hash-object tests/compact_core_v4/test_us_entry_advisory.py)" = 93701fba4c7aa4600fb02a008bc3a1ddd3ac474c
+          test "$(git hash-object validation/test_us_fresh_entry_head_wait_0102.py)" = ee0b78e4c5fdfac410b41c51002c0541ef90b81a
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+
+          cat > "$RUNNER_TEMP/run.py" <<'PY'
+          import os,sys,unittest,ipaddress,json,io,contextlib
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,host,port=c.execute(sa.text("select current_database(),current_user,inet_server_addr()::text,inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.ip_interface(host).ip;assert ip.version==4 and (ip.is_private or ip.is_loopback)
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          def run(test):
+              reset_disposable()
+              result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([test]))
+              assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+
+          from test_us_fresh_entry_head_wait_0102 import FreshEntryWait
+          run(FreshEntryWait("test_baseline"))
+          PY
+          for mode in known peer-first transient unknown risk; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/validation" GITHUB_ACTIONS=true V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 ENTRY_LOAD=${{ matrix.n }} ENTRY_MODE="$mode" python -B "$RUNNER_TEMP/run.py"
+          done 2>&1 | tee "$RUNNER_TEMP/profile.log"
+          python - "$RUNNER_TEMP/profile.log" <<'PY'
+          import json,sys
+          marker="US_FRESH_ENTRY_HEAD_BASELINE "
+          rows=[json.loads(l.split(marker,1)[1]) for l in open(sys.argv[1]) if marker+"{" in l]
+          assert len(rows)==5 and {r["mode"] for r in rows}=={"known","peer-first","transient","unknown","risk"}
+          assert all(not r["order_authority"] and not r["explicit_retirement"] and r["sell_fake"]==1 for r in rows)
+          print("US_FRESH_ENTRY_HEAD_EXACT",len(rows),flush=True)
+          PY
