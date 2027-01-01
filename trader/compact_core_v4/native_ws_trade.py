@@ -69,6 +69,19 @@ class NativeTradeParser:
             and cls._number(second_field) is None
         )
         if legacy_layout:
+            # The legacy row can contain two independently encoded native pair
+            # identities. Never let the first field supply the venue while a
+            # conflicting second field supplies the normalized ticker. This
+            # is a rejection-only check; the existing decoding below remains
+            # unchanged, including the plain-ticker compatibility layout.
+            prefixes = ("DNAS", "DNYS", "DAMS")
+            first = fields[0].strip().upper()
+            first_prefix, second_prefix = first[:4], second_field[:4]
+            if first_prefix in prefixes:
+                if len(second_field) > 4 and second_prefix in prefixes and second_prefix != first_prefix:
+                    return None
+                if len(first) > 4 and cls._normalize_symbol("US", first) != cls._normalize_symbol("US", second_field):
+                    return None
             symbol_field = second_field
             last_idx, bid_idx, ask_idx = 11, 15, 16
         elif len(fields) >= 16:

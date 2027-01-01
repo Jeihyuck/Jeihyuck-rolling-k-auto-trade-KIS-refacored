@@ -1,0 +1,136 @@
+name: US exact native pair conflict correction V4 (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-us-native-pair-conflict-candidate-0102"]
+permissions:
+  contents: read
+jobs:
+  current:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact approved V4 native path and isolated database
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts)" = trader/compact_core_v4/native_ws_trade.py
+          test "$(git hash-object trader/compact_core_v4/native_ws_trade.py)" = 26b6ff7bc7663d4502e0aa603353987fc62a3169
+          test "$(git hash-object trader/compact_core_v4/native_ws_ingress.py)" = 656cc6e7a26c5b9ac72686868169a5198d788593
+          test "$(git hash-object trader/compact_core_v4/native_quote_adapter.py)" = df8949c1cc0c2d082e5c012ac58fac103460e826
+          test "$(git hash-object trader/compact_core_v4/ws_owner.py)" = 34f93f10f7c820aec91a3a50b32fcd90ca64c097
+          test "$(git hash-object trader/compact_core_v4/native_quote_runtime_bridge.py)" = 9ca7209f31a518cf94dd58cb7b9de155ece0d383
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_protection_gate.py)" = 8e2f149358faeae720c2d72eed10f246d5f9df76
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_lifecycle.py)" = a61a5f48010c98e1485a021ae50fd119c27a7543
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone();assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+      - name: Exact candidate and original clean source adverse and same-load paired nonregression
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/old" d232515e7375610fc4e94e9bcbdd788dbb818827
+          test "$(git hash-object "$RUNNER_TEMP/old/trader/compact_core_v4/native_ws_trade.py")" = 05af8272235eb3b73dfd9c54faedb0362b13c134
+          candidate="$PWD"
+          for mode in prefix full; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$candidate:$candidate/tests/compact_core_v4_db" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 python -B validation/test_v4_us_pair_conflict_candidate_0102.py ${{ matrix.n }} "$mode" candidate
+          done | tee "$RUNNER_TEMP/adverse.jsonl"
+          test "$(grep -c '^US695_PAIR_CANDIDATE ' "$RUNNER_TEMP/adverse.jsonl")" = 2
+          for arm in old candidate; do
+            root="$candidate"; if [ "$arm" = old ]; then root="$RUNNER_TEMP/old"; fi
+            (cd "$root"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$root:$root/tests/compact_core_v4_db" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 python -B "$candidate/validation/test_v4_us_pair_conflict_dual_0102.py" "$arm")
+          done | tee "$RUNNER_TEMP/dual.jsonl"
+          test "$(grep -c '^US695_PAIR_DUAL ' "$RUNNER_TEMP/dual.jsonl")" = 4
+          for slot in 0 1 2 3 4; do
+            order="old candidate"; if [ $((slot % 2)) = 1 ]; then order="candidate old"; fi
+            for arm in $order; do
+              root="$candidate"; if [ "$arm" = old ]; then root="$RUNNER_TEMP/old"; fi
+              (cd "$root"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$root:$root/tests/compact_core_v4_db" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 python -B "$candidate/validation/test_v4_us_pair_conflict_candidate_0102.py" ${{ matrix.n }} clean "$arm")
+            done
+          done | tee "$RUNNER_TEMP/paired.jsonl"
+          python - "$RUNNER_TEMP/paired.jsonl" <<'PY'
+          import json,statistics,sys
+          rows=[json.loads(l.split(" ",1)[1]) for l in open(sys.argv[1]) if l.startswith("US695_PAIR_CANDIDATE ")]
+          assert len(rows)==10 and all(r["case"]=="clean" and not r["markers"] for r in rows)
+          groups={a:[r for r in rows if r["arm"]==a] for a in ("old","candidate")}
+          assert all(len(v)==5 for v in groups.values())
+          def economic(r):
+              return {k:r[k] for k in ("n","actual_candidates","buy_qty","buy_gross","healthy_qty","healthy_gross","cash_uncertain","source_calls","fake","duplicate","startup_sql","total_sql","dml")} | {"symbol_order":[x["symbol"] for x in r["order"]]}
+          assert all(economic(r)==economic(rows[0]) for r in rows)
+          ks=("whole_ms","buy_reserve_to_fake_ms","healthy_quote_to_fake_ms","first_hold_ms","last_hold_ms")
+          result={a:{k:dict(mean=statistics.mean(r[k] for r in v),p95=max(r[k] for r in v),raw=[r[k] for r in v]) for k in ks} for a,v in groups.items()}
+          checks={k:all(result["candidate"][k][s]<=result["old"][k][s] for s in ("mean","p95")) for k in ks}
+          print("US695_PAIR_COST "+json.dumps(dict(n=rows[0]["n"],result=result,checks=checks)),flush=True)
+          assert all(checks.values()),checks
+          PY
+  full-stock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact isolated setup
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts)" = trader/compact_core_v4/native_ws_trade.py
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone();assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+      - name: Original stock PG SQLite and wire
+        run: |
+          set -euo pipefail
+          for pg in 0 1; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG="$pg" python tests/compact_core_v4_db/run_isolated.py 2>&1 | tee "$RUNNER_TEMP/stock-$pg.log"
+            grep -E '^Ran 758 tests' "$RUNNER_TEMP/stock-$pg.log"
+            grep -E '^OK \(skipped=' "$RUNNER_TEMP/stock-$pg.log"
+          done
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 python tests/compact_core_v4_ws_wire/run_wire_isolated.py
