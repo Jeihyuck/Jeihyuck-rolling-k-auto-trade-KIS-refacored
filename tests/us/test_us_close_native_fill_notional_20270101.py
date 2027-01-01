@@ -1,6 +1,7 @@
 """CLOSE notional report: one scoped native ledger, no journal cash replay."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -16,15 +17,16 @@ from trader.us.execution import order_journal, reconcile
 
 DAY = "2026-12-31"
 EPOCH = "fixture-epoch"
-ACCOUNT = "fixture-account"
+RAW_ACCOUNT = "fixture-account"
+ACCOUNT = hashlib.sha256(RAW_ACCOUNT.encode("utf-8")).hexdigest()
 PG = "postgresql+psycopg://fixture:fixture@127.0.0.1:55439/us_close_notional?sslmode=disable"
 requires_pg = pytest.mark.skipif(os.getenv("US_CLOSE_NOTIONAL_TEST_PG") != "1",
                                  reason="isolated native PostgreSQL report fixture")
 
 
-def _row(key, order, side, qty, price, *, day=DAY, epoch=EPOCH, meta=None):
+def _row(key, order, side, qty, price, *, day=DAY, epoch=EPOCH, account=ACCOUNT, meta=None):
     return dict(fill_idempotency_key=key, order_no=order, client_order_key="client-"+order,
-                side=side, symbol="FIXTURE", account_id=ACCOUNT, trading_epoch_id=epoch,
+                side=side, symbol="FIXTURE", account_id=account, trading_epoch_id=epoch,
                 trade_date=day, qty=qty, price_usd=price,
                 meta=json.dumps(meta or {"fill_evidence_type":"KIS_EXECUTION_ACTUAL"}))
 
@@ -64,6 +66,8 @@ def fixture(monkeypatch, tmp_path):
     monkeypatch.setenv("US_RECONCILE_WORKER_MODE", "LEGACY")
     monkeypatch.setattr(repos, "_get_engine_or_none", lambda: engine)
     monkeypatch.setattr(repos, "_active_us_epoch", lambda *_a, **_k: EPOCH)
+    monkeypatch.setattr("trader.account_state.get_account_key", lambda **_k: RAW_ACCOUNT)
+    monkeypatch.setattr("trader.account_state.resolve_env_name", lambda: "practice")
     for name, val in (("load_locked_us_watchlist", []), ("load_us_prep_status", None),
                       ("load_positions", []), ("load_us_daily_orders_for_report", []),
                       ("load_today_fills", []), ("load_execution_claim_health", {"available": True}),
@@ -129,8 +133,9 @@ def test_close_zero_phase_summary_four_native_fills_and_thirteen_journal_observa
     insert, run, events, queries, engine = fixture
     # Synthetic identifiers; replay the four-execution/17-share/$3332.50
     # aggregate economics and zero-order final phase, not production records.
-    rows = [_row("f1","101","SELL",7,175.25), _row("f2","102","SELL",3,173.39),
-            _row("f3","103","SELL",4,173.42), _row("f4","104","SELL",3,297.30)]
+    meta = {"fill_evidence_type":"KIS_ORDER_CUMULATIVE_ACTUAL"}
+    rows = [_row("f1","101","SELL",7,175.25,meta=meta), _row("f2","102","SELL",3,173.39,meta=meta),
+            _row("f3","103","SELL",4,173.42,meta=meta), _row("f4","104","SELL",3,297.30,meta=meta)]
     insert(rows + [_row("old","999","SELL",100,99,day="2026-12-30"),
                    _row("other","998","SELL",100,99,epoch="other-epoch")])
     events[:] = _journal(rows)
@@ -207,3 +212,39 @@ def test_verified_empty_distinct_from_missing_scope_or_conflicting_native_identi
     r=run()
     assert r["daily_fill_notional_projection_status"] == "UNVERIFIED"
     assert r["daily_sell_notional_filled"] is None
+
+
+@requires_pg
+@pytest.mark.parametrize("variant", ["wrong_account", "unknown_evidence", "missing_order",
+                                    "missing_client", "fractional_qty", "mixed_cumulative",
+                                    "two_cumulative", "nonfinite_notional"])
+def test_no_native_certification_for_incomplete_or_overlapping_proof(fixture, variant):
+    insert, run, events, queries, engine = fixture
+    row = _row("f","201","SELL",2,100)
+    rows = [row]
+    if variant == "wrong_account":
+        row["account_id"] = "not-active-account"
+    elif variant == "unknown_evidence":
+        row["meta"] = json.dumps({"fill_evidence_type":"UNKNOWN"})
+    elif variant == "missing_order":
+        row["order_no"] = ""
+    elif variant == "missing_client":
+        row["client_order_key"] = ""
+    elif variant == "fractional_qty":
+        row["qty"] = 0.5
+    elif variant == "mixed_cumulative":
+        rows.append(_row("cumulative","201","SELL",2,100,
+                         meta={"fill_evidence_type":"KIS_ORDER_CUMULATIVE_ACTUAL"}))
+    elif variant == "two_cumulative":
+        row["meta"] = json.dumps({"fill_evidence_type":"KIS_ORDER_CUMULATIVE_ACTUAL"})
+        rows.append(_row("different","201","SELL",3,100,
+                         meta={"fill_evidence_type":"KIS_ORDER_DETAIL_ACTUAL"}))
+    elif variant == "nonfinite_notional":
+        row["qty"] = "1e200"
+        row["price_usd"] = "1e200"
+    insert(rows)
+    r = run()
+    assert r["daily_fill_notional_projection_status"] == "UNVERIFIED"
+    assert r["daily_buy_notional_filled"] is None
+    assert r["daily_sell_notional_filled"] is None
+    assert r["daily_net_notional_filled"] is None

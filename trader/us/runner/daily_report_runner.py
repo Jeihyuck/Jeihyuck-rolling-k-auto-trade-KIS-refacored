@@ -2896,16 +2896,47 @@ def load_us_fills_breakdown(trade_date: str) -> dict:
         # A known active-epoch empty read proves zero native fills; unavailable
         # scope, missing execution identity, or malformed economics do not.
         import math
+        import hashlib
+        from trader.account_state import get_account_key, resolve_env_name
+        from trader.us.utils.order_no import normalize_us_order_no
+        try:
+            # The same account fingerprint used by repos._us_execution_claim_scope;
+            # active epoch was already resolved above, do not re-query it.
+            account_key = str(get_account_key(env=resolve_env_name()) or "").strip()
+            expected_account = hashlib.sha256(account_key.encode("utf-8")).hexdigest() if account_key else None
+        except Exception:
+            expected_account = None
         native_scope = population_scope(native_rows, trade_date)
+        cumulative_types = {"KIS_ORDER_CUMULATIVE_ACTUAL", "KIS_ORDER_DETAIL_ACTUAL"}
+        execution_types = {"KIS_EXECUTION_ACTUAL", "KIS_ACTUAL"}
         native_economics_ok = all(
             bool(str(row.get("fill_idempotency_key") or "").strip())
+            and bool(normalize_us_order_no(row.get("order_no")))
+            and bool(str(row.get("client_order_key") or "").strip())
+            and row.get("evidence_type") in cumulative_types | execution_types
             and str(row.get("side") or "").upper() in {"BUY", "SELL"}
             and str(row.get("trading_epoch_id") or "") == str(epoch_id)
+            and str(row.get("account_id") or "") == expected_account
             and math.isfinite(float(row.get("qty") or 0)) and float(row.get("qty") or 0) > 0
+            and float(row.get("qty") or 0).is_integer()
             and math.isfinite(float(row.get("price_usd") or 0)) and float(row.get("price_usd") or 0) > 0
             for row in native_rows
         )
-        if (epoch_id and not native_identity_conflict and native_economics_ok
+        # Never certify overlapping cumulative and execution populations
+        # for one broker order, or multiple different cumulative identities.
+        # Legacy storage counters are left untouched for investigation.
+        order_modes = {}
+        for row in native_rows:
+            mode = "CUMULATIVE" if row.get("evidence_type") in cumulative_types else "EXECUTION"
+            key = normalize_us_order_no(row.get("order_no"))
+            identities = order_modes.setdefault(key, {"CUMULATIVE": set(), "EXECUTION": set()})
+            identities[mode].add(str(row.get("fill_idempotency_key") or ""))
+        overlaps = any((m["CUMULATIVE"] and m["EXECUTION"]) or len(m["CUMULATIVE"]) > 1
+                       for m in order_modes.values())
+        finite_totals = all(math.isfinite(result[key]) for key in
+                            ("real_broker_buy_notional", "real_broker_sell_notional"))
+        if (epoch_id and expected_account and not native_identity_conflict and native_economics_ok
+                and not overlaps and finite_totals
                 and (not native_rows or native_scope.get("verified") is True)):
             result["native_fill_notional_status"] = "VERIFIED" if native_rows else "VERIFIED_EMPTY"
     except Exception as exc:
