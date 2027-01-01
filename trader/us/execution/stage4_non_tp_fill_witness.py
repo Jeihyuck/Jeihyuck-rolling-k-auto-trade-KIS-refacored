@@ -376,6 +376,29 @@ def _native_original_buy_contract(snapshot, meta, scope):
     return contract
 
 
+def legacy_broker_observation_fill(snapshot, scope):
+    """A prior native broker-observation commit, not a missing source fallback.
+
+    Only the observed persistent hard-exit class can use this distinct proof.
+    The current raw CCNL receipt is separately required by match_capture/
+    verify_current_receipts on every cycle, and the unique original atomic
+    outbox must attest the same broker-observation source and scope.
+    """
+    if not isinstance(scope,NonTpTerminalScope) or scope.kind!="HARD_STOP":
+        return False
+    orders=[json.loads(v) for v in snapshot.get("orders",[])]
+    fills=[json.loads(v) for v in snapshot.get("fills",[])]
+    active=[f for f in fills if (f.get("meta") or {}).get("accounting_active") is not False]
+    if len(orders)!=1 or len(active)!=1:
+        return False
+    om=orders[0].get("meta") or {}
+    fm=active[0].get("meta") or {}
+    return (str(om.get("stop_type") or om.get("exit_type") or "").lower()=="persistent_soft_stop_full_exit"
+            and fm.get("source_endpoint") in (None,"")
+            and fm.get("source")=="broker_order_observation"
+            and fm.get("fill_evidence_type")=="KIS_ORDER_CUMULATIVE_ACTUAL" and fm.get("is_synthetic") is False)
+
+
 def valid_economic_snapshot(row, scope, action, price):
     """Validate complete canonical atomic economics, not soft-stop stage state.
 
@@ -395,6 +418,7 @@ def valid_economic_snapshot(row, scope, action, price):
     # representation; monetary receipt fields use Decimal below.
     if len(row["orders"]) != 1:
         return False
+    legacy_source = legacy_broker_observation_fill(row,scope)
     raw_order = json.loads(row["orders"][0])
     raw_meta = raw_order.get("meta") or {}
     row = {**row, **{key: [json.loads(value, parse_float=Decimal) for value in row[key]]
@@ -442,7 +466,7 @@ def valid_economic_snapshot(row, scope, action, price):
             or f.get("qty") != scope.quantity or _price(f.get("price_usd")) != price
             or fm.get("fill_evidence_type") != "KIS_ORDER_CUMULATIVE_ACTUAL"
             or fm.get("is_synthetic") is not False
-            or fm.get("source_endpoint") != "KIS_INQUIRE_CCNL"
+            or (fm.get("source_endpoint") != "KIS_INQUIRE_CCNL" and not legacy_source)
             or _qty(fm.get("cumulative_filled_qty")) != scope.quantity
             or _qty(fm.get("requested_qty")) != scope.quantity
             or _qty(fm.get("remaining_qty")) != 0):
@@ -471,6 +495,13 @@ def valid_economic_snapshot(row, scope, action, price):
     if len(outbox) != 1:
         return False
     e = outbox[0]
+    if legacy_source:
+        payload=e.get("payload") or {}
+        if (payload.get("source")!="broker_order_observation" or payload.get("submit_attempt_provenance")!="ORIGINAL_VERIFIED"
+                or any(payload.get(k)!=v for k,v in {"broker_account_hash":scope.account_id,
+                     "trading_epoch_id":scope.trading_epoch_id,"portfolio_epoch_id":scope.portfolio_epoch_id,
+                     "position_cycle_id":scope.position_cycle_id}.items())):
+            return False
     return bool(_scope_matches(e, scope)
         and e.get("trade_date") == scope.trade_date and e.get("symbol") == scope.symbol
         and e.get("side") == "SELL" and e.get("submit_attempt_id") == scope.attempt_id

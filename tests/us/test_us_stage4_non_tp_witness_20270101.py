@@ -160,7 +160,7 @@ def seed_non_tp(e, holdings, *, closed=True, defect=None):
             key=f"SYNTH-NONTP-{n}";attempt=f"SYNTH-ATTEMPT-{n}";no=str(70100+n)
             meta.update(execution_action_key=action,submit_attempt_id=attempt)
             p={"e":EPOCH,"a":FP,"p":PORT,"cycle":CYCLE[sym],"td":TD,"action":action,
-                "label":identity.action,"instance":instance,"qty":qty,"attempt":attempt,
+                "label":identity.action.strip().upper(),"instance":instance,"qty":qty,"attempt":attempt,
                 "key":key,"sym":sym,"no":no}
             c.execute(sa.text("""
                 INSERT INTO us_execution_claims(action_key,env,account_id,market,trading_epoch_id,
@@ -226,6 +226,28 @@ def seed_non_tp(e, holdings, *, closed=True, defect=None):
                                  "broker_execution_time_status":"UNKNOWN_KIS_ORDER_CUMULATIVE",
                                  "broker_executed_at":None,"remaining_qty":0,"requested_qty":qty,
                                  "cumulative_filled_qty":qty}})
+    return rows
+
+
+def seed_mixed_native_observation(e,holdings,*,defect=None):
+    """3 current Stage4 receipts + one previously committed native hard exit."""
+    rows=seed_non_tp(e,holdings,closed=True)
+    source=rows[1];q=source["qty"];px=source["price_usd"]
+    result=repos.apply_broker_order_observation(
+        trade_date=TD,client_order_key="SYNTH-NONTP-1",raw_order_no=source["order_no"],
+        canonical_order_no=source["order_no"],symbol=source["symbol"],side="SELL",
+        requested_qty=q,filled_qty=q,remaining_qty=0,broker_status="FILLED",
+        evidence_type="KIS_ORDER_CUMULATIVE_ACTUAL",observed_at=TD+"T15:15:00+00:00",
+        raw_row={"requested_qty":q,"filled_qty":q,"remaining_qty":0,"avg_price_usd":px,
+                 "avg_price":px,"order_no":source["order_no"]})
+    assert result.get("status")=="OK" and result.get("authoritative") is True
+    with e.begin() as c:
+        meta=c.execute(sa.text("SELECT meta FROM us_fills WHERE client_order_key='SYNTH-NONTP-1'")).scalar_one()
+        assert meta.get("source")=="broker_order_observation" and meta.get("source_endpoint") in (None,"")
+        assert meta.get("fill_evidence_type")=="KIS_ORDER_CUMULATIVE_ACTUAL" and meta.get("is_synthetic") is False
+        if defect=="atomic_source_conflict":
+            c.execute(sa.text("""UPDATE us_order_events SET payload=jsonb_set(payload,'{source}',to_jsonb(CAST('unknown-source' AS text)))
+                WHERE client_order_key='SYNTH-NONTP-1' AND event_type='ORDER_FILLED' AND payload->>'settlement_atomic'='true'"""))
     return rows
 
 
@@ -473,6 +495,42 @@ def test_non_tp_typed_source_alias_and_closed_clock(pg_engine,monkeypatch,tmp_pa
     assert closed_secondary_indices(current,trade_date=TD,scope=scope)==set()
 
 
+def test_existing_broker_observation_requires_current_ccnl_and_atomic_source(pg_engine,monkeypatch,tmp_path):
+    prepare(pg_engine,monkeypatch,tmp_path)
+    monkeypatch.setenv("US_STAGE4_TERMINAL_RECEIPT_WITNESS","1")
+    monkeypatch.setenv("US_STAGE4_NON_TP_TERMINAL_WITNESS","1")
+    from trader.us.execution.stage4_terminal_fill_witness import (_compatible_native, verify_current_receipts)
+    rows=seed_mixed_native_observation(pg_engine,5)
+    clock=[0.];restore_memo(clock,monkeypatch)
+    first,_,_=cycle(pg_engine,rows,clock)
+    ws=assert_four_witnesses(pg_engine)
+    legacy=[w for w in ws if w.legacy_broker_observation]
+    assert len(legacy)==1 and legacy[0].scope.client_order_key=="SYNTH-NONTP-1"
+    assert not any(w.legacy_broker_observation for w in ws if w.scope.client_order_key!="SYNTH-NONTP-1")
+    with pg_engine.connect() as c:
+        fm=c.execute(sa.text("SELECT meta FROM us_fills WHERE client_order_key='SYNTH-NONTP-1'")).scalar_one()
+        om=c.execute(sa.text("SELECT meta FROM us_orders WHERE client_order_key='SYNTH-NONTP-1'")).scalar_one()
+    assert fm.get("source")=="broker_order_observation" and fm.get("source_endpoint") in (None,"")
+    assert om.get("source_endpoint")=="KIS_INQUIRE_CCNL"
+    scope={"env":"practice","market":"US","account_id":FP,"trading_epoch_id":EPOCH}
+    exact=all_snapshot(pg_engine)
+    r,_,ctr=cycle(pg_engine,rows,clock,delta=121)
+    assert r["fill_current_db_witness_count"]==4 and ctr["economic_writes"]==0 and all_snapshot(pg_engine)==exact
+    for field in ("remaining_qty","trade_date","status"):
+        bad=deepcopy(rows[1]);bad.pop(field,None)
+        assert not _compatible_native(legacy[0],bad,TD)
+    bad=deepcopy(rows[1]);bad["meta"].pop("remaining_qty")
+    assert not _compatible_native(legacy[0],bad,TD)
+    # Canonical original full commit still exists. A wrong source on that
+    # atomic event denies the separate old-observation witness.
+    rows=seed_mixed_native_observation(pg_engine,5,defect="atomic_source_conflict")
+    restore_memo(clock,monkeypatch)
+    cycle(pg_engine,rows,clock)
+    ws=worker._STAGE4_FILL_MEMOS[TD].terminal_witnesses
+    assert all(w.scope.client_order_key!="SYNTH-NONTP-1" for w in ws)
+    assert not any(w.legacy_broker_observation for w in ws)
+
+
 def test_non_tp_current_mixed_worker_runtime(pg_engine, monkeypatch, tmp_path):
     prepare(pg_engine,monkeypatch,tmp_path)
     monkeypatch.setenv("US_STAGE4_TERMINAL_RECEIPT_WITNESS","1")
@@ -488,7 +546,7 @@ def test_non_tp_current_mixed_worker_runtime(pg_engine, monkeypatch, tmp_path):
         for block in range(4):
             intervals=[delta for hits in groups[block*19:(block+1)*19] for delta in [121]+[10]*hits]
             for flag in (("0","1") if block%2==0 else ("1","0")):
-                rows=seed_non_tp(pg_engine,holdings,closed=True)
+                rows=seed_mixed_native_observation(pg_engine,holdings)
                 restore_memo(clock,monkeypatch)
                 with patch.dict(os.environ,{"US_STAGE4_NON_TP_TERMINAL_WITNESS":flag}):
                     initial,_,_=cycle(pg_engine,rows,clock)
@@ -496,7 +554,9 @@ def test_non_tp_current_mixed_worker_runtime(pg_engine, monkeypatch, tmp_path):
                     own=all_snapshot(pg_engine)
                     if expected is None:expected=own
                     assert own==expected
-                    if flag=="1":assert_four_witnesses(pg_engine)
+                    if flag=="1":
+                        ws=assert_four_witnesses(pg_engine)
+                        assert sum(w.legacy_broker_observation for w in ws)==1
                     else:assert not worker._STAGE4_FILL_MEMOS[TD].terminal_witnesses
                     for delta in intervals:
                         r,elapsed,ctr=cycle(pg_engine,rows,clock,delta=delta)
@@ -513,7 +573,7 @@ def test_non_tp_current_mixed_worker_runtime(pg_engine, monkeypatch, tmp_path):
                         full[flag]+=int(r["fill_receipt_commit"] is not None)
         assert len(times["0"])==len(times["1"])==680
         assert full=={"0":76,"1":0}
-        print("US_STAGE4_NON_TP_MIXED_FULL_RUNTIME",dict(holdings=holdings,native_receipts=4,
+        print("US_STAGE4_NON_TP_MIXED_FULL_RUNTIME",dict(holdings=holdings,native_receipts=4,prior_native_observation_count=1,
               cycles_per_arm=680,baseline=stats(times["0"]),candidate=stats(times["1"]),
               persist_baseline=stats(pers["0"]),persist_candidate=stats(pers["1"]),
               stage_baseline=stats(stages["0"]),stage_candidate=stats(stages["1"]),

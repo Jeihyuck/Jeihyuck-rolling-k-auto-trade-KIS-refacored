@@ -37,6 +37,7 @@ class TerminalReceiptWitness:
     price: str
     state_digest: str
     receipt_digest: str = ""
+    legacy_broker_observation: bool = False
 
 
 @contextmanager
@@ -442,7 +443,7 @@ def capture_after_atomic_settlement(conn, *, scope, action_key, price, order_met
     canonical economic settlement or turn a failed write into success.
     """
     captured = _capture.get()
-    from trader.us.execution.stage4_non_tp_fill_witness import (NonTpTerminalScope, classify_order, enabled, valid_economic_snapshot)
+    from trader.us.execution.stage4_non_tp_fill_witness import (NonTpTerminalScope, classify_order, enabled, valid_economic_snapshot, legacy_broker_observation_fill)
     generic = isinstance(scope, NonTpTerminalScope)
     if captured is None or not (isinstance(scope, USCompletedFillScope) or (generic and enabled())):
         return
@@ -455,7 +456,8 @@ def capture_after_atomic_settlement(conn, *, scope, action_key, price, order_met
             row = _read(conn, [(scope, action_key, px)]).get(scope.client_order_key)
             validator = valid_economic_snapshot if generic else _valid
             if row and validator(row["proof"], scope, action_key, px):
-                captured.append(TerminalReceiptWitness(scope, action_key, str(px), row["digest"]))
+                captured.append(TerminalReceiptWitness(scope, action_key, str(px), row["digest"],
+                    legacy_broker_observation=generic and legacy_broker_observation_fill(row["proof"],scope)))
     except Exception as exc:
         logger.warning("[US_STAGE4][TERMINAL_CAPTURE_UNAVAILABLE] type=%s", type(exc).__name__)
 
@@ -483,6 +485,15 @@ def _eligible_rows(rows, trade_date, *, allow_secondary=False):
 def _compatible_native(witness, row, trade_date):
     from trader.us.execution.stage4_non_tp_fill_witness import NonTpTerminalScope, source_compatible
     generic = isinstance(witness.scope, NonTpTerminalScope)
+    if witness.legacy_broker_observation:
+        # Distinct old commit proof must meet a stricter *current* CCNL
+        # receipt completeness rule. Do not infer missing remaining/date.
+        meta=row.get("meta") or {}
+        if (not generic or row.get("trade_date")!=trade_date
+                or str(row.get("status") or "").upper()!="FILLED"
+                or row.get("remaining_qty") is None or meta.get("remaining_qty") is None
+                or _qty(row["remaining_qty"]) != 0 or _qty(meta["remaining_qty"]) != 0):
+            return False
     return (native_identity(row, trade_date, allow_secondary=generic) is not None
             and (not generic or source_compatible(witness.scope, row)))
 
