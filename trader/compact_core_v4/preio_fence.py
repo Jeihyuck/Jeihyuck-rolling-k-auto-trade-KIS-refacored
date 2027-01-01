@@ -118,9 +118,10 @@ class IsolatedPreIOFence:
                 events=self._native_events,now=self._session.clock(),return_quote=True)
             if not runner_link:return None
         if identity.strategy_owner=="TQQQ_INFINITE" and identity.action_instance is not None:
-            from .tqqq_exit_ledger import linked_stage_current
-            if self._native is None or not linked_stage_current(conn,self.g,scope=scope,identity=identity,symbol=symbol,
-                    attempt_id=attempt,custody=custody,outcomes=self._native_outcomes,events=self._native_events):return None
+            from .tqqq_exit_ledger import _linked_stage_current_after_writer
+            if self._native is None or not _linked_stage_current_after_writer(conn,self.g,scope=scope,identity=identity,symbol=symbol,
+                    attempt_id=attempt,custody=custody,outcomes=self._native_outcomes,events=self._native_events,
+                    writer=writer,writer_term=term):return None
         # Freshness is checked under these same locks immediately before arming
         # or dispatch, after the exact attempt/journal has been identified.
         return t,custody,runner_link

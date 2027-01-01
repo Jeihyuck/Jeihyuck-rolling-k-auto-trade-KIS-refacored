@@ -62,7 +62,43 @@ class FirstExit:
     stage_target:int|None=None
 
 
-def _stage_exit(conn,g,*,scope,cycle,outcomes,events,group,prior_digest=None,attempt_id=None):
+# Only the existing account-writer-held pre-I/O helper may opt in. The
+# immutable root witness lives for one read-only verification invocation,
+# not for a quote, reservation, owner term or later arm/dispatch callback.
+_WRITER_TP1_READ_TOKEN = object()
+
+
+class _WriterTP1Read:
+    __slots__=("conn","txn","nested","g","scope","cycle","outcomes","events","enabled","root")
+
+    def __init__(self,conn,g,*,scope,cycle,outcomes,events):
+        self.conn=conn;self.txn=conn.get_transaction();self.nested=conn.get_nested_transaction()
+        self.g=g;self.scope=scope;self.cycle=cycle;self.outcomes=outcomes;self.events=events
+        self.enabled=True;self.root=None
+
+    def disable(self):
+        self.enabled=False;self.root=None
+
+    def prior(self,conn,g,*,scope,cycle,outcomes,events):
+        if (not self.enabled or conn is not self.conn or conn.get_transaction() is not self.txn
+                or conn.get_nested_transaction() is not self.nested or not conn.in_transaction()
+                or g is not self.g or scope!=self.scope or cycle!=self.cycle
+                or outcomes is not self.outcomes or events is not self.events):
+            self.disable()
+            return first_exit(conn,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events)
+        if self.root is None:
+            # The first read occurs at the original proof point, after the
+            # earlier exact parent checks. Never reuse a failed/older root.
+            root=first_exit(conn,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events)
+            if root.status=="TQQQ_FIRST_EXIT_VERIFIED" and root.day==scope.trading_date:
+                self.root=root
+            else:
+                self.disable()
+            return root
+        return self.root
+
+
+def _stage_exit(conn,g,*,scope,cycle,outcomes,events,group,prior_digest=None,attempt_id=None,_tp1_read=None):
     fail=lambda reason:FirstExit(reason)
     account=sha256(scope.account.encode()).hexdigest()
     ident=SemanticActionIdentity("practice",account,"US",scope.epoch,"TQQQ_INFINITE",cycle,ACTION,scope.trading_date,action_instance=group)
@@ -81,6 +117,9 @@ def _stage_exit(conn,g,*,scope,cycle,outcomes,events,group,prior_digest=None,att
         historical=attempt_id is not None
         partial=group in ("TP1","TP2","CAPITAL_RECOVERY") and 0<qty<requested and x[t.c.attempt_state]=="CANCELLED_PARTIAL_FILL"
         full=0<qty==requested and x[t.c.attempt_state]=="FILLED"
+        if _tp1_read is not None and (not historical or not partial or group!="TP2"
+                or day!=scope.trading_date or p.get("post_tp1_state_digest") is not None):
+            _tp1_read.disable()
         target=x[a.c.target_qty];continued=p.get("partial_parent") is not None
         if (type(target) is not int or target<requested or (not continued and target!=requested)
             or continued and (group not in ("TP2","CAPITAL_RECOVERY") or target==requested)
@@ -109,7 +148,8 @@ def _stage_exit(conn,g,*,scope,cycle,outcomes,events,group,prior_digest=None,att
         if (event_identity(linked_event)!=p["event_id"] or linked_event.event.symbol!="TQQQ" or linked_event.event.scope.trading_date!=day
             or not historical and (latest!=attempt or x[a.c.trade_date]>day)
             or not verify_exit_retry_lineage(conn,g,scope=scope,cycle=cycle,group=group,data=p,
-                attempt_id=attempt,attempt_no=x[t.c.attempt_no],observed_at=linked_event.event.observed_at,outcomes=outcomes,events=events)):
+                attempt_id=attempt,attempt_no=x[t.c.attempt_no],observed_at=linked_event.event.observed_at,outcomes=outcomes,events=events,
+                _tp1_read=_tp1_read)):
             return fail("TQQQ_FIRST_EXIT_EVIDENCE_UNPROVEN")
         ns=SimpleNamespace(env="practice",market="US",account_scope=account,trading_epoch_id=scope.epoch,strategy_owner="TQQQ_INFINITE",
             position_cycle_id=cycle,client_order_key=client,side="SELL",broker_trade_date=day,exchange=x[k.c.exchange])
@@ -251,10 +291,11 @@ def verified_post_tp1_holding(conn,g,*,scope,cycle,prior,holding):
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return None
 
 
-def _final_remainder_witness(conn,g,*,scope,cycle,group,outcomes,events,prior_digest=None,attempt_id=None):
+def _final_remainder_witness(conn,g,*,scope,cycle,group,outcomes,events,prior_digest=None,attempt_id=None,_tp1_read=None):
     positive=_stage_exit(conn,g,scope=scope,cycle=cycle,group=group,outcomes=outcomes,events=events,
-        prior_digest=prior_digest,attempt_id=attempt_id)
+        prior_digest=prior_digest,attempt_id=attempt_id,_tp1_read=_tp1_read)
     if positive.status=="TQQQ_FINAL_PARTIAL_CANCEL_VERIFIED":return positive
+    if _tp1_read is not None:_tp1_read.disable()
     zero=zero_stage_cancellation(conn,g,scope=scope,cycle=cycle,group=group,outcomes=outcomes,events=events,attempt_id=attempt_id)
     if (zero.status=="TQQQ_ZERO_STAGE_CANCEL_VERIFIED" and zero.stage_target is not None
         and zero.stage_target>zero.requested and zero.requested==zero.holding and zero.holding>0):
@@ -326,7 +367,21 @@ def terminal_exit(conn,g,*,scope,cycle,outcomes,events):
     return final
 
 
-def linked_stage_current(conn,g,*,scope,identity,symbol,attempt_id,custody,outcomes,events):
+def _linked_stage_current_after_writer(conn,g,*,scope,identity,symbol,attempt_id,custody,outcomes,events,writer,writer_term):
+    # Private caller is IsolatedPreIOFence._check, after the original exact
+    # account writer AND custody/reservation/active-attempt locks. This
+    # wrapper grants no authority and never substitutes for those locks.
+    token=None
+    if (conn.dialect.name=="postgresql" and conn.in_transaction()
+            and writer is not None and writer["market"]==scope.market
+            and writer["account"]==identity.account_id and writer["epoch"]==scope.epoch
+            and writer["term"]==writer_term):
+        token=_WRITER_TP1_READ_TOKEN
+    return linked_stage_current(conn,g,scope=scope,identity=identity,symbol=symbol,attempt_id=attempt_id,
+        custody=custody,outcomes=outcomes,events=events,_writer_tp1_token=token)
+
+
+def linked_stage_current(conn,g,*,scope,identity,symbol,attempt_id,custody,outcomes,events,_writer_tp1_token=None):
     if symbol!="TQQQ" or identity.strategy_owner!="TQQQ_INFINITE" or identity.action!=ACTION:return False
     table=g.tqqq_exit_proofs
     row=conn.execute(sa.select(table).where(table.c.attempt_id==attempt_id)).mappings().one_or_none()
@@ -343,10 +398,18 @@ def linked_stage_current(conn,g,*,scope,identity,symbol,attempt_id,custody,outco
         if linked is None or tuple(linked[:3])!=(p["event_id"],p["event_digest"],p["qty"]):return False
         event=decode(linked[3],p["event_digest"])
         attempt_no=conn.execute(sa.select(g.attempts.c.attempt_no).where(g.attempts.c.attempt_id==attempt_id)).scalar_one_or_none()
+        local=None
+        if (_writer_tp1_token is _WRITER_TP1_READ_TOKEN and conn.dialect.name=="postgresql" and conn.in_transaction()
+                and p["group"]=="TP2" and isinstance(p.get("partial_parent"),str) and p["partial_parent"]
+                and p.get("post_tp1_state_digest") is None and p.get("retry_parent") is None
+                and p.get("retry_digest") is None and type(attempt_no) is int and 2<=attempt_no<=64):
+            local=_WriterTP1Read(conn,g,scope=scope,cycle=identity.lifecycle_id,outcomes=outcomes,events=events)
         if attempt_no is None or not verify_exit_retry_lineage(conn,g,scope=scope,cycle=identity.lifecycle_id,group=p["group"],data=p,
-            attempt_id=attempt_id,attempt_no=attempt_no,observed_at=event.event.observed_at,outcomes=outcomes,events=events):return False
+            attempt_id=attempt_id,attempt_no=attempt_no,observed_at=event.event.observed_at,outcomes=outcomes,events=events,
+            _tp1_read=local):return False
         if p["group"]=="TP2":
-            prior=first_exit(conn,g,scope=scope,cycle=identity.lifecycle_id,outcomes=outcomes,events=events)
+            prior=(local.prior(conn,g,scope=scope,cycle=identity.lifecycle_id,outcomes=outcomes,events=events)
+                if local is not None else first_exit(conn,g,scope=scope,cycle=identity.lifecycle_id,outcomes=outcomes,events=events))
             if prior.status!="TQQQ_FIRST_EXIT_VERIFIED" or prior.digest!=p["prior_digest"]:return False
             if p.get("partial_parent") is not None:return True
             if prior.residual==p["holding"]:return p.get("post_tp1_state_digest") is None
@@ -446,9 +509,13 @@ def verify_zero_retry_lineage(conn,g,*,scope,cycle,group,data,attempt_id,attempt
 
 
 
-def verify_exit_retry_lineage(conn,g,*,scope,cycle,group,data,attempt_id,attempt_no,observed_at,outcomes,events):
+def verify_exit_retry_lineage(conn,g,*,scope,cycle,group,data,attempt_id,attempt_no,observed_at,outcomes,events,_tp1_read=None):
     """Exact positive-partial predecessor or legacy zero-cancel chain."""
     previous=data.get("partial_parent");digest=data.get("partial_digest")
+    if _tp1_read is not None and (group!="TP2" or data.get("post_tp1_state_digest") is not None
+            or data.get("retry_parent") is not None or data.get("retry_digest") is not None
+            or previous is None and attempt_no!=1):
+        _tp1_read.disable()
     if previous is None and digest is None:
         return verify_zero_retry_lineage(conn,g,scope=scope,cycle=cycle,group=group,data=data,
             attempt_id=attempt_id,attempt_no=attempt_no,observed_at=observed_at,outcomes=outcomes,events=events)
@@ -461,14 +528,15 @@ def verify_exit_retry_lineage(conn,g,*,scope,cycle,group,data,attempt_id,attempt
     predecessor=conn.execute(sa.select(t.c.attempt_id).where(t.c.action_key==key,t.c.attempt_no==attempt_no-1)).scalar_one_or_none()
     if predecessor!=previous:return False
     parent=_final_remainder_witness(conn,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events,
-        group=group,prior_digest=data["prior_digest"],attempt_id=previous)
+        group=group,prior_digest=data["prior_digest"],attempt_id=previous,_tp1_read=_tp1_read)
     if (parent.status!="TQQQ_FINAL_PARTIAL_CANCEL_VERIFIED" or parent.digest!=digest
         or parent.residual!=data["qty"] or parent.residual!=data["holding"] or parent.residual!=data["orderable"]
         or parent.observed_at>=observed_at or parent.post_tp1_state_digest!=data.get("post_tp1_state_digest")):return False
     # A later verified BUY can enlarge TP2 only before the first full-exit
     # attempt; the continuation must not silently include new shares.
     if group=="TP2":
-        prior=first_exit(conn,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events)
+        prior=(_tp1_read.prior(conn,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events)
+               if _tp1_read is not None else first_exit(conn,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events))
         if prior.status!="TQQQ_FIRST_EXIT_VERIFIED" or prior.digest!=data["prior_digest"]:return False
         if prior.residual==parent.stage_target:return parent.post_tp1_state_digest is None
         expanded=verified_post_tp1_holding(conn,g,scope=scope,cycle=cycle,prior=prior,holding=parent.stage_target)
