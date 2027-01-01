@@ -193,6 +193,75 @@ FROM snapshot
 """)
 
 
+# The broader alias/client proof is intentionally separate from the existing TP query.
+_NON_TP_SNAPSHOT = text("""
+WITH input AS MATERIALIZED (
+  SELECT * FROM jsonb_to_recordset(CAST(:keys AS jsonb)) AS k(
+    action_key text, account_id text, trading_epoch_id text,
+    portfolio_epoch_id text, position_cycle_id text, client_order_key text,
+    attempt_id text, trade_date text, symbol text, stage text,
+    broker_order_no text, quantity integer)
+), active_epoch AS MATERIALIZED (
+  SELECT trading_epoch_id FROM trading_epochs
+   WHERE env='practice' AND account_id=:account_key AND status='ACTIVE'
+), snapshot AS MATERIALIZED (
+SELECT k.client_order_key,
+ ARRAY(SELECT row_to_json(o)::text FROM (
+     SELECT * FROM us_orders
+      WHERE (trading_epoch_id=k.trading_epoch_id
+        AND trade_date=CAST(k.trade_date AS date)
+        AND (order_no=k.broker_order_no OR client_order_key=k.client_order_key
+             OR (symbol=k.symbol AND
+                 COALESCE(NULLIF(ltrim(btrim(order_no),'0'),''),'0')=
+                 COALESCE(NULLIF(ltrim(btrim(k.broker_order_no),'0'),''),'0'))))
+        OR (k.stage='' AND client_order_key=k.client_order_key)
+      ORDER BY id
+ ) o) AS orders,
+ ARRAY(SELECT row_to_json(f)::text FROM (
+     SELECT * FROM us_fills
+      WHERE (trading_epoch_id=k.trading_epoch_id
+        AND trade_date=CAST(k.trade_date AS date)
+        AND (order_no=k.broker_order_no OR client_order_key=k.client_order_key
+             OR (k.stage='' AND symbol=k.symbol AND
+                 COALESCE(NULLIF(ltrim(btrim(order_no),'0'),''),'0')=
+                 COALESCE(NULLIF(ltrim(btrim(k.broker_order_no),'0'),''),'0'))))
+        OR (k.stage='' AND client_order_key=k.client_order_key)
+      ORDER BY id
+ ) f) AS fills,
+ ARRAY(SELECT row_to_json(c)::text FROM (
+     SELECT * FROM us_execution_claims WHERE action_key=k.action_key
+ ) c) AS claims,
+ ARRAY(SELECT row_to_json(a)::text FROM (
+     SELECT * FROM us_execution_attempts WHERE action_key=k.action_key ORDER BY attempt_no
+ ) a) AS attempts,
+ ARRAY(SELECT row_to_json(j)::text FROM (
+     SELECT * FROM us_order_events WHERE client_order_key IN
+         (SELECT client_order_key FROM us_execution_attempts WHERE action_key=k.action_key)
+         OR client_order_key=k.client_order_key
+         OR submit_attempt_id=k.attempt_id
+     ORDER BY event_id
+ ) j) AS events,
+ ARRAY(SELECT row_to_json(s)::text FROM (
+     SELECT * FROM us_profit_capture_lifecycle
+      WHERE trade_date=CAST(k.trade_date AS date) AND symbol=k.symbol
+        AND position_lifecycle_id=k.position_cycle_id AND stage=k.stage
+      ORDER BY stage
+ ) s) AS stages,
+ EXISTS(SELECT 1 FROM us_orders WHERE client_order_key IN
+     (SELECT client_order_key FROM us_execution_attempts WHERE action_key=k.action_key AND attempt_id<>k.attempt_id)) AS prior_order,
+ EXISTS(SELECT 1 FROM us_fills WHERE client_order_key IN
+     (SELECT client_order_key FROM us_execution_attempts WHERE action_key=k.action_key AND attempt_id<>k.attempt_id)) AS prior_fill
+FROM input k
+WHERE (SELECT COUNT(*) FROM active_epoch)=1
+  AND k.trading_epoch_id=(SELECT MIN(trading_epoch_id) FROM active_epoch)
+)
+SELECT client_order_key,
+       CASE WHEN CAST(:include_rows AS boolean) THEN row_to_json(snapshot)::text ELSE NULL END AS proof,
+       encode(sha256(convert_to(row_to_json(snapshot)::text,'UTF8')),'hex') AS digest
+FROM snapshot
+""")
+
+
 def _read(conn, items, *, include_rows=True):
     from trader.account_state import get_account_key, resolve_env_name
     env = resolve_env_name()
@@ -201,7 +270,8 @@ def _read(conn, items, *, include_rows=True):
     if env != "practice" or any(scope.account_id != account for scope, _, _ in items):
         return {}
     keys = [dict(asdict(scope), action_key=action) for scope, action, _ in items]
-    rows = conn.execute(_SNAPSHOT, {"keys": json.dumps(keys), "account_key": account_key,
+    query = _NON_TP_SNAPSHOT if any(isinstance(scope, NonTpTerminalScope) for scope, _, _ in items) else _SNAPSHOT
+    rows = conn.execute(query, {"keys": json.dumps(keys), "account_key": account_key,
                                     "include_rows": include_rows}).mappings().all()
     result = {str(row["client_order_key"]): {
         "digest": row["digest"], "proof": json.loads(row["proof"]) if row["proof"] is not None else None,

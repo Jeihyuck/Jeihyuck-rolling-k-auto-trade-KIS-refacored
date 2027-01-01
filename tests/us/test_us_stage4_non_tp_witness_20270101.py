@@ -2,6 +2,7 @@
 from __future__ import annotations
 from copy import deepcopy
 from datetime import date, datetime, timezone
+from dataclasses import replace
 import os
 import random
 from unittest.mock import patch
@@ -35,7 +36,7 @@ GROUPS = (
 CYCLE = {"SYNAAA":"synthetic-non-tp-life-A", "SYNBBB":"synthetic-non-tp-life-B"}
 
 
-def seed_non_tp(e, holdings, *, closed=True):
+def seed_non_tp(e, holdings, *, closed=True, defect=None):
     rows = []
     with e.begin() as c:
         repos._ensure_us_position_risk_state_table(c)
@@ -64,12 +65,28 @@ def seed_non_tp(e, holdings, *, closed=True):
                 contract = build_us_entry_exit_contract({"symbol":sym,"strategy_owner":"US_STANDARD",
                     "position_action":"NEW_POSITION_BUY","book":"SWING_BOOK",
                     "horizon":"SWING_CARRY","exit_policy":"US_SWING_DEFAULT"})
-            instance = TD if family=="SOFT_STOP" else contract["sha256"] if family=="PROFIT_DEFENSE_PARTIAL" else None
-            identity=SemanticActionIdentity(env="practice",account_id=FP,market="US",
-                     trading_epoch_id=EPOCH,strategy_owner="US_STANDARD",lifecycle_id=CYCLE[sym],
-                     action=action_label,trade_date=date.fromisoformat(TD),action_instance=instance)
+            meta={"strategy_owner":"US_STANDARD","broker_account_hash":FP,"trading_epoch_id":EPOCH,
+                  "portfolio_epoch_id":PORT,"position_cycle_id":CYCLE[sym],"position_lifecycle_id":CYCLE[sym],
+                  "entry_exit_contract":contract,"entry_exit_contract_sha256":contract["sha256"],
+                  "entry_exit_contract_version":contract["version"],"broker_avg_price":100.0,
+                  "exit_type":exit_type,"exit_family":family,"semantic_action":action_label,
+                  "reason":"synthetic strategy result"}
+            if family=="PROFIT_DEFENSE_PARTIAL":
+                meta.update(source_entry_contract_version=contract["version"],
+                            source_entry_contract_sha256=contract["sha256"],
+                            v3_signed_entry_contract=deepcopy(contract))
+            from trader.us.execution.order_router import _semantic_action_identity
+            identity=_semantic_action_identity({"symbol":sym,"side":"SELL","trade_date":TD,"qty":qty,
+                    "strategy_owner":"US_STANDARD","position_lifecycle_id":CYCLE[sym],"meta":meta},
+                    account_env="practice")
+            if defect=="wrong_soft_instance" and n==0:
+                identity=replace(identity, action_instance="synthetic-wrong-date")
+            if defect=="missing_v3_source" and n==2:
+                meta.pop("v3_signed_entry_contract")
             action=identity.action_key
+            instance=identity.action_instance
             key=f"SYNTH-NONTP-{n}";attempt=f"SYNTH-ATTEMPT-{n}";no=str(70100+n)
+            meta.update(execution_action_key=action,submit_attempt_id=attempt)
             p={"e":EPOCH,"a":FP,"p":PORT,"cycle":CYCLE[sym],"td":TD,"action":action,
                 "label":action_label,"instance":instance,"qty":qty,"attempt":attempt,
                 "key":key,"sym":sym,"no":no}
@@ -86,13 +103,6 @@ def seed_non_tp(e, holdings, *, closed=True):
                            cumulative_filled_qty,attempt_state,authoritative)
                 VALUES (:attempt,:action,1,:qty,:key,NULL,'ACKED',FALSE)
             """),p)
-            meta={"strategy_owner":"US_STANDARD","broker_account_hash":FP,"trading_epoch_id":EPOCH,
-                  "portfolio_epoch_id":PORT,"position_cycle_id":CYCLE[sym],"position_lifecycle_id":CYCLE[sym],
-                  "execution_action_key":action,"submit_attempt_id":attempt,
-                  "entry_exit_contract":contract,"entry_exit_contract_sha256":contract["sha256"],
-                  "entry_exit_contract_version":contract["version"],"broker_avg_price":100.0,
-                  "exit_type":exit_type,"exit_family":family,"semantic_action":action_label,
-                  "reason":"synthetic strategy result"}
             c.execute(sa.text("""
                 INSERT INTO us_orders(trade_date,client_order_key,symbol,exchange,side,qty_requested,qty_filled,
                     avg_price_usd,order_no,status,env,dry_run,account_id,trading_epoch_id,portfolio_epoch_id,
@@ -204,7 +214,8 @@ def test_non_tp_open_soft_projection_not_elided(pg_engine, monkeypatch, tmp_path
     real=tick._mark_soft_stop_stages_from_records
     calls=[]
     def observe(records,**kw):
-        calls.extend(str(row.get("order_no")) for row in records)
+        if isinstance(records,list):
+            calls.extend(str(row.get("order_no")) for row in records if isinstance(row,dict))
         return real(records,**kw)
     with patch.object(tick,"_mark_soft_stop_stages_from_records",side_effect=observe):
         r,_,_=cycle(pg_engine,rows,clock,delta=10)
@@ -254,6 +265,61 @@ def test_non_tp_first_partial_receipt_and_legacy_fence(pg_engine, monkeypatch, t
                    {"profit_capture_stage":"tp1"},{"trend_stage":"trend_trim"},{"strategy_owner":"TQQQ_INFINITE"},
                    {"exit_family":"HARD_STOP"},{"exit_type":"unknown"}):
         assert classify_order({},dict(meta,**update))==""
+
+@pytest.mark.parametrize("defect,index",[("wrong_soft_instance",0),("missing_v3_source",2)])
+def test_non_tp_original_router_lineage_fences(pg_engine,monkeypatch,tmp_path,defect,index):
+    prepare(pg_engine,monkeypatch,tmp_path)
+    monkeypatch.setenv("US_STAGE4_TERMINAL_RECEIPT_WITNESS","1")
+    monkeypatch.setenv("US_STAGE4_NON_TP_TERMINAL_WITNESS","1")
+    from trader.us.execution.stage4_terminal_fill_witness import capture_terminal_receipts
+    rows=seed_non_tp(pg_engine,5,defect=defect)
+    with capture_terminal_receipts(True) as captured:
+        result=repos.save_fills_with_result([rows[index]],trade_date=TD)
+    assert result["status"]=="OK" and not captured
+    # Canonical native fill remains durable; only optional no-op proof denied.
+    with pg_engine.connect() as c:
+        assert c.execute(sa.text("SELECT status,qty_filled FROM us_orders WHERE client_order_key=:k"),
+            {"k":f"SYNTH-NONTP-{index}"}).one()==("FILLED",rows[index]["qty"])
+
+
+def test_non_tp_typed_source_alias_and_closed_clock(pg_engine,monkeypatch,tmp_path):
+    prepare(pg_engine,monkeypatch,tmp_path)
+    monkeypatch.setenv("US_STAGE4_TERMINAL_RECEIPT_WITNESS","1")
+    monkeypatch.setenv("US_STAGE4_NON_TP_TERMINAL_WITNESS","1")
+    from trader.us.execution.stage4_terminal_fill_witness import verify_current_receipts
+    from trader.us.execution.stage4_non_tp_fill_witness import source_compatible
+    rows=seed_non_tp(pg_engine,5,closed=True)
+    clock=[0.];restore_memo(clock,monkeypatch)
+    cycle(pg_engine,rows,clock)
+    ws=assert_four_witnesses(pg_engine)
+    scope={"env":"practice","market":"US","account_id":FP,"trading_epoch_id":EPOCH}
+    current=verify_current_receipts(ws,rows,trade_date=TD,scope=scope)
+    assert set(current)==set(range(4))
+    assert closed_secondary_indices(current,trade_date=TD,scope=scope)=={0}
+    for key in ("account_id","trading_epoch_id","portfolio_epoch_id","position_cycle_id",
+                "position_lifecycle_id","strategy_owner","env","exit_family"):
+        bad=deepcopy(rows)
+        bad[0]["meta"][key]="wrong-typed-identity"
+        assert not source_compatible(current[0].scope,bad[0])
+        assert set(verify_current_receipts(ws,bad,trade_date=TD,scope=scope))=={2}
+    # Actual extra inactive numeric alias with a distinct client is not an
+    # exact original fill even if quantities and prices are otherwise valid.
+    with pg_engine.begin() as c:
+        c.execute(sa.text("""
+            INSERT INTO us_fills(trade_date,symbol,exchange,side,qty,price_usd,order_no,client_order_key,
+                    filled_at,meta,fill_idempotency_key,account_id,trading_epoch_id,portfolio_epoch_id,position_cycle_id)
+              SELECT trade_date,symbol,exchange,side,qty,price_usd,'000'||order_no,'SYNTH-ALIAS-CONFLICT',
+                    filled_at,meta||'{"accounting_active":false}'::jsonb,'SYNTH-ALIAS-ID',
+                    account_id,trading_epoch_id,portfolio_epoch_id,position_cycle_id
+                FROM us_fills WHERE client_order_key='SYNTH-NONTP-0'
+        """))
+    assert set(verify_current_receipts(ws,rows,trade_date=TD,scope=scope))=={2}
+    # Closed proof clock must be the same native trade date, not just a
+    # separately stated date field.
+    with pg_engine.begin() as c:
+        c.execute(sa.text("UPDATE us_position_risk_state SET state=jsonb_set(state,'{lifecycle,closed_at}',to_jsonb(CAST('2026-12-29T20:00:00+00:00' AS text))) WHERE symbol='SYNAAA'"))
+    assert closed_secondary_indices(current,trade_date=TD,scope=scope)==set()
+
 
 def test_non_tp_current_mixed_worker_runtime(pg_engine, monkeypatch, tmp_path):
     prepare(pg_engine,monkeypatch,tmp_path)
