@@ -1,0 +1,86 @@
+name: Validation only current approved V4 exact #841 native driver union
+on:
+  push:
+    branches: [validation-cc-v4-current-841-driver-union-0102]
+permissions:
+  contents: read
+jobs:
+  exact-native-pg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5, 10, 15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11
+      - name: Exact old source runtime callsite audit
+        run: |
+          test "$(git hash-object trader/compact_core_v4/isolated_us_session_driver.py)" = 57c7498e7c50e61ca67384a044cada48bb1d8444
+          test "$(git hash-object trader/compact_core_v4/ws_reconnect_coordinator.py)" = 0968f1f29bbad3f194365b760346c79324599346
+          test "$(git hash-object tests/compact_core_v4_db/test_owned_us_session_driver.py)" = ddce0459c658b4be43a19cc9698e6627e40f69ad
+          test "$(git rev-parse HEAD^)" = d232515e7375610fc4e94e9bcbdd788dbb818827
+          git grep -n -E 'IsolatedRecoveryCadence|IsolatedNativeQuoteRuntimeBridge' d232515e7375610fc4e94e9bcbdd788dbb818827 -- trader scripts || true
+          if git grep -n -E 'IsolatedRecoveryCadence[[:space:]]*\(|IsolatedWSReconnectCoordinator[[:space:]]*\(' d232515e7375610fc4e94e9bcbdd788dbb818827 -- trader scripts; then
+            echo "Unexpected deployed/callsite found; review exact source before driver"
+            exit 1
+          fi
+          git grep -n -E "self.bridge=IsolatedNativeQuoteRuntimeBridge" d232515e7375610fc4e94e9bcbdd788dbb818827 -- trader/compact_core_v4/ws_reconnect_coordinator.py
+          if git grep -n -E "\.(receive_step|dispatch_one|claim_protection|run_current|run_boundary)[[:space:]]*\(" d232515e7375610fc4e94e9bcbdd788dbb818827 -- trader/compact_core_v4/ws_reconnect_coordinator.py; then
+            echo "Coordinator already invokes worker loop, review overlap"
+            exit 1
+          fi
+      - name: Baseline absence or exact candidate native workers
+        run: |
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_DRIVER_LOAD=${{ matrix.load }} python - <<'PY'
+          import pathlib,unittest,sys,time,json,os
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_owned_us_session_driver")
+          class TimedResult(unittest.TextTestResult):
+              def startTest(self,test):
+                  super().startTest(test);self._start=time.perf_counter_ns()
+              def stopTest(self,test):
+                  print("US_841_CURRENT_TEST_WALL "+json.dumps(dict(load=int(os.environ["CC_V4_DRIVER_LOAD"]),test=test.id(),wall_ms=(time.perf_counter_ns()-self._start)/1e6)),flush=True)
+                  super().stopTest(test)
+          result=unittest.TextTestRunner(verbosity=2,resultclass=TimedResult).run(suite)
+          assert result.testsRun==6 and result.wasSuccessful() and len(result.skipped)==1
+          sys.exit(0)
+          PY
+      - name: Full isolated PG regression
+        if: always() && matrix.load == 5
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 python tests/compact_core_v4_db/run_isolated.py
+  full-sqlite-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install SQLAlchemy==2.0.44
+      - name: Full isolated SQLite unchanged path
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" python tests/compact_core_v4_db/run_isolated.py
