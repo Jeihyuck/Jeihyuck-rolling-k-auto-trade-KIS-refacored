@@ -1,0 +1,120 @@
+name: "US NEW 3/6 actual risk reset source (validation only)"
+on:
+  push:
+    branches: ["validation-cc-v4-us-native-soft-risk-reset-source-clean-0102"]
+permissions:
+  contents: read
+jobs:
+  risk-source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Original PG committed source, exact native current quote diagnostics
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests scripts migrations)" = ""
+          test "$(git hash-object validation/da_us_soft_risk_reset_source_0102.py)" = c659e759d5aae6e57324774c6e47b4d65bbf16b2
+          test "$(git hash-object validation/test_us_soft_risk_reset_native_0102.py)" = d45e8df0109c4d8eb909c5fd8cce86a9c5532c2a
+          test "$(git hash-object validation/test_us_fresh_entry_head_wait_0102.py)" = ee0b78e4c5fdfac410b41c51002c0541ef90b81a
+          test "$(git hash-object trader/compact_core_v4/us_soft_stop_protection.py)" = ee8ee1f65d0b7bfe443fa504ac515196c522a298
+          test "$(git hash-object trader/compact_core_v4/us_hard_stop_protection.py)" = 5f9cb6ecfcb1b35ffc6d97ccaa74d17db95c6281
+          test "$(git hash-object trader/us/entry_exit_contract.py)" = d84e58e89c664e0176ad42c8dfa7757e8afb7fd7
+          test "$(git hash-object trader/compact_core_v4/us_session_runtime.py)" = c24857f22415ee11fbaafdec79bb002fabdb6dd5
+          test "$(git hash-object tests/compact_core_v4/test_us_soft_stop_protection.py)" = 5937a747509445d9f00ee0c148307273135a9f08
+          test "$(git hash-object tests/compact_core_v4/test_us_revised_soft_stop.py)" = 0c6ae4f0039931e25a7c78b1de20452acda40773
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_lifecycle.py)" = a61a5f48010c98e1485a021ae50fd119c27a7543
+          old="$RUNNER_TEMP/old"; fixed="$PWD"
+          git worktree add --detach "$old" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git hash-object "$old/trader/us/db/repos.py")" = 85217a0a20e2efb9cbf6e85817ef9e464428b490
+          test "$(git hash-object "$old/trader/us/pb1/us_exit_engine.py")" = 250ba4c1ae2e6dab5bcb4bef108dfb9127020236
+          test "$(git hash-object "$old/trader/us/entry_exit_contract.py")" = d84e58e89c664e0176ad42c8dfa7757e8afb7fd7
+          test "$(git hash-object "$old/tests/us/test_us_atomic_hwm_noop.py")" = 314560ae4f7ae39e66fb5673fafb171f3e10df75
+          test "$(git hash-object "$old/tests/us/test_us_pb1_stop36_policy_20261023.py")" = 8542e36cdb1198ad68fe94eab6202fdeeb95a8be
+          test "$(git hash-object "$old/tests/us/test_us_stop36_policy_counter_reset_20261023.py")" = b8755cf33b5af428c39157af2b4da0292d37d791
+          test "$(git hash-object "$old/tests/us/test_us_soft_stop_risk_state.py")" = d19c96a9b769c7ba3c46a7d1bbd9c85d3517789e
+          test "$(git hash-object "$old/migrations/0038_us_agent_tables.sql")" = 1ac9a139bc754c1de36a7500427890938778d533
+          test "$(git hash-object "$old/migrations/0052_unified_trading_epoch.sql")" = 7b9e39420f35305e434db873e9184f31d9b3dcaf
+          cp validation/da_us_soft_risk_reset_source_0102.py "$old/tests/us/"
+          test "$(git hash-object "$old/tests/us/da_us_soft_risk_reset_source_0102.py")" = c659e759d5aae6e57324774c6e47b4d65bbf16b2
+          python -m pip install -r "$old/requirements.txt" SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 pytest
+          python - <<'PY'
+          import psycopg,ipaddress
+          with psycopg.connect("postgresql://postgres:postgres@127.0.0.1:5432/cc_v4_isolated",autocommit=True) as c:
+              db,user,host,port=c.execute("select current_database(),current_user,inet_server_addr()::text,inet_server_port()").fetchone()
+              assert (db,user,port)==("cc_v4_isolated","postgres",5432)
+              ip=ipaddress.ip_interface(host).ip;assert ip.version==4 and (ip.is_private or ip.is_loopback)
+              assert c.execute("select 1 from pg_database where datname='us_ci'").fetchone() is None
+              c.execute("CREATE DATABASE us_ci")
+          PY
+          cat > "$RUNNER_TEMP/da_guard.py" <<'PY'
+          import sys,os
+          def guard(event,args):
+              if event.startswith("socket."):raise AssertionError("Python network denied")
+              if event=="subprocess.Popen":
+                  argv=args[1]
+                  if isinstance(argv,(list,tuple)) and argv and str(argv[0]).split("/")[-1]=="fc-list" and len(argv)>1 and (argv[1]=="--help" or str(argv[1]).startswith("--format")):return
+                  raise AssertionError("process denied")
+              if event in ("os.system","os.posix_spawn","os.exec","os.fork","os.forkpty"):raise AssertionError("process denied")
+          sys.addaudithook(guard)
+          from pathlib import Path
+          from tests.us import da_us_soft_risk_reset_source_0102 as source
+          from trader.us.db import repos
+          assert Path(repos.__file__).resolve().is_relative_to(Path.cwd())
+          def after_import(event,args):
+              if event=="subprocess.Popen":raise AssertionError("post-import subprocess denied")
+          sys.addaudithook(after_import)
+          assert os.environ["PBCORE_TEST_POSTGRES_URL"]=="postgresql+psycopg2://postgres:postgres@localhost:5432/us_ci"
+          source.main()
+          PY
+          (cd "$old"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$old" KIS_ENV=practice KIS_HTTP_BLOCK=1 DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg2://postgres:postgres@localhost:5432/us_ci RISK_SOURCE_ARTIFACT="$RUNNER_TEMP/risk-source.json" python -B "$RUNNER_TEMP/da_guard.py") 2>&1 | tee "$RUNNER_TEMP/da.log"
+          test "$(grep -c '^US_SOFT_NATIVE_DA_SOURCE {' "$RUNNER_TEMP/da.log")" = 1
+          cat > "$RUNNER_TEMP/v4_guard.py" <<'PY'
+          import os,sys,unittest,ipaddress,json
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+          try:
+              u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+              with db.begin() as c:
+                  name,user,host,port=c.execute(sa.text("select current_database(),current_user,inet_server_addr()::text,inet_server_port()")).one()
+                  assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                  ip=ipaddress.ip_interface(host).ip;assert ip.version==4 and (ip.is_private or ip.is_loopback)
+                  c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+          finally:db.dispose()
+          from test_us_soft_risk_reset_native_0102 import ActualRiskRows
+          result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([ActualRiskRows("test_actual_source_rows")]))
+          assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          PY
+          for n in 5 10 15; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$fixed:$fixed/tests/compact_core_v4_db:$fixed/validation" GITHUB_ACTIONS=true V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 RISK_SOURCE_ARTIFACT="$RUNNER_TEMP/risk-source.json" ENTRY_LOAD="$n" python -B "$RUNNER_TEMP/v4_guard.py"
+          done 2>&1 | tee "$RUNNER_TEMP/v4.log"
+          test "$(grep -c 'US_SOFT_NATIVE_V4_SOURCE {' "$RUNNER_TEMP/v4.log")" = 3
+          python - "$RUNNER_TEMP/da.log" "$RUNNER_TEMP/v4.log" <<'PY'
+          import json,sys
+          m="US_SOFT_NATIVE_DA_SOURCE ";a=[json.loads(l.split(m,1)[1]) for l in open(sys.argv[1]) if m+"{" in l]
+          m="US_SOFT_NATIVE_V4_SOURCE ";b=[json.loads(l.split(m,1)[1]) for l in open(sys.argv[2]) if m+"{" in l]
+          assert len(a)==1 and len(b)==3 and {x["n"] for x in b}=={5,10,15}
+          assert all(x["source_sha"]==a[0]["source_sha"] and x["contract_sha"]==a[0]["contract_sha"] and not x["order_authority"] and not x["economic_mutation"] for x in b)
+          print("US_SOFT_NATIVE_SOURCE_TOTAL da_actual_atomic_rows=4 v4_cases=3 current_rebreach_count=1 prior_confirmed_count=2 no_order=1")
+          PY

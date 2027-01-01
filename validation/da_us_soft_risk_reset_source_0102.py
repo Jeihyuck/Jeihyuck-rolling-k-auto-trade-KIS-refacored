@@ -25,6 +25,17 @@ def main():
         with engine.connect() as c:
             rec=c.execute(sa.text("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")).one()
             assert rec[0:2]==("us_ci","postgres") and rec[3]==5432
+        # Use the exact original us_orders CREATE TABLE and epoch column
+        # from pinned DA migrations in this disposable fixture schema.
+        root=Path(__file__).resolve().parents[2]
+        m38=(root/"migrations/0038_us_agent_tables.sql").read_text()
+        ddl="CREATE TABLE IF NOT EXISTS us_orders ("+m38.split("CREATE TABLE IF NOT EXISTS us_orders (",1)[1].split(");",1)[0]+");"
+        m52=(root/"migrations/0052_unified_trading_epoch.sql").read_text()
+        epoch_ddl="ALTER TABLE us_orders ADD COLUMN IF NOT EXISTS trading_epoch_id TEXT;"
+        assert epoch_ddl in m52
+        with engine.begin() as c:
+            c.exec_driver_sql(ddl);c.exec_driver_sql(epoch_ddl)
+            assert c.execute(sa.text("SELECT count(*) FROM us_orders")).scalar_one()==0
         lifecycle=dict(env="practice",account_id=ACCOUNT,trading_epoch_id=EPOCH,portfolio_epoch_id="portfolio",
             position_cycle_id=CYCLE,lifecycle_id="life",strategy_owner="US_STANDARD",is_open=True,last_seen_qty=10)
         assert repos.save_us_position_risk_state(SYMBOL,DAY,{"state":{"lifecycle":lifecycle}},require_durable=True)
@@ -60,13 +71,29 @@ def main():
             assert digest(packed(current)|{"trading_epoch_id":EPOCH})==rows[-1]["row_sha"] or digest(current)==rows[-1]["row_sha"]
             # Actual original pure exit evaluator with the actual committed
             # counts, same exact native NEW 3/6 immutable fixture contract.
-            decisions=[]
-            for x in rows:
-                r=x["raw"];p=deepcopy(positions)|dict(soft_stop_breach_count=r["soft_stop_breach_count"],
-                    risk_state=r)
-                d=evaluate_exit(p,current_price=96,now=MARKET_NOW,include_trend_time=False)
-                decisions.append(dict(side=d.get("side") if d else None,kind=d.get("exit_type") if d else None,
-                    qty=d.get("qty",0) if d else 0))
+            decisions=[];pending_reads=[];db_errors=[];writes=[]
+            def after(conn,cursor,statement,params,ctx,many):
+                sql=statement.lower().lstrip()
+                if "from us_orders" in sql:
+                    assert sql.startswith("select") and cursor.rowcount==0 and not many
+                    assert params["symbol"]==SYMBOL and str(params["td"])==DAY and params.get("epoch_id")==EPOCH
+                    pending_reads.append(sql.split()[1])
+                if sql.startswith(("insert","update","delete","alter","create")):writes.append(sql.split()[0])
+            def error(ctx):db_errors.append(str(ctx.original_exception))
+            sa.event.listen(engine,"after_cursor_execute",after);sa.event.listen(engine,"handle_error",error)
+            try:
+                for x in rows:
+                    r=x["raw"];p=deepcopy(positions)|dict(soft_stop_breach_count=r["soft_stop_breach_count"],
+                        risk_state=r)
+                    d=evaluate_exit(p,current_price=96,now=MARKET_NOW,include_trend_time=False)
+                    decisions.append(dict(side=d.get("side") if d else None,kind=d.get("exit_type") if d else None,
+                        qty=d.get("qty",0) if d else 0))
+            finally:
+                sa.event.remove(engine,"after_cursor_execute",after);sa.event.remove(engine,"handle_error",error)
+            assert pending_reads==["*","1"] and not db_errors and not writes
+            assert repos.find_recent_sell_ack(SYMBOL,DAY) is None and repos.has_pending_order_for_symbol_side(SYMBOL,"SELL",DAY) is False
+            with engine.connect() as c:assert c.execute(sa.text("SELECT count(*) FROM us_orders")).scalar_one()==0
+            assert digest(repos.load_us_position_risk_state(SYMBOL,DAY))==digest(current)
             assert decisions[1]["side"]=="SELL" and decisions[1]["qty"]==5 and decisions[1]["kind"]=="soft_stop_loss"
             assert all(decisions[i]["side"]!="SELL" for i in (0,2,3))
             result=dict(scope=dict(account=ACCOUNT,epoch=EPOCH,date=DAY,symbol=SYMBOL,cycle=CYCLE),
@@ -76,5 +103,5 @@ def main():
             print("US_SOFT_NATIVE_DA_SOURCE "+json.dumps(dict(counts=[x["raw"]["soft_stop_breach_count"] for x in rows],
                 decisions=decisions,observed_market=[x["synthetic_market_observed"] for x in rows],
                 host_updated=[x["actual_host_updated"] for x in rows],contract_sha=contract["sha256"],
-                source_sha=digest(result),order_authority=False)),flush=True)
+                source_sha=digest(result),clean_pending_reads=pending_reads,db_errors=len(db_errors),evaluator_writes=len(writes),order_authority=False)),flush=True)
 if __name__=="__main__":main()
