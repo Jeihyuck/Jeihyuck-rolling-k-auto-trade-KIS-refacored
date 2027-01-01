@@ -1,0 +1,86 @@
+name: VCP original native volume and current V4 source boundary (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-us-vcp-source-parity-0101"]
+permissions:
+  contents: read
+jobs:
+  original-and-v4:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact approved V4 and original DA source
+        run: |
+          set -euo pipefail
+          test -z "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests)"
+          git worktree add --detach "$RUNNER_TEMP/vcp-da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git -C "$RUNNER_TEMP/vcp-da" hash-object trader/us/pb1/us_entry_engine.py)" = 44b895ad52d1ccb94e6ee065588cec9879ee43e9
+          test "$(git -C "$RUNNER_TEMP/vcp-da" hash-object trader/us/data_provider.py)" = ec198436df380983a2519def9ca1f1e05a800b4c
+          test "$(git -C "$RUNNER_TEMP/vcp-da" hash-object trader/us/execution/kis_us_client.py)" = eb5e015fbeb40570a34afa7f9152f97280985a76
+          test "$(git -C "$RUNNER_TEMP/vcp-da" hash-object trader/strategies/pb1_minervini_v2.py)" = 3911950ccbbb8a46e7bfefdc37bbe2d1c4d13df3
+          test "$(git -C "$RUNNER_TEMP/vcp-da" hash-object tests/us/test_us_vcp_live_broker_trigger_20261010.py)" = 19dc0bf224c8c3803d5135ce1a18c14458d113a5
+          test "$(git hash-object trader/us/entry_timing/opportunity.py)" = c3ed8b699641274ab6d9c95cff1cadcd4ce4a0b2
+          test "$(git hash-object tests/compact_core_v4_db/test_us_native_buy_handoff.py)" = d2fe587ee48ff4d66ee1b8d1d3ce8fd51511ee8a
+          python -m pip install -r "$RUNNER_TEMP/vcp-da/requirements.txt"
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 pytest
+          mkdir -p "$RUNNER_TEMP/vcp-font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/vcp-font" python -c 'import matplotlib.font_manager'
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import ipaddress,psycopg2
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+      - name: Original DA checked-in VCP fixture and actual original fake native transport
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          cd "$RUNNER_TEMP/vcp-da"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/us" MPLCONFIGDIR="$RUNNER_TEMP/vcp-font" PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 python -B - <<'PY'
+          import sys,pytest
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no network/process")
+          sys.addaudithook(guard)
+          raise SystemExit(pytest.main(["-q","tests/us/test_us_vcp_live_broker_trigger_20261010.py"]))
+          PY
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/us" MPLCONFIGDIR="$RUNNER_TEMP/vcp-font" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 RUNNER_TEMP="$RUNNER_TEMP" VCP_BASELINE_FILE="$RUNNER_TEMP/vcp-source.json" VCP_BASELINE_MODE=da python -B "$root/validation/cc_v4_us_vcp_source_parity.py" | tee "$RUNNER_TEMP/vcp-da.log"
+          test -z "$(git diff HEAD -- trader migrations tests)"
+      - name: Current V4 native bar/WS adapter and mandatory cash boundary
+        run: |
+          set -euo pipefail
+          for pg in 0 1; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" MPLCONFIGDIR="$RUNNER_TEMP/vcp-font" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 RUNNER_TEMP="$RUNNER_TEMP" VCP_BASELINE_FILE="$RUNNER_TEMP/vcp-source.json" VCP_BASELINE_MODE=v4 CC_V4_ISOLATED_PG="$pg" python -B validation/cc_v4_us_vcp_source_parity.py | tee -a "$RUNNER_TEMP/vcp-v4.log"
+          done
+          python - "$RUNNER_TEMP/vcp-da.log" "$RUNNER_TEMP/vcp-v4.log" <<'PY'
+          import json,sys
+          def rows(path,m):return [json.loads(l.split(m,1)[1]) for l in open(path) if l.startswith(m)]
+          da=rows(sys.argv[1],"VCP_DA_NATIVE_RESULT ");controls=rows(sys.argv[1],"VCP_DA_NATIVE_CASE ");v4=rows(sys.argv[2],"VCP_V4_NATIVE_RESULT ")
+          assert len(da)==1 and da[0]["cases"]==8 and da[0]["positive"]==1 and da[0]["fake_gets"]==6 and da[0]["post"]==0
+          assert len(controls)==8 and sum(x["original_intent"] for x in controls)==1
+          assert len(v4)==2 and {x["backend"] for x in v4}=={"sqlite","postgresql"}
+          assert all(x["archive_sha"]==da[0]["archive_sha"] and x["actual_native_advisory"]=="NOT_APPLICABLE" and x["mandatory_cash_handoff"]=="US_NATIVE_ENTRY_NOT_READY" and x["reservation"]==x["orders"]==x["economics"]==0 for x in v4)
+          print("VCP_SOURCE_PARITY_BASELINE",8,2,"synthetic source boundary only; V4 VCP consumer absent; no authority")
+          PY
+          test -z "$(git diff HEAD -- trader migrations tests)"
