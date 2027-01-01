@@ -178,6 +178,7 @@ class Fixture:
         ns={"reconcile_only_until_clean":False,"session":"afternoon","tick_index":index,
             "balance_reconcile_interval":3,"provider":object(),"trade_date":TD,
             "env":env,"offline":offline,"os":os,"time":time,
+            "require_protection_coverage":False,"protection_account_scope":None,
             "logger":logging.getLogger("pending_buy_fixture"),"tick_context":SimpleNamespace(metrics={})}
         with self.imports(),patch.dict(os.environ,{"US_RECONCILE_WORKER_MODE":worker}):
             exec(self.branch,ns)
