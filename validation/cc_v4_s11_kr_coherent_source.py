@@ -60,7 +60,7 @@ def da():
     from trader.kr import artifacts as art,entry_priority_queue as pq,opening_bar_contract as ob
     from trader.kr.entry_opportunity_v2 import validate_live_quote
     from trader.time_utils import resolve_krx_trading_day_strict,resolve_prev_krx_trading_day
-    from trader.pb1_engine import PB1Engine,PB1_REQUIRE_VOLUME
+    from trader.pb1_engine import PB1Engine,PB1_REQUIRE_VOLUME,PB1_MIN_CANDLES
     from trader.utils.json_sanitize import to_jsonable
     engine=sa.create_engine(URL)
     # Only the fixed disposable Actions service. No external DSN accepted.
@@ -155,18 +155,37 @@ def da():
         # Use exact artifact/repository produced candidate fields, no synthetic
         # approved style or setup result. No final sizing/submit.
         p=PB1Engine.__new__(PB1Engine);p.env="practice";p.require_volume=PB1_REQUIRE_VOLUME
-        p._precomputed_final30_map=bycode;p._precomputed_derived_map={};p._precomputed_universe_map={}
+        p._precomputed_final30_map=bycode
+        p._precomputed_derived_map={r["symbol"]:r for r in derived}
+        p._precomputed_universe_map={str(r["code"]):r for r in builder.last_bundle["universe_scored"]}
+        locked_codes=pub["hot"]+pub["warm"]
+        native={code:frame_native(code,float(bycode[code]["close"])) for code in locked_codes}
+        p.phase="entry";p.min_candles=int(PB1_MIN_CANDLES);p._now_kst=NOW
+        p._data_metrics={};p._current_price_cache={};p._balance_price_map={};p.price_fetch_count=0;p.askbid_fail_count=0;p.price_allowed=True
+        p._load_universe=lambda:members
+        # Same local DB OHLCV source at original short-daily provider boundary;
+        # actual candidate method performs its own feature fill, merge, and setup.
+        daily_source_calls=[];quote_source_calls=[]
+        def fetch_daily(code,days=60,**kw):
+            daily_source_calls.append((code,days));return provider(code,days=days,**kw)
+        def quote_snapshot(code,market="J",**kw):
+            assert code in native;quote_source_calls.append(code);return dict(native[code][2])
+        p._fetch_daily=fetch_daily;p._get_price_snapshot_cached=quote_snapshot;p.kis=SimpleNamespace()
+        candidates=p._compute_candidates_from_codes(locked_codes)
+        assert len(candidates)==10 and [c.code for c in candidates]==locked_codes
+        print("KR_S11_ACTUAL_CANDIDATE_PRODUCER",canonical(dict(daily_source_calls=daily_source_calls,quote_source_calls=quote_source_calls,actual_setup_count=sum(c.setup_ok for c in candidates),setup_reasons=[(c.code,c.reasons) for c in candidates])))
         vectors=[]
-        for code in pub["hot"]+pub["warm"]:
+        for candidate in candidates:
+            code=candidate.code
             assert pq.locked_new_entry_reason(date=str(DAY),account_scope=SCOPE,code=code,now=NOW) is None
-            cell=bycode[code];raw,meta,quote=frame_native(code,float(cell["close"]))
-            mapped,*_=p._map_precomputed_candidate_row(code)
-            mapped["current_price"]=quote["ask"] # exact same synthetic quote, not final qualification
+            cell=bycode[code];raw,meta,quote=native[code]
+            mapped=candidate.features
             style=str(mapped["entry_style_selected"]).upper()
+            assert style==str(cell["entry_style_selected"]).upper()
             # Exact original PB1 pre-submit timing normalization. Keep raw
             # selected style for setup evaluation and never invent a winner.
             timing_style="ENTRY_"+style if style in {"PULLBACK","MOMENTUM","BREAKOUT"} else style
-            setup,reasons,setup_meta=p._evaluate_final30_entry_setup(code,mapped,market=str(cell["market"]))
+            setup,reasons=bool(candidate.setup_ok),list(candidate.reasons)
             proof=ob.save_opening_proof(env="practice",account_scope=SCOPE,code=code,now=NOW,raw_bars=raw,vwap=None,vwap_source="UNKNOWN")
             stored=ob.load_opening_proof(env="practice",account_scope=SCOPE,code=code,now=NOW)
             assert stored and len(stored["bars"])==46 and not stored["source_conflicts"]
@@ -193,7 +212,7 @@ def da():
         assert pq.locked_new_entry_reason(date=str(DAY),account_scope=SCOPE,code=cold,now=NOW)=="KR_PREP_LOCK_OUTSIDE_HOT_WARM"
         assert pq.locked_new_entry_reason(date=str(DAY),account_scope=SCOPE,code=pub["hot"][0],now=OPEN.replace(minute=29))=="KR_PREP_LOCK_OPENING_30MIN"
         assert pq.load_prep_collection(date=str(DAY),account_scope=SCOPE,now=NOW+timedelta(minutes=1))["universe_hash"]==lock["universe_hash"]
-        payload=to_jsonable(dict(day=str(DAY),asof=str(ASOF),now=NOW.isoformat(),scope=SCOPE,epoch=EPOCH,derived=120,final=30,locked=10,source_contract_hash=info["contract_hash"],vectors=vectors,synthetic=True,operating_authority=False))
+        payload=to_jsonable(dict(day=str(DAY),asof=str(ASOF),now=NOW.isoformat(),scope=SCOPE,epoch=EPOCH,derived=120,final=30,locked=10,source_contract_hash=info["contract_hash"],actual_candidate_producer=True,daily_source_calls=daily_source_calls,quote_source_calls=quote_source_calls,vectors=vectors,synthetic=True,operating_authority=False))
         OUT.write_text(canonical(payload))
         print("KR_S11_DA_ORIGINAL",canonical(dict(hash=sha(payload),styles=dict(Counter(x["style"] for x in vectors)),setup=sum(x["setup"] for x in vectors),setup_reasons=[(x["code"],x["setup_reasons"]) for x in vectors],states=[(x["style"],x["timing_style"],x["setup"],x["legacy"]["state"],x["active"]["state"],x["active"].get("entry_policy"),x["legacy"].get("reason"),x["active"].get("reason"),x["active_v2"]["state"],x["active_v2"].get("reason")) for x in vectors],no_orders=True)))
     finally:
