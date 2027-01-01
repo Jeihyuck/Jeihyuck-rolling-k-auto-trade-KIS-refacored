@@ -146,3 +146,84 @@ class NativeCancelledCloseFilledAmounts(unittest.TestCase):
         finally:case.tearDown()
     def test_actual_kr_native_zero_cancel(self):self.actual_cancel("KR",0)
     def test_actual_us_native_partial_cancel(self):self.actual_cancel("US",1)
+
+    def test_zero_application_cross_positive_evidence_is_unavailable(self):
+        from datetime import datetime,timezone
+        from trader.execution_state import SemanticActionIdentity
+        from trader.compact_core_v4.settlement_inbox import IsolatedSettlementInbox
+        from trader.compact_core_v4.custody_refresh import IsolatedCustodyRefresh
+        from trader.compact_core_v4.close_review import FinalBrokerHolding,inspect_final_order_close
+        from trader.compact_core_v4.close_order_review import FinalOrder
+        from trader.settlement.core import SettlementObservation
+        case=original.FinalCancelledOrderClose("test_zero_kr_cancel")
+        case.setUp()
+        try:
+            case.setup_order("KR")
+            self.assertEqual("CASH_REFRESHED_CANCELLED_BUY_NO_ORDER_AUTHORITY",case.apply(0))
+            h,_,_=case.state()
+            scope=case.scope
+            refresh=IsolatedCustodyRefresh(case.g)
+            self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",refresh.refresh(
+                scope=scope,symbol="A",writer_term=1,expected_revision=h["revision"],previous_snapshot_id=h["snapshot_id"],
+                new_snapshot_id="final-a",broker_holding=0,broker_orderable=0,verified_fresh_custody=True))
+            # Same actual fixture custody/ACK/receipt kernel as the original
+            # native tests: positive sibling is not an invented evidence row.
+            with case.engine.begin() as db:
+                db.execute(case.g.custody.update().where(case.g.custody.c.market=="KR",
+                    case.g.custody.c.symbol=="B").values(holding=5,orderable=5))
+            ident=SemanticActionIdentity("practice",case.account,"KR",scope.epoch,"PB1","life3","SELL:TP1",scope.trading_date)
+            self.assertEqual("RESERVED_NOT_DISPATCH_AUTHORIZED",case.g.reserve_sell(scope=scope,identity=ident,
+                symbol="B",attempt_id="sibling-sell",client_order_key="sibling-key",qty=1,writer_term=1,
+                custody_snapshot_id="snap",verified_fresh_custody=True).status)
+            inbox=IsolatedSettlementInbox(case.g)
+            self.assertEqual("ACK_BOUND_NO_DISPATCH",inbox.bind_ack(identity=ident,symbol="B",attempt_id="sibling-sell",
+                client_key="sibling-key",broker_order_no="sibling-original",exchange="KRX",
+                proof_digest="sibling-ack",authoritative_ack=True))
+            obs=SettlementObservation("practice","KR",case.account,scope.epoch,"PB1","life3","sibling-key",
+                scope.trading_date,"KRX","sibling-original","SELL",1,1,"KIS_ORDER_CUMULATIVE_ACTUAL",
+                "sibling-native","KRW",Decimal(20))
+            digest=inbox.receive(identity=ident,symbol="B",attempt_id="sibling-sell",observation=obs,authoritative_fill=True)
+            self.assertEqual("APPLIED",inbox.drain(digest));self.assertEqual("APPLIED",inbox.drain(digest))
+            with case.engine.connect() as db:
+                h=db.execute(sa.select(case.g.custody).where(case.g.custody.c.market=="KR",
+                    case.g.custody.c.symbol=="B")).mappings().one()
+                positive=dict(db.execute(sa.select(applications)).mappings().one())
+            self.assertEqual((1,Decimal(20)),(positive["applied_qty"],positive["applied_notional"]))
+            self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",refresh.refresh(
+                scope=scope,symbol="B",writer_term=1,expected_revision=h["revision"],previous_snapshot_id=h["snapshot_id"],
+                new_snapshot_id="final-b",broker_holding=4,broker_orderable=4,verified_fresh_custody=True))
+            cutoff=datetime.combine(scope.trading_date,datetime.min.time(),tzinfo=timezone.utc)+timedelta(hours=6)
+            balance=FinalBrokerSnapshot(scope,cutoff,"a"*64,True,True,"KRW",Decimal(100),
+                (FinalBrokerHolding("A",0,0),FinalBrokerHolding("B",4,4)))
+            order=FinalOrderSnapshot(scope,cutoff,"b"*64,True,(
+                FinalOrder("A","KRX","original","BUY",3,0,3,0,Decimal(0),"cancel-original"),
+                FinalOrder("B","KRX","sibling-original","SELL",1,1,0,0,Decimal(20))))
+            def review():
+                return inspect_final_order_close(case.g,scope=scope,expected_holdings=frozenset({"A","B"}),
+                    day_exit_symbols=frozenset(),buy_gate=case.buy,broker_snapshot=balance,original_orders=order,
+                    close_cutoff=cutoff,reviewed_at=cutoff+timedelta(seconds=10))
+            good=review();self.assertEqual("ISOLATED_FULL_CLOSE_COMPARISON_CLEAR",good.state,good)
+            self.assertEqual((Decimal(0),Decimal(20)),(good.native_filled_amounts.buy.gross_notional,
+                good.native_filled_amounts.sell.gross_notional))
+            # Introduce the coherent zero application with either no evidence
+            # or a contradictory last pointer into the actual sibling ledger.
+            key="adversarial-zero-application"
+            for last in (None,positive["last_evidence_id"]):
+                with case.engine.begin() as db:
+                    db.execute(applications.insert().values(settlement_key=key,env="practice",market="KR",
+                        account_scope=case.account,trading_epoch_id=scope.epoch,strategy_owner="PB1",
+                        position_cycle_id=case.ident.lifecycle_id,client_order_key="key-a",requested_qty=3,
+                        broker_trade_date=scope.trading_date,exchange="KRX",side="BUY",currency="KRW",
+                        applied_qty=0,applied_notional=Decimal(0),priced_qty=0,price_status="PRICE_PENDING",
+                        settlement_status="QUANTITY_PENDING",last_evidence_id=last))
+                try:
+                    changed=review()
+                    self.assertEqual(good.state,changed.state)
+                    self.assertIsNone(changed.native_filled_amounts)
+                finally:
+                    with case.engine.begin() as db:db.execute(applications.delete().where(applications.c.settlement_key==key))
+                self.assertEqual(good,review())
+            print("V4_NATIVE_CLOSE_ZERO_APPLICATION_CONTRADICTION",dict(
+                actual_zero_cancel=True,positive_sibling_notional="20",cross_pointer_denied=True,
+                empty_pointer_denied=True,existing_close_unchanged=True,native_duplicate=0),flush=True)
+        finally:case.tearDown()

@@ -60,7 +60,7 @@ jobs:
                   assert c.execute(sa.text("select count(*) from information_schema.tables where table_schema='public'")).scalar_one()==0
               engine.dispose()
           result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName("test_native_close_filled_amounts"))
-          assert result.testsRun==6 and not result.skipped and result.wasSuccessful()
+          assert result.testsRun==7 and not result.skipped and result.wasSuccessful()
           PY
       - name: Full original isolated regression, no skips added
         run: |

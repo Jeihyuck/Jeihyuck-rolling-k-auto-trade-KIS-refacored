@@ -374,7 +374,12 @@ def compare_orders(g, conn, buy_gate, scope, key, snapshot, cutoff, now, global_
         elif collect_amounts:
             if o.filled > 0:
                 matches.append((o,l))
-            elif l["price_status"]!="PRICE_PENDING" or l["settlement_status"]!="QUANTITY_PENDING":
+            else:
+                # The legacy CLOSE comparison deliberately does not verify
+                # last-evidence identity for zero applications. Do not certify
+                # a zero (or a sibling total) from such a retained application.
+                # Genuine verified zero-cancels without any application are
+                # handled above; the existing CLOSE verdict is unchanged.
                 report_unproven = True
     for k,o in originals.items():
         if k not in matched_orders:mark(o.symbol,"FINAL_ORIGINAL_ORDER_NOT_LINKED_LOCALLY")
