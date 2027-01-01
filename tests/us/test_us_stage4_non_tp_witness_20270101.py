@@ -531,6 +531,50 @@ def test_existing_broker_observation_requires_current_ccnl_and_atomic_source(pg_
     assert not any(w.legacy_broker_observation for w in ws)
 
 
+def test_economic_snapshot_reporting_and_atomic_events_have_total_tie_order(pg_engine,monkeypatch,tmp_path):
+    """Reproduce the old ambiguous ORDER BY on real rows without mutating economics."""
+    from collections import Counter
+    prepare(pg_engine,monkeypatch,tmp_path)
+    monkeypatch.setenv("US_STAGE4_TERMINAL_RECEIPT_WITNESS","1")
+    monkeypatch.setenv("US_STAGE4_NON_TP_TERMINAL_WITNESS","1")
+    rows=seed_mixed_native_observation(pg_engine,5)
+    clock=[0.];restore_memo(clock,monkeypatch)
+    cycle(pg_engine,rows,clock)
+    # The production writer emitted both an atomic economic event and a
+    # reporting event for the same client/type. Both orders are legal under
+    # the previous two-column sort, and the old list comparison fails.
+    projection="""SELECT client_order_key,event_type,cumulative_filled_qty,payload->>'settlement_atomic'
+                    FROM us_order_events ORDER BY client_order_key,event_type,"""
+    with pg_engine.connect() as c:
+        first=c.execute(sa.text(projection+
+            "cumulative_filled_qty NULLS FIRST,(payload->>'settlement_atomic') NULLS FIRST")).all()
+        last=c.execute(sa.text(projection+
+            "cumulative_filled_qty NULLS LAST,(payload->>'settlement_atomic') NULLS LAST")).all()
+    assert first!=last and Counter(map(tuple,first))==Counter(map(tuple,last))
+    tied=[tuple(row) for row in first if row[0]=="SYNTH-NONTP-1" and row[1]=="ORDER_FILLED"]
+    assert tied==[("SYNTH-NONTP-1","ORDER_FILLED",None,None),
+                  ("SYNTH-NONTP-1","ORDER_FILLED",5,"true")]
+    exact=snapshot(pg_engine)
+    assert exact[5]==first
+    # No tuple deduplication, quantity normalization, or omission: either a
+    # changed economic value or deleted reporting row remains visible.
+    with pg_engine.begin() as c:
+        c.execute(sa.text("""UPDATE us_order_events SET cumulative_filled_qty=4
+            WHERE client_order_key='SYNTH-NONTP-1' AND event_type='ORDER_FILLED'
+              AND payload->>'settlement_atomic'='true'"""))
+    changed=snapshot(pg_engine)
+    assert changed!=exact and len(changed[5])==len(exact[5])
+    assert ("SYNTH-NONTP-1","ORDER_FILLED",4,"true") in changed[5]
+    with pg_engine.begin() as c:
+        c.execute(sa.text("""UPDATE us_order_events SET cumulative_filled_qty=5
+            WHERE client_order_key='SYNTH-NONTP-1' AND event_type='ORDER_FILLED'
+              AND payload->>'settlement_atomic'='true'"""))
+        c.execute(sa.text("""DELETE FROM us_order_events WHERE client_order_key='SYNTH-NONTP-1'
+            AND event_type='ORDER_FILLED' AND payload->>'settlement_atomic' IS NULL"""))
+    fewer=snapshot(pg_engine)
+    assert fewer!=exact and len(fewer[5])==len(exact[5])-1
+
+
 def test_non_tp_current_mixed_worker_runtime(pg_engine, monkeypatch, tmp_path):
     prepare(pg_engine,monkeypatch,tmp_path)
     monkeypatch.setenv("US_STAGE4_TERMINAL_RECEIPT_WITNESS","1")
