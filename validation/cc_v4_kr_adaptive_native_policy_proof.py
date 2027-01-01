@@ -139,6 +139,34 @@ def validate():
                 return (self.owner==GEN and self.term==TERM and self.policy==name and self.revision==e["revision"]
                         and self.expected_digest==actual_digest and self.raw_quote_digest==raw_digest and q is not None and self.raw_quote_sequence==q.event.sequence and self.store.read(scope,QUOTE_SOURCE,e["source_row"]["code"],now=now,
                         max_source_age=timedelta(seconds=15),max_observed_age=timedelta(seconds=15),require_two_sided=True,require_exchange_clock=True)==q)
+        def final_current(self,e,name,q,now,start_mono,art,verdict,final_quote):
+            # Compute all fixed operands before the current lock. Sample
+            # actual elapsed time only after acquiring both current guards
+            # and after the original final validator/cleanup has returned.
+            actual_digest=digest(e);raw_digest=digest(e["source_row"]["quote"])
+            source_stamp=aware(art["as_of"]);latest=aware(art["bars"][-1]["timestamp"])
+            window_start=aware(BINDING["entry_start"]);window_end=aware(BINDING["entry_end"])
+            quote_raw=e["source_row"]["quote"];book_bounds=None
+            if verdict["quote"] is not None and verdict["quote"]["state"]=="READY" and "book_source" in quote_raw:
+                from trader.kr.executable_quote import MAX_AGE
+                book_bounds=(float(quote_raw["book_received_at"]),float(quote_raw["book_native_timestamp"]),float(quote_raw["received_at"]),MAX_AGE)
+            with self.guard:
+                need(self.owner==GEN and self.term==TERM and self.policy==name and self.revision==e["revision"]
+                     and self.expected_digest==actual_digest and self.raw_quote_digest==raw_digest and self.raw_quote_sequence==q.event.sequence,"CURRENT_PROOF_SUPERSEDED")
+                actual=self.store.read(scope,QUOTE_SOURCE,e["source_row"]["code"],now=now,max_source_age=timedelta(seconds=15),max_observed_age=timedelta(seconds=15),require_two_sided=True,require_exchange_clock=True)
+                need(actual==q,"CURRENT_PROOF_SUPERSEDED")
+                elapsed=time.monotonic_ns()-start_mono;need(elapsed>=0,"FINAL_CLOCK_REGRESSION")
+                effective=now+timedelta(seconds=elapsed/1e9)+self.synthetic_clock_delta
+                need(window_start<=effective<window_end,"FINAL_RUNTIME_ENTRY_WINDOW")
+                need(timedelta(0)<=effective-source_stamp<=timedelta(seconds=180) and timedelta(0)<=effective-latest<=timedelta(seconds=180),"FINAL_SOURCE_STALE")
+                need(timedelta(0)<=effective-q.event.source_at<=timedelta(seconds=15) and timedelta(0)<=effective-q.event.observed_at<=timedelta(seconds=15),"FINAL_NATIVE_QUOTE_STALE")
+                if book_bounds is not None:
+                    br,bn,qr,limit=book_bounds;ts=effective.timestamp()
+                    # Same already-verified original book identity; only
+                    # elapsed clocks need recheck after final sampling.
+                    need(0<=ts-br<=limit and -1<=ts-bn<=limit+1 and 0<=ts-qr<=limit,"FINAL_NATIVE_BOOK_STALE")
+                if verdict["quote"] is not None:
+                    need(final_quote is not None and (final_quote["state"],final_quote["reason"])==(verdict["quote"]["state"],verdict["quote"]["reason"]),"FINAL_LIVE_QUOTE_SUPERSEDED")
         def newer_quote(self,e):
             with self.guard:
                 x=copy.deepcopy(e["source_row"]);x["quote"]["ask"]+=50;x["quote"]["last"]+=50
@@ -219,7 +247,7 @@ def validate():
         else:need(correction is None,"UNBOUND_CORRECTION")
         return x,raw,art
 
-    def evaluate(e,state,name,now,expected,hook=None,loader_hook=None):
+    def evaluate(e,state,name,now,expected,hook=None,loader_hook=None,final_hook=None):
         start=time.perf_counter_ns();cpu=time.process_time_ns();start_mono=time.monotonic_ns()
         try:
             need(name in POLICIES,"POLICY_UNSUPPORTED")
@@ -250,12 +278,11 @@ def validate():
                     need(len(reads)==1 and reads[0]==art,"ACTUAL_LOADER_READ_UNPROVEN")
                     if hook:hook(state)
                     effective=state.effective_now(now,start_mono)
-                    need(aware(BINDING["entry_start"])<=effective<aware(BINDING["entry_end"]),"FINAL_RUNTIME_ENTRY_WINDOW")
-                    need(timedelta(0)<=effective-aware(art["as_of"])<=timedelta(seconds=180) and timedelta(0)<=effective-aware(art["bars"][-1]["timestamp"])<=timedelta(seconds=180),"FINAL_SOURCE_STALE")
-                    need(flags(name) and path.read_bytes()==raw and state.current(e,name,q,effective),"CURRENT_PROOF_SUPERSEDED")
+                    need(flags(name) and path.read_bytes()==raw,"CURRENT_PROOF_SUPERSEDED")
+                    final_quote=None
                     if verdict["quote"] is not None:
                         final_quote=validate_live_quote(code=x["code"],timing=verdict["geometry"],quote=x["quote"],now=effective,order_price=float(x["quote"]["ask"]))
-                        need((final_quote["state"],final_quote["reason"])==(verdict["quote"]["state"],verdict["quote"]["reason"]),"FINAL_LIVE_QUOTE_SUPERSEDED")
+                    if final_hook:final_hook(state)
                 finally:
                     ob.load_opening_proof=original_loader
                     if old_runtime is None:os.environ.pop("TRADER_RUNTIME_DIR",None)
@@ -263,7 +290,9 @@ def validate():
                     for k,v in original_env.items():
                         if v is None:os.environ.pop(k,None)
                         else:os.environ[k]=v
-            return dict(status="DIAGNOSTIC_ONLY",geometry=verdict["geometry"],quote=verdict["quote"],operating_authority=False,order_authority=False,source_authenticated=False)
+            result=dict(status="DIAGNOSTIC_ONLY",geometry=verdict["geometry"],quote=verdict["quote"],operating_authority=False,order_authority=False,source_authenticated=False)
+            state.final_current(e,name,q,now,start_mono,art,verdict,final_quote)
+            return result
         except (Unavailable,ValueError,TypeError,KeyError,AttributeError,ArithmeticError,OverflowError,OSError) as exc:
             return unavailable(str(exc) if isinstance(exc,Unavailable) else "MALFORMED_SOURCE_PROOF")
         finally:
@@ -283,11 +312,11 @@ def validate():
     # Use a naturally qualified positive in B, a genuine WAIT/INVALID in A.
     target=next(e for e in all_env if e["revision"]==1 and (COHORT=="A" or entries[e["label"]]["expected"]["V3"]["geometry"]["state"]=="READY_SHADOW"))
     now=aware(target["now"]);expected=entries[target["label"]]["envelope_digest"];negative=[]
-    def check(label,e=None,state=None,t=None,expected_digest=None,hook=None,loader_hook=None):
+    def check(label,e=None,state=None,t=None,expected_digest=None,hook=None,loader_hook=None,final_hook=None):
         e=target if e is None else e;t=now if t is None else t
         if expected_digest is None:expected_digest=digest(e)
         if state is None:state=Current(e,"V3",expected_digest)
-        result=evaluate(e,state,"V3",t,expected_digest,hook=hook,loader_hook=loader_hook)
+        result=evaluate(e,state,"V3",t,expected_digest,hook=hook,loader_hook=loader_hook,final_hook=final_hook)
         assert result["status"]=="NATIVE_SOURCE_PROOF_UNAVAILABLE" and not result["order_authority"],(label,result)
         negative.append((label,result["reason"]))
     def altered(fn):
@@ -309,7 +338,17 @@ def validate():
     check("same-clock-new-quote-during-eval",hook=lambda state:state.newer_quote(target))
     check("same-normalized-quote-raw-book-during-eval",hook=lambda state:state.newer_raw_metadata(target))
     check("actual-near-source-quote-expiry",t=now+timedelta(seconds=13.9),hook=lambda state:time.sleep(.25))
-    assert negative[-1][1]=="CURRENT_PROOF_SUPERSEDED"
+    assert negative[-1][1]=="FINAL_NATIVE_QUOTE_STALE"
+    # Real lock wait after the original final validator, not before it.
+    from threading import Thread,Event
+    holder=[]
+    def hold_final_guard(state):
+        entered=Event()
+        def worker():
+            with state.guard:entered.set();time.sleep(.25)
+        thread=Thread(target=worker);thread.start();holder.append(thread);assert entered.wait(2)
+    check("actual-final-current-guard-delay",t=now+timedelta(seconds=13.9),final_hook=hold_final_guard)
+    holder[-1].join();assert negative[-1][1]=="FINAL_NATIVE_QUOTE_STALE"
     check("final-source-expiry",hook=lambda state:state.advance_clock(181))
     assert negative[-1][1]=="FINAL_SOURCE_STALE"
     check("final-entry-cutoff",hook=lambda state:state.advance_clock((OPEN.replace(hour=10)-now).total_seconds()))
@@ -335,6 +374,17 @@ def validate():
     # Same code & current native-shaped source but original live-book proof
     # contradiction: geometry may remain ready, actual live validator denies.
     if COHORT=="B":
+        # Actual second original native quote validator delayed after it
+        # computes. Later final current sample must deny the aged source.
+        original_validator=globals()["validate_live_quote"];calls=[]
+        def delayed_final_validator(**kw):
+            result=original_validator(**kw);calls.append(1)
+            if len(calls)==2:time.sleep(.25)
+            return result
+        globals()["validate_live_quote"]=delayed_final_validator
+        try:check("actual-final-native-validator-delay",t=now+timedelta(seconds=13.9))
+        finally:globals()["validate_live_quote"]=original_validator
+        assert len(calls)==2 and negative[-1][1]=="FINAL_NATIVE_QUOTE_STALE"
         wrong_book=altered(lambda e:e["source_row"]["quote"].update(book_source="KIS_REST_ORDERBOOK_OUTPUT1",book_source_identity="WRONG"))
         r=evaluate(wrong_book,Current(wrong_book,"V3"),"V3",now,digest(wrong_book))
         assert r["status"]=="DIAGNOSTIC_ONLY" and r["geometry"]["state"]=="READY_SHADOW" and r["quote"]["state"]!="READY" and not r["order_authority"],r
@@ -348,7 +398,7 @@ def validate():
         qcap=validate_live_quote(code=target["source_row"]["code"],timing=original_ready,quote=target["source_row"]["quote"],now=now,order_price=cap+50)
         assert qcap["state"]=="WAIT" and qcap["reason"]=="ORDER_PRICE_ABOVE_CONFIRMED_CAP",qcap
         negative.extend([("original-wrong-book-source","LIVE_QUOTE_DENIED"),("fresh-native-price-above-cap","GEOMETRY_DENIED"),("original-live-price-cap","ORDER_PRICE_ABOVE_CONFIRMED_CAP")])
-    assert len(negative)==(27 if COHORT=="B" else 24),negative
+    assert len(negative)==(29 if COHORT=="B" else 25),negative
     assert counts[("V3",1,"READY_SHADOW")]==(7 if COHORT=="B" else 0)
     assert counts[("V2",1,"READY_SHADOW")]==(3 if COHORT=="B" else 0)
     vals=[q[0] for q in durations];print("KR_ADAPTIVE_PROOF_RESULTS",canonical(dict(cohort=COHORT,baseline_hash=pack["baseline_hash"],original_vectors=10,exact_policy_comparisons=len(results),results=results,negative=negative,local_cost_ms=dict(calls=len(vals),mean=sum(vals)/len(vals),max=max(vals)),source_authenticated=False,operating_authority=False,order_authority=False)))
