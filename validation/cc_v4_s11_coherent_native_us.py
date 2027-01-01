@@ -2,7 +2,7 @@
 Actual producer/scoring/rotation/risk/frozen lock/entry/contract methods run unchanged.
 Only external source endpoint, fixture clock, isolated DB/path are modeled.
 """
-import os,sys,json,hashlib,math,time,ast
+import os,sys,json,hashlib,math,time,ast,ipaddress
 from datetime import datetime,date,timedelta
 from pathlib import Path
 from copy import deepcopy
@@ -41,7 +41,10 @@ PREP_TIME=NOW.replace(hour=8,minute=30)
 def initialize():
     engine=sa.create_engine(DB,connect_args={"options":"-csearch_path=public"})
     with engine.begin() as db:
-        assert db.execute(text("select current_database(),current_user,inet_server_addr()::text,inet_server_port()")).one()==("s11_coherent","fixture","127.0.0.1/32",5432) or db.execute(text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()==("s11_coherent","fixture","127.0.0.1",5432)
+        dbname,role,addr,port=db.execute(text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+        assert (dbname,role,port)==("s11_coherent","fixture",5432)
+        ip=ipaddress.IPv4Address(addr)
+        assert ip.is_loopback or any(ip in ipaddress.IPv4Network(net) for net in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
         assert db.execute(text("select count(*) from information_schema.tables where table_schema='public'")).scalar_one()==0
         db.execute(text("CREATE SCHEMA coherent_s11"))
     engine.dispose()
@@ -81,7 +84,7 @@ def main():
     from trader.us import config as cfg
     assert str(cfg.CANO)=="00000000" and str(cfg.ACNT_PRDT_CD)=="00" and get_account_key()=="practice:00000000:00"
     all_days=[];d=date.fromisoformat(DAY)-timedelta(days=1)
-    while len(all_days)<260:
+    while len(all_days)<261:
         if market_calendar.is_us_trading_day(d):all_days.append(d)
         d-=timedelta(days=1)
     all_days.reverse()
@@ -97,11 +100,11 @@ def main():
             if candidate:
                 # Center final price100; trend + pullback from real computed MA,
                 # no score/ATR/strategy flags set by hand.
-                close=100-(259-i)*(.08+.001*idx)+.2*math.sin((i-259)*.39)
-                volume=2200000+10000*idx+(200000 if i>=255 else 0)
+                close=100-(260-i)*(.08+.001*idx)+.2*math.sin((i-260)*.39)
+                volume=2200000+10000*idx+(200000 if i>=256 else 0)
             else:
                 v=.00065+.000019*(idx%13)
-                close=100*((1+v)**(i-259));volume=5500000
+                close=100*((1+v)**(i-260));volume=5500000
             close=round(close,5)
             rows.append(dict(xymd=dt.strftime("%Y%m%d"),open=str(round(close-.2,5)),high=str(round(close+.9,5)),
                              low=str(round(close-1.05,5)),clos=str(close),tvol=str(volume),tamt=str(round(close*volume,2))))
@@ -110,10 +113,10 @@ def main():
     benchmarks=set(["SPY","QQQ","SMH","DIA","IWM","RSP","XLK","XLI","XLF","XLV","XLP","XLU","XLE"])|set(wb.AI_BASKET_SYMBOLS)
     for idx,sym in enumerate(sorted(benchmarks)):raw_daily[sym]=make_daily(idx,False)
     daily={sym:normalize_daily_rows(sym,rows) for sym,rows in raw_daily.items()}
-    assert all(len(rows)==260 and all(r["open"]>0 and r["high"]>=r["close"]>=r["low"]>0 and r["volume"]>0 for r in rows) for rows in daily.values())
+    assert all(len(rows)==261 and all(r["open"]>0 and r["high"]>=r["close"]>=r["low"]>0 and r["volume"]>0 for r in rows) for rows in daily.values())
     dynamic=[]
     for sym,sector,idx in symbols:
-        bars=daily[sym];atr,status=universe._compute_atr_pct(bars,sym,return_status=True)
+        bars=daily[sym][-260:];atr,status=universe._compute_atr_pct(bars,sym,return_status=True)
         price=universe._extract_latest_close(bars);vol=universe._compute_avg_volume(bars);dv=universe._compute_avg_dollar_volume(bars)
         assert status=="OK" and math.isfinite(atr) and 0<atr<.20 and price==100 and vol>0 and dv>0
         dynamic.append(dict(symbol=sym,exchange="NASDAQ",asset_type="stock",source_tags=[sector],price=price,
@@ -122,11 +125,16 @@ def main():
         def __init__(self):self.daily_reads=[];self.quote_reads=[];self.quotes={}
         def get_completed_daily_prices(self,symbol,exchange,*,trade_date,required_bars,allow_http_sync):
             assert trade_date in (DAY,all_days[-1].isoformat()) and required_bars==260
-            self.daily_reads.append((symbol,exchange,trade_date));return deepcopy(daily[symbol])
-        def get_daily_prices(self,symbol,exchange,count=260,as_of_date=None):return deepcopy(daily[symbol][-count:])
+            prior=market_calendar.previous_completed_us_session(trade_date)
+            selected=[r for r in daily[symbol] if r["date"]<trade_date.replace("-","")][-required_bars:]
+            assert len(selected)==required_bars and selected[-1]["date"]==prior.strftime("%Y%m%d")
+            self.daily_reads.append((symbol,exchange,trade_date,selected[-1]["date"]));return deepcopy(selected)
+        def get_daily_prices(self,symbol,exchange,count=260,as_of_date=None):
+            limit=str(as_of_date or DAY).replace("-","")
+            return deepcopy([r for r in daily[symbol] if r["date"]<=limit][-count:])
         def get_current_price(self,symbol,exchange):
             self.quote_reads.append((symbol,exchange));return deepcopy(self.quotes.get(symbol,{"last":0,"source":"FIXTURE_NO_OBSERVATION"}))
-    provider=Provider();report=dict(date=DAY,cohort_input=len(dynamic),daily_completed_rows_per_symbol=260,native_daily_inputs_digest=digest(raw_daily),
+    provider=Provider();report=dict(date=DAY,cohort_input=len(dynamic),daily_completed_rows_per_candidate_request=260,daily_source_rows_per_symbol=261,native_daily_inputs_digest=digest(raw_daily),
             data_synthetic=True,real_kis_authenticated=False,formal_acceptance=False,operating_action=False,broker_calls=0,original_order_persistence_calls=0)
     engine=initialize()
     try:
@@ -157,6 +165,7 @@ def main():
                                        provider=provider,market_regime_constraints=overlay)
             rows=watch["final30_scored"];n=len(rows)
             valid=verify_us_final30_scored_rows(rows,required_rows=n,source="synthetic_native_cohort",practice_degraded=(20<=n<25))
+            report["provider_completed_read_dates"]=sorted(set((x[2],x[3]) for x in provider.daily_reads))
             report.update(final_count=n,rotation=watch["rotation_regime"],market_state=overlay["market_state"],market_regime=overlay["market_regime"],
                 overlay_permits_entry=overlay["allow_new_buy"],cluster_counts=watch["final30_cluster_counts"],cap_violations=watch["cap_violations"],
                 final_quality=valid,selected_styles=dict(Counter(r["entry_style_selected"] for r in rows)),final30_digest=digest(rows))
@@ -202,7 +211,7 @@ def main():
             readback=[canonicalize_us_watchlist_row(r) for r in loaded]
             # Pick existing ranked Pullback winner BEFORE creating minute vector.
             # If no Pullback in actual locked set, no family forced.
-            ranked=sorted([r for r in rows if r["symbol"] in {s for s,_ in locked} and normalize_us_entry_style(r["entry_style_selected"])=="ENTRY_PULLBACK"],key=lambda r:r["rank_final30"])
+            ranked=sorted([r for r in rows if r["symbol"] in {s for s,_ in locked} and r["entry_style_selected"]=="pb1_pullback" and r.get("pullback_pass") is True],key=lambda r:r["rank_final30"])
             if not ranked:return {**report,"result":"NO_LOCKED_PULLBACK_WINNER","signed":None}
             target=ranked[0];sym=target["symbol"];exchange=target["exchange"]
             assert target["pullback_pass"] is True
@@ -218,15 +227,17 @@ def main():
                     high=str(round(close+.15,4)),low=str(round(close-.25,4)),last=str(close),evol="200",eamt=str(round(close*200,4))))
             p=obs.store_path(env="practice",account_scope=scope,trade_date=DAY)
             with closing(obs.open_store(p)) as ob:
-                assert obs.persist_bars(ob,trade_date=DAY,symbol=sym,owner="US_STANDARD",native_rows=native_rows,now_et=NOW)==34
+                assert obs.persist_bars(ob,trade_date=DAY,symbol=sym,owner="US_STANDARD",native_rows=native_rows,now_et=NOW,observation_id="coherent-s11-native-minute-observation",observed_epoch=NOW.timestamp()-1)==34
                 bars=obs.load_bars(ob,trade_date=DAY,symbol=sym);assert len(bars)==34
-            wire=dict(symbol=sym,exchange=exchange,source="KIS_WEBSOCKET_COLLECTOR",last=96.05,bid=96.0,ask=96.05,
+            wire=dict(market="US",symbol=sym,requested_symbol=sym,source_identity="KIS_WS_PARSED_SYMBOL",exchange=exchange,source="KIS_WEBSOCKET_COLLECTOR",last=96.05,bid=96.0,ask=96.05,
                 age_sec=1.0,collector_generation="fixture-native-generation",source_at=(NOW-timedelta(seconds=2)).isoformat(),
+                native_local_date=(NOW-timedelta(seconds=2)).strftime("%Y%m%d"),native_local_time=(NOW-timedelta(seconds=2)).strftime("%H%M%S"),
+                native_kst_date=(NOW-timedelta(seconds=2)).astimezone(ZoneInfo("Asia/Seoul")).strftime("%Y%m%d"),native_kst_time=(NOW-timedelta(seconds=2)).astimezone(ZoneInfo("Asia/Seoul")).strftime("%H%M%S"),
                 received_at=NOW.timestamp()-1,scope_sha256=hashlib.sha256(scope.encode()).hexdigest())
             provider.quotes[sym]=wire
             report.update(target=sym,target_rank=target["rank_final30"],selected_style=target["entry_style_selected"],
               original_target_row_digest=digest(target),native_rows=native_rows,native_quote=wire,native_minute_digest=digest(native_rows),
-              source_scope_fixture_only=True)
+              source_scope_fixture_only=True,native_minute_fixture_observed_at=(NOW-timedelta(seconds=1)).isoformat())
             cap=50000*float(contract["effective_capital_scale"])
             slots=int(contract["effective_max_new_positions"])
             # Shared actual risk policy gate, no forced candidate permission.
@@ -260,6 +271,11 @@ def main():
             report.update(result="ACTUAL_COHERENT_SIGNED_SIGNAL_ONLY",signed=policy,decision_5w1h=ev,qty=signed["qty"],limit=signed["limit_price"],native_timing=timing,
                runtime_final_acceptor_exercised=False,order_rows=0,raw_quote_provenance_authentication=False)
             return report
-    finally:engine.dispose()
+    finally:
+        try:
+            with engine.connect() as c:
+                for table in ("us_orders","us_order_intents","us_fills","us_positions"):
+                    assert c.execute(text("SELECT count(*) FROM "+table)).scalar_one()==0
+        finally:engine.dispose()
 if __name__=="__main__":
     print("S11_COHERENT_NATIVE_US="+canonical(main()),flush=True)
