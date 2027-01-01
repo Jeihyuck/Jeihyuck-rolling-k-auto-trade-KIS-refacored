@@ -1,0 +1,91 @@
+name: Approved V4 first-time native pending receipt drain residency (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-active-pending-drain-profile-0102"]
+permissions:
+  contents: read
+jobs:
+  active-drain:
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [5, 10, 15]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Actual first-time PENDING vs duplicate receipt wrapper and atomic residency
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests scripts migrations)" = ""
+          test "$(git hash-object trader/compact_core_v4/buy_settlement_inbox.py)" = 3dda2ce2c42e98c3072597153c0e6c81ba267def
+          test "$(git hash-object trader/compact_core_v4/receipt_recovery.py)" = e3b67f1c69923948403493d350c21e75b6954f20
+          test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = ef880405bdcae2e2d039238459074cd029978af9
+          test "$(git hash-object trader/compact_core_v4/settlement_inbox.py)" = 2d1c356b69d3db2b8f4d31677960a3a642031e8b
+          test "$(git hash-object trader/compact_core_v4/us_receipt_runtime.py)" = 766cfc4aa5aa5e3c0de89dabb4acdfa8588be66b
+          test "$(git hash-object validation/test_us_fresh_entry_head_wait_0102.py)" = ee0b78e4c5fdfac410b41c51002c0541ef90b81a
+          test "$(git hash-object validation/test_us_sell_cash_full_account_0102.py)" = cf722df8627c2c2c8303ada9a159ffd81c56a911
+          test "$(git hash-object validation/test_us_active_pending_drain_0102.py)" = 24c07049dabcc188a2ad3a68b038ff1484e4ae5b
+          fixed="$PWD"
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5 pytest
+
+          cat > "$RUNNER_TEMP/run.py" <<'PY'
+          import os,sys,unittest,ipaddress,json,io,contextlib
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,host,port=c.execute(sa.text("select current_database(),current_user,inet_server_addr()::text,inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.ip_interface(host).ip;assert ip.version==4 and (ip.is_private or ip.is_loopback)
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          def run(test):
+              reset_disposable()
+              result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([test]))
+              assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+
+          from test_us_active_pending_drain_0102 import NativeDrainProfile
+          run(NativeDrainProfile("test_current_drain"))
+          PY
+          for mode in plain profile profile plain plain profile; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$fixed:$fixed/tests/compact_core_v4_db:$fixed/validation" GITHUB_ACTIONS=true V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 ENTRY_LOAD=${{ matrix.n }} CASH_DEPTH=deep DRAIN_PROFILE="$mode" python -B "$RUNNER_TEMP/run.py"
+          done 2>&1 | tee "$RUNNER_TEMP/drain.log"
+          test "$(grep -c 'US_ACTIVE_PENDING_DRAIN_PROFILE {' "$RUNNER_TEMP/drain.log")" = 6
+          python - "$RUNNER_TEMP/drain.log" <<'PY'
+          import sys,json,statistics
+          m="US_ACTIVE_PENDING_DRAIN_PROFILE "
+          rows=[json.loads(l.split(m,1)[1]) for l in open(sys.argv[1]) if m+"{" in l]
+          assert len(rows)==6 and len({r["economics_sha"] for r in rows})==1 and all(not r["order_authority"] for r in rows)
+          plain=[r for r in rows if r["mode"]=="plain"];prof=[r for r in rows if r["mode"]=="profile"];assert len(plain)==len(prof)==3
+          first=[sum(r["drains"][k]["total_ms"] for k in ("first:SELL","first:BUY")) for r in prof]
+          pre=[sum(r["drains"][k]["phases"][p]["wall_total_ms"] for k in ("first:SELL","first:BUY") for p in ("wrapper","link","lower")) for r in prof]
+          print("US_ACTIVE_PENDING_DRAIN_SUMMARY "+json.dumps(dict(n=rows[0]["n"],plain_whole=statistics.mean(r["whole_ms"] for r in plain),
+              prof_whole=statistics.mean(r["whole_ms"] for r in prof),first_drain=statistics.mean(first),preflight=statistics.mean(pre),
+              preflight_whole_share=statistics.mean(x/r["whole_ms"] for x,r in zip(pre,prof)),preflight_drain_share=statistics.mean(x/y for x,y in zip(pre,first)),
+              sibling_plain=statistics.mean(r["sibling_ms"] for r in plain),sibling_profile=statistics.mean(r["sibling_ms"] for r in prof))))
+          PY
