@@ -3,7 +3,7 @@ Actual frozen PREP, native-shaped WS, full risk/cash/custody/slot proof, fake
 BUY/SELL, normalized native receipts in isolated PG. No authentication,
 live network, real order or operating evidence.
 """
-import os,json,unittest
+import os,json,unittest,re
 from time import perf_counter_ns,thread_time_ns
 from datetime import timedelta
 from decimal import Decimal
@@ -73,7 +73,7 @@ class BuyRiskNativeProfile(PreparedCoverage):
                 tables=tuple(name for name,table in (
                     ("writer",c.g.writer),("cash",c.buy.cash),("custody",c.g.custody),("receipt",c.g.receipts),
                     ("sell",c.g.reservations),("binding",c.g.binding),("budget",c.buy.slot_budget),
-                    ("slot_claim",c.buy.slot_claims),("buy_reservation",c.buy.reserved),("action",c.g.actions),("attempt",c.g.attempts)) if table.name in stmt)
+                    ("slot_claim",c.buy.slot_claims),("buy_reservation",c.buy.reserved),("action",c.g.actions),("attempt",c.g.attempts)) if re.search(r'(?<![A-Za-z0-9_])'+re.escape(table.name)+r'(?![A-Za-z0-9_])',stmt))
                 label="+".join(tables) or "other"
                 if "SUM(" in t:label+="/sum"
                 if "GROUP BY" in t:label+="/group"
