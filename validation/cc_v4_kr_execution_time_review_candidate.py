@@ -7,6 +7,10 @@ import cc_v4_kr_execution_time_review_baseline as baseline
 from cc_v4_kr_execution_time_review_baseline import *
 from trader.compact_core_v4.kr_order_clock_review import inspect_kr_clock_quality
 from trader.compact_core_v4.settlement_inbox import _digest
+from trader.compact_core_v4.kr_order_clock_review import _identity
+from trader.settlement.core import ExactKRCumulativeBuyObservation, ExactKRCumulativeSellObservation, _evidence_id
+from trader.compact_core_v4.decision_events import Lane
+from trader.compact_core_v4.durable_decision_inbox import DurableDecisionInbox
 
 class CandidateAudit:
     def read(self,seen,expected_owner):
@@ -14,7 +18,7 @@ class CandidateAudit:
         attempts=tuple(dict.fromkeys(x["attempt"] for x in seen.values()))
         def read(ids=attempts,scope=None):
             return (self.rt.review_kr_clock_quality(attempt_ids=ids) if scope is None else
-                inspect_kr_clock_quality(self.g,self.buy,scope=scope,attempt_ids=ids))
+                inspect_kr_clock_quality(self.g,self.buy,scope=scope,attempt_ids=ids,receipt_runtime=self.rt.receipts))
         with self.engine.connect() as db:before=self.snap(db)
         good=read()
         self.assertEqual(attempts,tuple(x.attempt_id for x in good))
@@ -63,6 +67,64 @@ class CandidateAudit:
         fault(self.g.dispatch_journal,self.g.dispatch_journal.c.attempt_id==target.attempt_id,journal,{"token_digest":"invalid"})
         fault(evidence,evidence.c.evidence_id==ev["evidence_id"],ev,{"execution_qty":1})
         self.assertEqual(good,read())
+        # Original advisory and exact event must still be present. Do not
+        # trust a self-consistent journal derived from its own contents.
+        own=self.rt._buy.outcomes if target.side=="BUY" else self.rt._sell.outcomes
+        events=self.rt._inbox.events
+        with self.engine.connect() as c:
+            outcome=dict(c.execute(sa.select(own).filter_by(attempt_id=target.attempt_id)).mappings().one())
+            event=dict(c.execute(sa.select(events).filter_by(identity=outcome["identity"])).mappings().one())
+            attempt=dict(c.execute(sa.select(self.g.attempts).filter_by(attempt_id=target.attempt_id)).mappings().one())
+            app=dict(c.execute(sa.select(applications).filter_by(client_order_key=row["body"]["observation"]["client_order_key"])).mappings().one())
+        fault(own,own.c.attempt_id==target.attempt_id,outcome,{"digest":"0"*64})
+        alternate=Lane.PB1_PROTECTION
+        fault(events,events.c.identity==event["identity"],event,{"lane_key":DurableDecisionInbox.key(self.rt._scope,alternate)})
+        fault(events,events.c.identity==event["identity"],event,{"payload":"{}"})
+        fault(self.g.attempts,self.g.attempts.c.attempt_id==target.attempt_id,attempt,{"attempt_state":"CREATED"})
+        fault(applications,applications.c.settlement_key==app["settlement_key"],app,{"settlement_status":"QUANTITY_PENDING"})
+        with self.engine.begin() as c:c.execute(own.delete().where(own.c.attempt_id==target.attempt_id))
+        try:
+            self.assertFalse(read((target.attempt_id,))[0].order_clock_available)
+        finally:
+            with self.engine.begin() as c:c.execute(own.insert().values(**outcome))
+        self.assertEqual(good,read())
+        # Coherently linked contradictory economic receipt/evidence. Re-read
+        # the exact lower cumulative watermark; the latest valid app remains.
+        with self.engine.connect() as c:
+            partial=min((dict(x) for x in c.execute(sa.select(rec).filter_by(attempt_id=target.attempt_id)).mappings()),
+                key=lambda x:x["body"]["observation"]["cumulative_qty"])
+            pe=dict(c.execute(sa.select(evidence).filter_by(evidence_digest=partial["body"]["observation"]["evidence_digest"])).mappings().one())
+        def coherent_amount(amount,replace_prior):
+            b=copy.deepcopy(partial["body"]);p=copy.deepcopy(partial["native_kr_book_proof"]);raw=p["data"]["row"]
+            o=b["observation"];q=o["cumulative_qty"];avg=Decimal(amount)/q
+            raw["tot_ccld_amt"]=str(amount);raw["avg_prvs"]=str(int(avg))
+            digest=raw_rows_digest((raw,));o["cumulative_notional"]=str(amount);o["execution_price"]=str(avg);o["evidence_digest"]=digest
+            p["data"]["stable"]["row_digest"]=digest
+            p["data"]["stable"]["notional" if target.side=="BUY" else "cumulative_notional"]=str(amount)
+            p["data"]["book_rows_sha256"]=digest;p["digest"]=raw_rows_digest(p["data"])
+            typed=dict(o);typed["broker_trade_date"]=datetime.fromisoformat(o["broker_trade_date"]).date()
+            typed["cumulative_notional"]=Decimal(amount);typed["execution_price"]=avg
+            obs=(ExactKRCumulativeBuyObservation if target.side=="BUY" else ExactKRCumulativeSellObservation)(**typed)
+            newr=partial|dict(digest=_digest(b),body=b,native_kr_book_proof=p)
+            newe=pe|dict(evidence_id=_evidence_id(obs),evidence_digest=digest,execution_price=avg)
+            with self.engine.begin() as c:
+                if replace_prior:
+                    c.execute(rec.delete().where(rec.c.digest==partial["digest"]))
+                    c.execute(evidence.delete().where(evidence.c.evidence_id==pe["evidence_id"]))
+                c.execute(rec.insert().values(**newr));c.execute(evidence.insert().values(**newe))
+            try:
+                with self.engine.connect() as c:broken=self.snap(c)
+                self.assertFalse(read((target.attempt_id,))[0].order_clock_available)
+                with self.engine.connect() as c:self.assertEqual(broken,self.snap(c))
+            finally:
+                with self.engine.begin() as c:
+                    c.execute(rec.delete().where(rec.c.digest==newr["digest"]))
+                    c.execute(evidence.delete().where(evidence.c.evidence_id==newe["evidence_id"]))
+                    if replace_prior:
+                        c.execute(rec.insert().values(**partial));c.execute(evidence.insert().values(**pe))
+            self.assertEqual(good,read())
+        coherent_amount(int(partial["body"]["observation"]["cumulative_notional"])+1,False)
+        coherent_amount(int(app["applied_notional"])+1,True)
         # Default is the exact existing method (unchanged source); compare
         # incremental optional report, not a same-function speed claim.
         samples={k:[] for k in ("default","default_plus_optional")};counts={k:[] for k in samples}
@@ -83,7 +145,7 @@ class CandidateAudit:
         def stats(xs):return dict(mean=statistics.mean(xs),p95=sorted(xs)[math.ceil(.95*len(xs))-1],max=max(xs),raw=xs)
         with self.engine.connect() as db:self.assertEqual(before,self.snap(db))
         marker("KR_CLOCK_OPTIONAL",dict(backend=self.engine.dialect.name,owner=expected_owner,
-            clocks=[asdict(x) for x in good],faults=9,foreign=3,unchanged=True,default_outputs_unchanged=True,
+            clocks=[asdict(x) for x in good],faults=17,foreign=3,unchanged=True,default_outputs_unchanged=True,
             perf={k:stats(v)|dict(sql=counts[k]) for k,v in samples.items()},network=0,actual_orders=0))
         return old
 class Ordinary(CandidateAudit,baseline.Ordinary):pass

@@ -91,8 +91,51 @@ jobs:
           assert all(len(x["receipt_rows"])==2 and x["sell_order_clock_retained"]==2 for x in d)
           assert all(x["native_execution_timestamp_count"]==0 and x["read_only_unchanged"] and x["duplicate"]==0 and x["actual_orders"]==0 and not x["authenticated_live"] for x in o+d)
           q=rows("KR_CLOCK_OPTIONAL ")
-          assert len(q)==4 and all(x["faults"]==9 and x["foreign"]==3 and x["unchanged"] and x["default_outputs_unchanged"] and x["network"]==0 and x["actual_orders"]==0 for x in q)
+          assert len(q)==4 and all(x["faults"]==17 and x["foreign"]==3 and x["unchanged"] and x["default_outputs_unchanged"] and x["network"]==0 and x["actual_orders"]==0 for x in q)
           assert all(len(x["perf"]["default"]["raw"])==len(x["perf"]["default_plus_optional"]["raw"])==20 and x["perf"]["default"]["sql"]==[1]*20 for x in q)
-          print("KR_CLOCK_OPTIONAL_ACTUAL",len(q),"original partial/full restart, 36 faults and 12 foreign; default unchanged, optional cost measured separately")
+          print("KR_CLOCK_OPTIONAL_ACTUAL",len(q),"original partial/full restart, 68 faults and 12 foreign; default unchanged, optional cost measured separately")
           PY
           test -z "$(git diff HEAD -- trader migrations tests scripts)"
+
+  full-stock-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install exact isolated fixture dependencies
+        run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+      - name: Original SQLite and isolated PG stock suite, default activity and CLOSE unchanged
+        run: |
+          set -euo pipefail
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+          for pg in 0 1; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG="$pg" python tests/compact_core_v4_db/run_isolated.py 2>&1 | tee "$RUNNER_TEMP/stock-$pg.log"
+            grep -E '^Ran 758 tests' "$RUNNER_TEMP/stock-$pg.log"
+          done
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 python tests/compact_core_v4_ws_wire/run_wire_isolated.py

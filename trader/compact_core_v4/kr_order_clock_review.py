@@ -16,7 +16,10 @@ from trader.execution_state import SemanticActionIdentity
 from trader.settlement.core import (SettlementConflict, ExactKRCumulativeBuyObservation,
     ExactKRCumulativeSellObservation, canonical_settlement_key, _evidence_id)
 from trader.settlement.schema import applications, evidence
-from .decision_events import Scope
+from .decision_events import Scope, Lane
+from .durable_decision_inbox import DurableDecisionInbox
+from .kr_receipt_runtime import IsolatedKRReceiptRuntime
+from .kr_ack_evidence import _digest as kr_buy_digest
 from .reservation_gateway import IsolatedReservationGateway
 from .buy_cash_gate import IsolatedBuyCashGate
 from .settlement_inbox import _digest
@@ -64,7 +67,7 @@ def _identity(body):
     return SemanticActionIdentity(**i)
 
 
-def _read(conn,g,buy,scope,attempt,account):
+def _read(conn,g,buy,scope,attempt,account,receipt_runtime):
     physical=dict(market="KR",account=account)
     # Opposite-side reservations on the exact attempt are contradictory.
     sides=[]
@@ -86,7 +89,8 @@ def _read(conn,g,buy,scope,attempt,account):
     _require(ident.action_key==action and _same(a,env="practice",market="KR",account_id=account,
         trading_epoch_id=scope.epoch,trade_date=scope.trading_date,claim_conflicts=0)
         and a["action"].startswith("BUY_ENTRY:" if side=="BUY" else "SELL:")
-        and _same(t,action_key=action,client_order_key=client,requested_qty=qty,cumulative_filled_qty=fill,authoritative=True))
+        and _same(t,action_key=action,client_order_key=client,requested_qty=qty,cumulative_filled_qty=fill,authoritative=True,
+            attempt_state="FILLED" if fill==qty else "PARTIALLY_FILLED"))
     owner=ident.strategy_owner
     _require((owner=="PB1" and symbol!="122630") or
         (owner=="KR_INFINITE" and symbol=="122630" and side=="SELL"))
@@ -117,7 +121,31 @@ def _read(conn,g,buy,scope,attempt,account):
     else:
         expected=KRSubmitIntent(intent["portfolio_epoch_id"],intent["order_type"],submitted).freeze(
             identity=ident,symbol=symbol,attempt_id=attempt,client_key=client,requested_qty=qty)
-    _require(intent==expected)
+    _require(intent==expected and ident.action_instance is None)
+    # Revalidate the exact original durable advisory and event in this same
+    # snapshot. Do not call a receipt wrapper that opens another connection.
+    own,other=(receipt_runtime.buy_outcomes,receipt_runtime.outcomes) if side=="BUY" else (
+        receipt_runtime.outcomes,receipt_runtime.buy_outcomes)
+    o=_one(conn,own,attempt_id=attempt)
+    _require(_same(o,action_key=action,client_key=client,qty=qty))
+    ev=_one(conn,receipt_runtime.events,identity=o["identity"])
+    lane=Lane.ENTRY if side=="BUY" else (Lane.INFINITE_PROTECTION if owner=="KR_INFINITE" else Lane.PB1_PROTECTION)
+    _require(_same(ev,state="DONE",digest=o["digest"],symbol=symbol,token=None,term=None,no_order_reason=None,
+        lane_key=DurableDecisionInbox.key(scope,lane)))
+    DurableDecisionInbox._verified_row(ev,scope,lane)
+    _require(_absent(conn,other,sa.or_(other.c.attempt_id==attempt,other.c.action_key==action,
+        other.c.identity==o["identity"])))
+    if side=="BUY":
+        proof=o["native_kr_buy_proof"]
+        _require(r["native_kr_order_required"] is True and r["native_infinite_buy_proof"] is None
+            and o["price_micros"]==r["price_micros"] and kr_buy_digest(proof)==o["native_kr_buy_digest"]
+            and proof["evidence"]==o["native_evidence"] and proof["event_id"]==o["identity"]
+            and proof["event_digest"]==o["digest"] and proof["price_micros"]==o["price_micros"]
+            and freeze_buy_intent(proof,identity=ident,symbol=symbol,attempt_id=attempt,
+                client_key=client,requested_qty=qty,submitted_at=submitted)==intent)
+    else:
+        IsolatedKRReceiptRuntime._validate_sell_link(dict(o,kr_native_intent=intent,token_digest=j["token_digest"]),
+            identity=ident,symbol=symbol,attempt_id=attempt,client_key=client,infinite=owner=="KR_INFINITE")
     # Independently anchored physical and immutable receipt identity. Limit
     # historical input; unrelated valid history is not promoted to this attempt.
     rec=g.receipts
@@ -153,6 +181,11 @@ def _read(conn,g,buy,scope,attempt,account):
                 and s.isascii() and d.isdecimal() and s.isdecimal())
             clocks.add(datetime.strptime(d+s,"%Y%m%d%H%M%S").replace(tzinfo=KST))
         eid=_evidence_id(obs);_require(eid not in ids);ids.add(eid);observations.append(obs)
+    amounts={}
+    for obs in observations:
+        _require(amounts.setdefault(obs.cumulative_qty,obs.cumulative_notional)==obs.cumulative_notional)
+    ordered=sorted(amounts)
+    _require(all(amounts[a]<amounts[b] for a,b in zip(ordered,ordered[1:])))
     last=max(observations,key=lambda x:x.cumulative_qty)
     key=canonical_settlement_key(last)
     _require(last.cumulative_qty==fill and all(canonical_settlement_key(o)==key for o in observations))
@@ -161,7 +194,8 @@ def _read(conn,g,buy,scope,attempt,account):
         strategy_owner=owner,position_cycle_id=ident.lifecycle_id,client_order_key=client,
         broker_trade_date=scope.trading_date,exchange=k["exchange"],side=side,currency="KRW")
     _require(_same(app,**exact_scope,requested_qty=qty,applied_qty=fill,priced_qty=fill,
-        applied_notional=last.cumulative_notional,price_status="CONFIRMED")
+        applied_notional=last.cumulative_notional,price_status="CONFIRMED",
+        settlement_status="SETTLED" if fill==qty else "PARTIALLY_SETTLED")
         and app["last_evidence_id"] in {_evidence_id(o) for o in observations if
             o.cumulative_qty==fill and o.cumulative_notional==last.cumulative_notional})
     es=conn.execute(sa.select(evidence).where(evidence.c.settlement_key==key).limit(_MAX_RECEIPTS+1)).mappings().all()
@@ -179,7 +213,7 @@ def _read(conn,g,buy,scope,attempt,account):
     return KRClockQuality(attempt,side,True,clocks.pop(),reason="RETAINED_NATIVE_ORDER_CLOCK")
 
 
-def inspect_kr_clock_quality(gateway,buy_gate,*,scope,attempt_ids):
+def inspect_kr_clock_quality(gateway,buy_gate,*,scope,attempt_ids,receipt_runtime):
     """Separate bounded diagnostic call. No default call sites or write path.
 
     Scope is the supplied isolated KR day/epoch and hashed account, not a
@@ -191,10 +225,13 @@ def inspect_kr_clock_quality(gateway,buy_gate,*,scope,attempt_ids):
         or type(attempt_ids) is not tuple or len(attempt_ids)>100
         or any(type(i) is not str or not i for i in attempt_ids) or len(set(attempt_ids))!=len(attempt_ids)):
         raise ValueError("bounded exact isolated KR attempt manifest required")
+    if not isinstance(receipt_runtime,IsolatedKRReceiptRuntime) or receipt_runtime.g is not gateway:
+        raise ValueError("exact isolated receipt runtime required")
     if not attempt_ids:return ()
     g=gateway
     account=sha256(scope.account.encode()).hexdigest()
     unavailable=tuple(KRClockQuality(i) for i in attempt_ids)
+    if receipt_runtime.scope!=scope:return unavailable
     try:
         with g.engine.connect() as conn:
             tx=conn.begin()
@@ -208,7 +245,7 @@ def inspect_kr_clock_quality(gateway,buy_gate,*,scope,attempt_ids):
                 else:return unavailable
                 out=[]
                 for i in attempt_ids:
-                    try:out.append(_read(conn,g,buy_gate,scope,i,account))
+                    try:out.append(_read(conn,g,buy_gate,scope,i,account,receipt_runtime))
                     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,
                             SettlementConflict,sa.exc.NoResultFound,sa.exc.MultipleResultsFound):
                         out.append(KRClockQuality(i))

@@ -654,7 +654,7 @@ class IsolatedKRSessionRuntime:
         """Opt-in separate report; does not change attempt activity or CLOSE."""
         from .kr_order_clock_review import inspect_kr_clock_quality
         return inspect_kr_clock_quality(self._gateway,self._cash_gate,scope=self._scope,
-            attempt_ids=attempt_ids)
+            attempt_ids=attempt_ids,receipt_runtime=self.receipts)
 
     def review_close(self,*,expected_holdings,day_exit_symbols,broker_snapshot,original_orders):
         return inspect_final_order_close(self._gateway,scope=self._scope,
