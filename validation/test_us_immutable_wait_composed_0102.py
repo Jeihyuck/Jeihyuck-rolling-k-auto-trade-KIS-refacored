@@ -71,9 +71,9 @@ class ComposedWait(FreshEntryWait):
         policy=self.policies[s] if policy is None else policy
         pfn=actual.evaluate_us_frozen_entry_policy;tfn=actual.evaluate_us_entry_advisory;seenp=[];seent=[]
         def pcall(**kw):
-            out=pfn(**kw);seenp.append(({k:copy.deepcopy(v) if type(v) in (dict,list) else v for k,v in kw},out));return out
+            out=pfn(**kw);seenp.append((dict(kw),out));return out
         def tcall(item,**kw):
-            out=tfn(item,**kw);self.assertEqual(claim.item,item);seent.append(({k:copy.deepcopy(v) if type(v) in (dict,list) else v for k,v in kw},copy.deepcopy(out)));return out
+            out=tfn(item,**kw);self.assertEqual(claim.item,item);seent.append((dict(kw),copy.deepcopy(out)));return out
         with patch.object(actual,"evaluate_us_frozen_entry_policy",side_effect=pcall),patch.object(actual,"evaluate_us_entry_advisory",side_effect=tcall):
             result=self.runtime.reserve_verified_entry(claim,policy=policy,**args)
         if result.status!="US_NATIVE_ENTRY_NOT_READY" or len(seent)!=1 or seent[0][1].get("reason")!="reversal_not_confirmed":
