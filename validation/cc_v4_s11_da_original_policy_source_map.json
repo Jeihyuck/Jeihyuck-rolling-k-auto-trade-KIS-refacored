@@ -1,0 +1,195 @@
+{
+  "kind": "S11_DA206E_READ_ONLY_ORIGINAL_POLICY_SOURCE_MAP_V1",
+  "source_head": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+  "approved_v4_head": "d232515e7375610fc4e94e9bcbdd788dbb818827",
+  "held_v4_original_contract": "ccb49d977eab68893a744de4818d5b48b966080e",
+  "held_no840": "ff97aad728b329e5be5232989b2b5f4107d8ad5a",
+  "trusted_producer_baseline": "7d17f4a1de65913871890ae3329ec946d737f06a",
+  "unmerged_dependencies": [
+    {
+      "pr": 851,
+      "head": "23f069b9394dca2d09f2a7a877154c0269263fd4",
+      "base": "f33b020b858d3591581a82a446cd402a8117a198",
+      "merged": false,
+      "draft": true
+    },
+    {
+      "pr": 865,
+      "head": "b3a3380a953850a9c56049bbb49922d669a7bb10",
+      "base": "d232515e7375610fc4e94e9bcbdd788dbb818827",
+      "merged": false,
+      "draft": true
+    }
+  ],
+  "source_blobs": [
+    {
+      "path": "trader/us/four_family_arbitration.py",
+      "blob": "a70624588192a4dbb77a39a9941323c26a0c71db"
+    },
+    {
+      "path": "trader/us/watchlist_builder.py",
+      "blob": "a54375a1a844151238d762ac4a9c62bbc7adc11b"
+    },
+    {
+      "path": "trader/us/pb1/us_entry_engine.py",
+      "blob": "44b895ad52d1ccb94e6ee065588cec9879ee43e9"
+    },
+    {
+      "path": "trader/us/pb1/entry_identity_proof.py",
+      "blob": "46c5437fa8419371a7b2054453a03cc0017c5228"
+    },
+    {
+      "path": "trader/us/entry_timing/opportunity.py",
+      "blob": "c3ed8b699641274ab6d9c95cff1cadcd4ce4a0b2"
+    },
+    {
+      "path": "trader/us/decision_evidence_5w1h.py",
+      "blob": "3aaff374097d053f3279db7271141f7a5cbcf48f"
+    },
+    {
+      "path": "trader/us/entry_exit_contract.py",
+      "blob": "d84e58e89c664e0176ad42c8dfa7757e8afb7fd7"
+    },
+    {
+      "path": "trader/us/execution/order_router.py",
+      "blob": "05997f00292c978b0b4d6770c4ff1d068ea8f05d"
+    },
+    {
+      "path": "trader/us/db/repos.py",
+      "blob": "85217a0a20e2efb9cbf6e85817ef9e464428b490"
+    },
+    {
+      "path": "trader/kr_four_family_candidate_admission.py",
+      "blob": "f4455f315f3466280e1f65232973e39e9c5db1eb"
+    },
+    {
+      "path": "trader/kr/final30_proof.py",
+      "blob": "c6d1d05d0c8b1563845678bd6073c0078ed4bc96"
+    },
+    {
+      "path": "trader/pb1_engine.py",
+      "blob": "fee878c4333fa162957da17343cb6cde6bfc9a7c"
+    },
+    {
+      "path": "trader/trade_plan.py",
+      "blob": "2aade2a65dd3d840971a2e0e31de2a15c84c03d3"
+    },
+    {
+      "path": "trader/kr/final_entry_contract_proof.py",
+      "blob": "00bbd9e990c691c0fbbde458df2d6add77c61fdb"
+    },
+    {
+      "path": "trader/db/repos.py",
+      "blob": "4194fc7b59eba19894773162fafbbb13c371c3e7"
+    },
+    {
+      "path": "tests/us/test_us_four_family_buy_contract_chain_20261010.py",
+      "blob": "4dba379eeccf2be919b4b0ed83371c1a8321b33e"
+    },
+    {
+      "path": "tests/us/test_us_independent_signal_arbitration_20261010.py",
+      "blob": "2abc3358e3fc8eb84f9fa2b859748bd0d608ada5"
+    },
+    {
+      "path": "tests/us/test_us_price_aware_opening_entry_20261029.py",
+      "blob": "dc12958fe54a98cdb82aab97c0988bf9d79a5d97"
+    },
+    {
+      "path": "tests/kr/test_kr_20261019_final30_proof_transfer.py",
+      "blob": "6bfc4b61fe43ed0c4587a64ff88d1ee37ba98880"
+    },
+    {
+      "path": "tests/kr/test_kr_four_family_buy_sell_identity_guard_20261011.py",
+      "blob": "81458b822ff5aa428a51dbaaa721e9b04774d654"
+    },
+    {
+      "path": "tests/kr/test_kr_buy_contract_readback_20261126.py",
+      "blob": "ba3d1fea064e34337c44c315c6d27352a07fab6a"
+    }
+  ],
+  "us_source_path": [
+    {
+      "path": "trader/us/watchlist_builder.py",
+      "lines": "172-241,602-603",
+      "role": "actual original qualifying style and ranked family arbitration"
+    },
+    {
+      "path": "trader/us/four_family_arbitration.py",
+      "lines": "64-128",
+      "role": "native proof eligible ranking winner"
+    },
+    {
+      "path": "trader/us/pb1/us_entry_engine.py",
+      "lines": "1291-1425,1478,1691-1704,1838-1863,2012-2069,2119-2173,2180-2200",
+      "role": "existing native opportunity source, family gate, original placeholder identity, complete signal facts, actual 5W1H, frozen timing proof, final preflight"
+    },
+    {
+      "path": "trader/us/decision_evidence_5w1h.py",
+      "lines": "40-90,93-175",
+      "role": "immutable original audit and actual intent/order/fill scope cross-binding"
+    },
+    {
+      "path": "trader/us/execution/order_router.py",
+      "lines": "1839,1966,2164-2171",
+      "role": "existing signing, explicit non-order signal-only return, durable original intent before transport"
+    },
+    {
+      "path": "trader/us/db/repos.py",
+      "lines": "1090-1120,1295-1313,6133-6155",
+      "role": "exact original signed management contract, persistence and readback"
+    }
+  ],
+  "kr_source_path": [
+    {
+      "path": "trader/kr_four_family_candidate_admission.py",
+      "lines": "194-221",
+      "role": "proven eligible final family arbitration"
+    },
+    {
+      "path": "trader/kr/final30_proof.py",
+      "lines": "28-57",
+      "role": "copy only original same-symbol source proof; do not inherit stale PREP exit policy"
+    },
+    {
+      "path": "trader/pb1_engine.py",
+      "lines": "3325-3356,7827-7944,7946-8062,11242-11347,11854-11903,12138-12155,17151-17194,17523-17527,21723-21731",
+      "role": "native family identity/actual setup, evaluated stop and order plan, final exit plan and proof, final pre-submit, original intent persistence"
+    },
+    {
+      "path": "trader/trade_plan.py",
+      "lines": "157-266",
+      "role": "same original full entry/exit plan builder; fallback/default is not independently proved native stop"
+    },
+    {
+      "path": "trader/kr/final_entry_contract_proof.py",
+      "lines": "29-90",
+      "role": "same final plan/proof identity"
+    },
+    {
+      "path": "trader/db/repos.py",
+      "lines": "90-218,3659-3726,3788,3820",
+      "role": "original root signed entry_contract_sha256 and exact nested practice SWING parity with actual bound scope, runner US_V3, atomic readback"
+    }
+  ],
+  "scope_limits": [
+    "US signal-only full generator fixtures use a last-price-only provider and fixture PREP, not same actual native completed-minute source as separate READY opportunity fixture.",
+    "US original generator ENTRY:US_STANDARD:symbol lifecycle is pre-open placeholder; actual portfolio/cycle and original native fill scope are separately bound and cannot be invented or imported from symbol.",
+    "KR final winner/actual plan fixture and isolated repository signed contract fixture are independent; no integrated common KR native live setup+original signed actual policy input.",
+    "KR current DA actual eligible new practice SWING parity runner is US_V3 (repository :3710), unlike previously isolated V4 explicitly supplied US_V2 fixture; not strategy equivalence.",
+    "Full DA KR plan and US original 5W1H/entry provenance exceed current held V4 narrow typed fixture source whitelist; no substitution or synthesis.",
+    "#865 independently retained raw PREP integrity and scoring/style/ATR lock (Draft) do not authenticate external source or contain final intraday raw management/identity. #851 original completed-bar producer delegates externally provided evaluate callback; source clock/ownership does not authenticate original setup.",
+    "Trusted producer baseline actual7d shows current coherent caller-controlled witness accepted reservation only, no independently authenticated source. Preserve existing missing source and held acceleration/performance."
+  ],
+  "required_source_to_use_adapter": [
+    "Independently authenticated original same-scope strategy setup and final winning style/family with exact raw source facts and thresholds.",
+    "Exact original native completed bar and executable quote provenance/current owner; immutable source/decision identities and original risk/preflight sizing.",
+    "Actual account/epoch/portfolio/cycle/native lifecycle assignment; distinguish placeholder before true first BUY.",
+    "Frozen approved policy configuration mode and code SHA at original setup; KR full entry_exit_plan and final proof / US exact native 5W1H and signed management contract.",
+    "Retain independently produced raw commitment before original BUY/admission and bind on existing durable intent/order/fill. Never restore missing history from current strategy defaults."
+  ],
+  "common_full_native_fixture_proven": false,
+  "read_only_source_capture_only": true,
+  "automatic_adapter_proven": false,
+  "formal_acceptance": false,
+  "operating_action": false
+}
