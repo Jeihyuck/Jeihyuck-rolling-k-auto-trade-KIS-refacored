@@ -31,7 +31,7 @@ jobs:
           set -euo pipefail
           DA=206e2604104f1d5dd9d1e824fb200cf9ad9238f2
           git worktree add --detach "$RUNNER_TEMP/da-source" "$DA"
-          python -m pip install -r "$RUNNER_TEMP/da-source/requirements.txt"
+          python -m pip install -r "$RUNNER_TEMP/da-source/requirements.txt" psycopg2-binary==2.9.10
           cd "$RUNNER_TEMP/da-source"
           python - "$GITHUB_WORKSPACE/validation/cc_v4_s11_coherent_native_us.json" <<'PY'
           import json,sys,subprocess
