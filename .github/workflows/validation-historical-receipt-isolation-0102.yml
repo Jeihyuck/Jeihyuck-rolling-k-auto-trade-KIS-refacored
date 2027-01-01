@@ -1,0 +1,79 @@
+name: Approved V4 actual historical receipt debt isolation (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-historical-receipt-isolation-0102"]
+permissions:
+  contents: read
+jobs:
+  actual-debt:
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [5, 10, 15]
+        depth: [0, 100, 1000]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Actual prior native receipt debt and independent current lane
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests scripts migrations)" = ""
+          test "$(git hash-object trader/compact_core_v4/buy_risk_preio.py)" = c73759e5a96ae3839468cab3839ff439c3a4619b
+          test "$(git hash-object trader/compact_core_v4/receipt_recovery.py)" = e3b67f1c69923948403493d350c21e75b6954f20
+          test "$(git hash-object trader/compact_core_v4/receipt_recovery_lanes.py)" = 0f4f8a64043e678a22c736601aecec172435972d
+          test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = ef880405bdcae2e2d039238459074cd029978af9
+          test "$(git hash-object trader/compact_core_v4/settlement_inbox.py)" = 2d1c356b69d3db2b8f4d31677960a3a642031e8b
+          test "$(git hash-object trader/compact_core_v4/us_receipt_runtime.py)" = 766cfc4aa5aa5e3c0de89dabb4acdfa8588be66b
+          test "$(git hash-object trader/compact_core_v4/us_sell_cash_refresh.py)" = b75dd07dd01739afcae19f32f4cc03d2ed16d4dc
+          test "$(git hash-object tests/compact_core_v4_db/test_receipt_recovery_lanes.py)" = baaac9242c2546f9dac13330926f899fbe4f0136
+          test "$(git hash-object validation/test_us_fresh_entry_head_wait_0102.py)" = ee0b78e4c5fdfac410b41c51002c0541ef90b81a
+          test "$(git hash-object validation/test_us_historical_receipt_isolation_0102.py)" = 7a768563d4d424af087d161f1659c2424ddb7f3c
+          fixed="$PWD"
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5 pytest
+
+          cat > "$RUNNER_TEMP/run.py" <<'PY'
+          import os,sys,unittest,ipaddress,json,io,contextlib
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,host,port=c.execute(sa.text("select current_database(),current_user,inet_server_addr()::text,inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.ip_interface(host).ip;assert ip.version==4 and (ip.is_private or ip.is_loopback)
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          def run(test):
+              reset_disposable()
+              result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([test]))
+              assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+
+          from test_us_historical_receipt_isolation_0102 import ArchiveDebt
+          run(ArchiveDebt("test_receipt_isolation"))
+          PY
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$fixed:$fixed/tests/compact_core_v4_db:$fixed/validation" GITHUB_ACTIONS=true V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 ENTRY_LOAD=${{ matrix.n }} RECEIPT_DEBT=${{ matrix.depth }} python -B "$RUNNER_TEMP/run.py" 2>&1 | tee "$RUNNER_TEMP/debt.log"
+          test "$(grep -c 'US_HIST_RECEIPT_ISOLATION {' "$RUNNER_TEMP/debt.log")" = 1
