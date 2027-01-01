@@ -1,0 +1,104 @@
+name: Approved V4 retained native HOLD history scaling (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-native-hold-history-0102"]
+permissions:
+  contents: read
+jobs:
+  native-history:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {n: 5, mode: history}
+          - {n: 10, mode: history}
+          - {n: 15, mode: history}
+          - {n: 5, mode: controls}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Actual retained native HOLD history and current source gate
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests scripts migrations)" = ""
+          test "$(git hash-object trader/compact_core_v4/buy_decision_handoff.py)" = df9bac1888c3470d413657f44f86a1fbdf30c546
+          test "$(git hash-object trader/compact_core_v4/buy_preio_fence.py)" = 937696dbf38d22ba01d6dea87c733e49b762bcec
+          test "$(git hash-object trader/compact_core_v4/durable_decision_inbox.py)" = 9c96a67a5226ec8332101a3c9ae560a70eaf8311
+          test "$(git hash-object trader/compact_core_v4/native_ws_ingress.py)" = 656cc6e7a26c5b9ac72686868169a5198d788593
+          test "$(git hash-object trader/compact_core_v4/us_pb1_hold_completion.py)" = f095eb93e6468fc974835464823eca3963595df1
+          test "$(git hash-object trader/compact_core_v4/us_prepared_protection.py)" = 091b343f927d75e74cdbc83b97722a5d7a26f4b1
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_lifecycle.py)" = a61a5f48010c98e1485a021ae50fd119c27a7543
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_protection_gate.py)" = 8e2f149358faeae720c2d72eed10f246d5f9df76
+          test "$(git hash-object validation/test_us_fresh_entry_head_wait_0102.py)" = ee0b78e4c5fdfac410b41c51002c0541ef90b81a
+          test "$(git hash-object validation/test_us_hold_history_0102.py)" = 0b8eace3675590a269a40401a1ff2e6ad9c78444
+          fixed="$PWD"
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5 pytest
+
+          cat > "$RUNNER_TEMP/run.py" <<'PY'
+          import os,sys,unittest,ipaddress,json,io,contextlib
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,host,port=c.execute(sa.text("select current_database(),current_user,inet_server_addr()::text,inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.ip_interface(host).ip;assert ip.version==4 and (ip.is_private or ip.is_loopback)
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          def run(test):
+              reset_disposable()
+              result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([test]))
+              assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+
+          from test_us_hold_history_0102 import HistoryCoverage
+          from test_us_prepared_protection_gate import PreparedCoverage
+          if os.environ.get("COVERAGE_DEPTH")=="controls":
+              reset_disposable()
+              names=unittest.defaultTestLoader.getTestCaseNames(PreparedCoverage)
+              result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([PreparedCoverage(n) for n in names]))
+              assert len(names)==24 and result.testsRun==24 and not result.skipped and result.wasSuccessful()
+              print("US_HOLD_HISTORY_ORIGINAL_CONTROLS 24")
+          else:run(HistoryCoverage("test_history_scaling"))
+          PY
+          if [ "${{ matrix.mode }}" = controls ]; then
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$fixed:$fixed/tests/compact_core_v4_db:$fixed/validation" GITHUB_ACTIONS=true V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 ENTRY_LOAD=5 COVERAGE_DEPTH=controls python -B "$RUNNER_TEMP/run.py" 2>&1 | tee "$RUNNER_TEMP/controls.log"
+            test "$(grep -c 'US_HOLD_HISTORY_ORIGINAL_CONTROLS 24' "$RUNNER_TEMP/controls.log")" = 1
+          else
+            for depth in 1 32 120; do
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$fixed:$fixed/tests/compact_core_v4_db:$fixed/validation" GITHUB_ACTIONS=true V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 ENTRY_LOAD=${{ matrix.n }} COVERAGE_DEPTH="$depth" python -B "$RUNNER_TEMP/run.py"
+            done 2>&1 | tee "$RUNNER_TEMP/history.log"
+            test "$(grep -c 'US_HOLD_HISTORY_BASELINE {' "$RUNNER_TEMP/history.log")" = 3
+            python - "$RUNNER_TEMP/history.log" <<'PY'
+          import json,sys
+          marker="US_HOLD_HISTORY_BASELINE "
+          rows=[json.loads(line.split(marker,1)[1]) for line in open(sys.argv[1]) if marker+"{" in line]
+          assert [r["depth"] for r in rows]==[1,32,120]
+          assert all(r["retained_holds"]==r["n"]*r["depth"] and r["native_buy"]==r["native_sell"]==1 and not r["order_authority"] for r in rows)
+          print("US_HOLD_HISTORY_SUMMARY "+json.dumps([dict(n=r["n"],depth=r["depth"],retained=r["retained_holds"],hold_round=r["history_round_ms"],probe=r["probe"],whole=r["actual_native_lifecycle_ms"],sibling=r["sibling_ms"],lifecycle=r["lifecycle"],before=r["plan_before_stats"]["latest_full"]["execution_ms"],after=r["plan_after_stats"]["latest_full"]["execution_ms"]) for r in rows]))
+          PY
+          fi
