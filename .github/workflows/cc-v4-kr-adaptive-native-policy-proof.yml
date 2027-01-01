@@ -1,7 +1,7 @@
 name: Isolated original KR adaptive policy proof, no authority
 on:
   push:
-    branches: ["validation-cc-v4-s11-kr-coherent-prep-native-0101"]
+    branches: ["validation-cc-v4-kr-adaptive-native-policy-proof-0101"]
 permissions:
   contents: read
 jobs:
