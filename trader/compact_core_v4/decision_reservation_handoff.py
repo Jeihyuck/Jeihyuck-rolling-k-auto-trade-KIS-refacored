@@ -16,7 +16,9 @@ from trader.execution_state import SemanticActionIdentity
 from .decision_events import Lane
 from .decision_payload import encode,event_identity
 from .durable_decision_inbox import IsolatedDurableDecisionInbox,DurableDecisionClaim
-from .reservation_gateway import IsolatedReservationGateway
+from .reservation_gateway import IsolatedReservationGateway,WriterAcquisitionDeferred
+
+_INITIAL_US_HARD_WRITER_TRY=object()
 
 
 @dataclass(frozen=True)
@@ -80,7 +82,7 @@ class IsolatedDecisionReservationHandoff:
             from .balance_denial_rearm import NativeHardStopRearm
             rearm=NativeHardStopRearm(prior_balance_denial_attempt_id,claim,self.inbox,self.outcomes,decision,deadline)
         return self.reserve_then_complete(claim,qty=decision.sell_qty,_balance_denial_rearm=rearm,
-            _native_quote_deadline=deadline,_us_hard_stop_advisory=decision,**reservation)
+            _native_quote_deadline=deadline,_us_hard_stop_advisory=decision,_initial_us_hard_writer_try=_INITIAL_US_HARD_WRITER_TRY if rearm is None else None,**reservation)
 
     def reserve_us_soft_stop(self, claim, *, holdings, position, evidence, now,
                              max_quote_age, native_price_field, risk_witness, **reservation):
@@ -109,7 +111,7 @@ class IsolatedDecisionReservationHandoff:
 
     def reserve_then_complete(self,claim,*,identity,attempt_id,client_order_key,qty,writer_term,
                               custody_snapshot_id,verified_fresh_custody,_prior_soft_fill=None,_kr_native_proof=None,_kr_stage_guard=None,_native_quote_deadline=None,_tqqq_exit_proof=None,_us_runner_proof=None,_balance_denial_rearm=None,
-                              _kr_balance_denial_prior=None,_us_hard_stop_advisory=None):
+                              _kr_balance_denial_prior=None,_us_hard_stop_advisory=None,_initial_us_hard_writer_try=None):
         blocked=lambda reason:HandoffResult(reason,attempt_id)
         if (not isinstance(identity,SemanticActionIdentity) or not isinstance(claim,DurableDecisionClaim) or claim.lane not in (Lane.PB1_PROTECTION,Lane.INFINITE_PROTECTION)
                 or claim.item.quote is None or claim.scope!=claim.item.event.scope
@@ -242,6 +244,19 @@ class IsolatedDecisionReservationHandoff:
                     return blocked("ADVISORY_CLAIM_STALE")
                 if self._session is not None and not self._session.allows_item(claim.item):return blocked(advisory_fence_status(self._session))
                 if not native_current():return blocked("NATIVE_QUOTE_GENERATION_FENCED")
+                # Exact ordinary initial hard-stop only. Do not wait on
+                # account writer while owning the global advisory lane.
+                # All dedicated/other strategy and rearm paths stay as before.
+                try_writer=(claim.lane is Lane.PB1_PROTECTION and _balance_denial_rearm is None
+                    and _kr_balance_denial_prior is None and _prior_soft_fill is None
+                    and _kr_stage_guard is None and _tqqq_exit_proof is None and _us_runner_proof is None
+                    and ((claim.scope.market=="KR" and identity.strategy_owner=="PB1"
+                        and type(_kr_native_proof) is KRProtectionProof
+                        and _kr_native_proof.reason=="EXIT_HARD_STOP" and _kr_native_proof.stage=="FULL_EXIT"
+                        and identity.action=="SELL:HARD_STOP:FULL_EXIT")
+                      or (claim.scope.market=="US" and identity.strategy_owner=="US_STANDARD"
+                        and _initial_us_hard_writer_try is _INITIAL_US_HARD_WRITER_TRY
+                        and identity.action=="SELL:HARD_STOP_FULL_EXIT")))
                 result=self.gateway.reserve_sell(scope=claim.scope,identity=identity,symbol=claim.item.event.symbol,
                     attempt_id=attempt_id,client_order_key=client_order_key,qty=qty,writer_term=writer_term,
                     custody_snapshot_id=custody_snapshot_id,verified_fresh_custody=verified_fresh_custody,_prior_soft_fill=_prior_soft_fill,_conn=c,
@@ -254,7 +269,7 @@ class IsolatedDecisionReservationHandoff:
                     _tqqq_exit_proof=_tqqq_exit_proof,_tqqq_stage_tables=(self.outcomes,self.inbox.events) if _tqqq_exit_proof is not None else None,
                     _us_runner_proof=_us_runner_proof,_us_runner_stage_tables=(self.outcomes,self.inbox.events) if native_runner else None,
                     _account_balance_clock=self._session.clock if self._session is not None else None,
-                    _balance_denial_rearm=_balance_denial_rearm)
+                    _balance_denial_rearm=_balance_denial_rearm,**({"_try_writer":True} if try_writer else {}))
                 if result.status!="RESERVED_NOT_DISPATCH_AUTHORIZED":
                     if (result.status=="CUSTODY_UNPROVEN" and _us_hard_stop_advisory is not None
                             and _balance_denial_rearm is None and _prior_soft_fill is None and _kr_native_proof is None
@@ -280,6 +295,9 @@ class IsolatedDecisionReservationHandoff:
                 if self._session is not None and not self._session.allows_item(claim.item):raise SessionReservationExpired()
                 if not native_current():raise NativeGenerationExpired()
                 return blocked("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED")
+        except WriterAcquisitionDeferred:
+            # engine.begin already rolled back; no economic result.
+            return blocked("DEFERRED_WRITER_CONTENTION")
         except _KRCanonicalHoldCASLost:
             # The economic transaction is already rolled back. A lane-free
             # optional KR HOLD may have won this exact event's CAS while the

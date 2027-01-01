@@ -1,0 +1,69 @@
+name: Held exact owned driver Stage A defer baseline
+on:
+  push:
+    branches: ["validation-cc-v4-owned-writer-defer-baseline-0101"]
+permissions:
+  contents: read
+jobs:
+  actual-owned-driver:
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Exact held owner and independent Stage A transplant
+        run: |
+          set -euo pipefail
+          BASE=937c6c8064a2d7229b9a8aa821bcca9755f887b6
+          test "$(git diff --name-only "$BASE" HEAD -- trader migrations | wc -l)" = 2
+          for f in trader/compact_core_v4/preio_fence.py trader/compact_core_v4/isolated_us_session_driver.py trader/compact_core_v4/isolated_kr_session_driver.py trader/compact_core_v4/durable_decision_inbox.py trader/compact_core_v4/kr_session_runtime.py trader/compact_core_v4/us_session_runtime.py tests/compact_core_v4_db/run_isolated.py; do
+            test "$(git rev-parse HEAD:"$f")" = "$(git rev-parse "$BASE":"$f")"
+          done
+          test "$(git rev-parse HEAD:trader/compact_core_v4/decision_reservation_handoff.py)" = 14a9bfc3dddc0446f1130288de29022979d7a5a1
+          test "$(git rev-parse HEAD:trader/compact_core_v4/reservation_gateway.py)" = fecc54efc6586686be45357936e44c0ff7a78619
+          test "$(git rev-parse HEAD:validation/test_owned_writer_defer_baseline.py)" = 9c2d7adf589d44ba27f83075ebc34903df02844f
+      - name: Actual old scheduler receives typed defer while fake physical callback owns writer
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/owned-defer-run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          engine=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+          with engine.connect() as c:
+              name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+              assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+              ip=ipaddress.IPv4Address(addr)
+              assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+              assert c.execute(sa.text("select count(*) from information_schema.tables where table_schema='public'")).scalar_one()==0
+          engine.dispose()
+          from test_owned_writer_defer_baseline import US,KR
+          r=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([US("test_actual_deferral_orphan"),KR("test_actual_deferral_orphan")]))
+          assert r.testsRun==2 and not r.skipped and r.wasSuccessful()
+          PY
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/validation" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_DRIVER_LOAD="${{ matrix.load }}" python -B "$RUNNER_TEMP/owned-defer-run.py" | tee "$RUNNER_TEMP/owned-defer.log"
+          test "$(grep -c '^OWNED_STAGE_A_ORPHAN ' "$RUNNER_TEMP/owned-defer.log")" = 2

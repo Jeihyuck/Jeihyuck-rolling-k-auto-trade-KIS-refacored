@@ -25,6 +25,10 @@ class ReservationResult:
     reserved_qty: int = 0
 
 
+class WriterAcquisitionDeferred(RuntimeError):
+    """Exact PG writer NOWAIT conflict; caller must roll back whole handoff."""
+
+
 class IsolatedReservationGateway:
     """Caller seeds isolated authority, inventory and binding evidence.
 
@@ -232,7 +236,7 @@ class IsolatedReservationGateway:
     def reserve_sell(self, *, scope: Scope, identity: SemanticActionIdentity,
                      symbol: str, attempt_id: str, client_order_key: str, qty: int,
                      writer_term: int, custody_snapshot_id: str,
-                     verified_fresh_custody: bool, _conn=None, _prior_soft_fill=None, _prior_no_send=None, _no_send_fresh_decision=False, _kr_expected_custody=None,_kr_stage_guard=None,_kr_infinite_proof=None,_kr_infinite_stage_tables=None,_tqqq_exit_proof=None,_tqqq_stage_tables=None,_us_runner_proof=None,_us_runner_stage_tables=None,_account_balance_clock=None,_balance_denial_rearm=None) -> ReservationResult:
+                     verified_fresh_custody: bool, _conn=None, _prior_soft_fill=None, _prior_no_send=None, _no_send_fresh_decision=False, _kr_expected_custody=None,_kr_stage_guard=None,_kr_infinite_proof=None,_kr_infinite_stage_tables=None,_tqqq_exit_proof=None,_tqqq_stage_tables=None,_us_runner_proof=None,_us_runner_stage_tables=None,_account_balance_clock=None,_balance_denial_rearm=None,_try_writer=False) -> ReservationResult:
         """Reserve an initial native claim; uncertain/prior orders never retried.
 
         All IDs are explicit assertions sourced by the isolated fixture. Native
@@ -297,12 +301,36 @@ class IsolatedReservationGateway:
                     or _kr_expected_custody!=(_kr_infinite_proof.holding,_kr_infinite_proof.orderable)
                     or not isinstance(_kr_infinite_stage_tables,tuple) or len(_kr_infinite_stage_tables)!=2):
                 return blocked("KR_INF_NATIVE_CYCLE_UNPROVEN")
+        if type(_try_writer) is not bool:
+            return blocked("UNPROVEN_SCOPE_OR_INPUT")
+        if _try_writer and (_conn is None or identity.action_instance is not None
+                or not ((scope.market=="KR" and identity.strategy_owner=="PB1" and symbol!="122630"
+                            and identity.action=="SELL:HARD_STOP:FULL_EXIT" and _kr_expected_custody is not None)
+                        or (scope.market=="US" and identity.strategy_owner=="US_STANDARD" and symbol!="TQQQ"
+                            and identity.action=="SELL:HARD_STOP_FULL_EXIT" and _kr_expected_custody is None))
+                or any(x is not None for x in (_prior_soft_fill,_prior_no_send,_balance_denial_rearm,_kr_stage_guard,
+                    _kr_infinite_proof,_tqqq_exit_proof,_us_runner_proof))):
+            return blocked("UNPROVEN_SCOPE_OR_INPUT")
         key={"market":scope.market,"account":identity.account_id}
         physical={**key,"symbol":symbol}
         if _conn is not None and (_conn.engine is not self.engine or not _conn.in_transaction()):
             raise ValueError("external reservation transaction must use the same isolated engine")
         with (self.engine.begin() if _conn is None else nullcontext(_conn)) as conn:
-            writer=self._locked(conn,self.writer,key,"term")
+            if _try_writer and conn.dialect.name=="postgresql":
+                # Same exact writer row and exclusive lock. Only acquisition
+                # is nonblocking; once acquired its lifetime is unchanged.
+                try:
+                    writer=conn.execute(sa.select(self.writer).where(self._where(self.writer,key))
+                        .with_for_update(nowait=True)).mappings().one_or_none()
+                except sa.exc.DBAPIError as exc:
+                    if (not exc.connection_invalidated
+                            and (getattr(exc.orig,"sqlstate",None) or getattr(exc.orig,"pgcode",None))=="55P03"):
+                        # No successful result or commit: roll back entire
+                        # caller transaction before classifying this conflict.
+                        raise WriterAcquisitionDeferred() from exc
+                    raise
+            else:
+                writer=self._locked(conn,self.writer,key,"term")
             if writer is None or writer["epoch"] != scope.epoch or writer["term"] != writer_term:
                 return blocked("WRITER_NOT_CURRENT")
             inventory=self._locked(conn,self.custody,physical,"holding")
