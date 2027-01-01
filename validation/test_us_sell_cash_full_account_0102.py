@@ -61,7 +61,7 @@ class SellCashBaseline(FreshEntryWait):
         self.restart(self.holdings(),self.expected);self.bridge=IsolatedNativeQuoteRuntimeBridge(self.s,self.runtime,capacity_per_symbol=4)
         self.prove_current_protection()
     def cash_row(self):
-        with self.engine.connect() as d:return dict(d.execute(sa.select(self.buy.cash)).mappings().one())
+        with self.engine.connect() as d:return dict(d.execute(sa.select(self.buy.cash).where(self.buy.cash.c.market=="US",self.buy.cash.c.account==self.account)).mappings().one())
     def profile_refresh(self,p):
         steps=[];compare=[];start=time.perf_counter_ns();locked=[];commit=[];orig=cashmod.compare_orders
         def before(conn,cursor,sql,params,ctx,many):
@@ -118,7 +118,7 @@ class SellCashBaseline(FreshEntryWait):
             self.assertEqual("APPLIED",self.runtime.receipts.drain(d));self.assertEqual("APPLIED",self.runtime.receipts.drain(d))
         cost=args["limit_price"]*2;self.cost=cost
         with self.engine.connect() as db:
-            row=db.execute(sa.select(self.buy.cash)).mappings().one()
+            row=db.execute(sa.select(self.buy.cash).where(self.buy.cash.c.market=="US",self.buy.cash.c.account==self.account)).mappings().one()
         cashproof=TerminalBuyCashProof(row["snapshot_id"],"postbuy",row["revision"],1,"92","NASD","USD",cost,Decimal(".25"),
             self.fresh_spendable-cost-Decimal(".25"),"buy-cash-proof",True,True)
         self.assertEqual("CASH_REFRESHED_FULL_BUY_NO_ORDER_AUTHORITY",self.runtime.refresh_buy_cash(identity=ident,symbol=s,attempt_id=attempt,client_key=client,proof=cashproof))
