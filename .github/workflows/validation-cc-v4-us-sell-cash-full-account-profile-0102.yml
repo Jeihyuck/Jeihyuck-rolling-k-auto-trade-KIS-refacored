@@ -1,0 +1,88 @@
+name: Approved V4 current SELL cash comparison (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-us-sell-cash-full-account-profile-0102"]
+permissions:
+  contents: read
+jobs:
+  cash-profile:
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [5, 10, 15]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Exact current native SELL cash comparison and subsequent BUY
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests scripts migrations)" = ""
+          test "$(git hash-object trader/compact_core_v4/us_sell_cash_refresh.py)" = b75dd07dd01739afcae19f32f4cc03d2ed16d4dc
+          test "$(git hash-object trader/compact_core_v4/close_order_review.py)" = 09a15ab82f7bff7e1ebd26fe420265d7dc3fc030
+          test "$(git hash-object trader/compact_core_v4/us_session_runtime.py)" = c24857f22415ee11fbaafdec79bb002fabdb6dd5
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_lifecycle.py)" = a61a5f48010c98e1485a021ae50fd119c27a7543
+          test "$(git hash-object tests/compact_core_v4_db/test_shared_sell_cash_live_clock.py)" = f4d38e262562bd12cfc7539e18ed356c8c6d348b
+          test "$(git hash-object validation/test_us_fresh_entry_head_wait_0102.py)" = ee0b78e4c5fdfac410b41c51002c0541ef90b81a
+          test "$(git hash-object validation/test_us_sell_cash_full_account_0102.py)" = fe6532b4422397dc27ab1f3259d135710e723003
+          fixed="$PWD"
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+
+          cat > "$RUNNER_TEMP/run.py" <<'PY'
+          import os,sys,unittest,ipaddress,json,io,contextlib
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,host,port=c.execute(sa.text("select current_database(),current_user,inet_server_addr()::text,inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.ip_interface(host).ip;assert ip.version==4 and (ip.is_private or ip.is_loopback)
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          def run(test):
+              reset_disposable()
+              result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([test]))
+              assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+
+          from test_us_sell_cash_full_account_0102 import SellCashBaseline
+          run(SellCashBaseline("test_full_cash"))
+          PY
+          for mode in one deep one deep one deep fault; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$fixed:$fixed/tests/compact_core_v4_db:$fixed/validation" GITHUB_ACTIONS=true V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 ENTRY_LOAD=${{ matrix.n }} CASH_DEPTH="$mode" python -B "$RUNNER_TEMP/run.py"
+          done 2>&1 | tee "$RUNNER_TEMP/profile.log"
+          test "$(grep -c 'US_SELL_CASH_COMPARISON {' "$RUNNER_TEMP/profile.log")" = 7
+          python - "$RUNNER_TEMP/profile.log" <<'PY'
+          import statistics,json,sys
+          m="US_SELL_CASH_COMPARISON "
+          a=[json.loads(l.split(m,1)[1]) for l in open(sys.argv[1]) if m+"{" in l]
+          assert len(a)==7 and all(x["native_buy"]==1 and x["dml"]==2 and not x["order_authority"] and x["active_candidates"]==8 for x in a)
+          for mode in ("one","deep"):
+              rows=[x for x in a if x["mode"]==mode];assert len(rows)==3
+              fields=("refresh_ms","compare_ms","writer_to_commit_event_ms","writer_to_return_ms","sibling_ms","whole_ms","sql")
+              print("US_SELL_CASH_PROFILE "+json.dumps(dict(n=rows[0]["n"],mode=mode,depth=rows[0]["depth"],
+                  results={k:dict(mean=statistics.mean(x[k] for x in rows),max=max(x[k] for x in rows)) for k in fields})))
+          PY
