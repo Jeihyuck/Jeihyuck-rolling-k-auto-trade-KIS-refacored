@@ -1,0 +1,23 @@
+name: Exact ordinary custody writer mutator inventory (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-custody-writer-mutator-audit-0102"]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact approved source read-only inventory
+        run: |
+          set -euo pipefail
+          git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts
+          python -B validation/audit_custody_writer_mutators_0102.py
