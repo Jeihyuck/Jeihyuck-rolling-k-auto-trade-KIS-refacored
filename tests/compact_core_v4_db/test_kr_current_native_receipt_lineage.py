@@ -265,6 +265,24 @@ class KRCurrentNativeNoSendRetry(unittest.TestCase):
         book=NativeKRSellBook(self.account,self.scope.epoch,self.scope.trading_date,"kis_authenticated_order_book",True,True,"fixture-book",1,(raw,),raw_rows_digest((raw,)))
         def receive():return self.rt.receipts.receive_sell(identity=retry.identity,symbol=self.symbol,attempt_id="tp2",client_key="client-tp2",broker_order_no=odno,book=book)
         d=receive();self.assertEqual("APPLIED",self.rt.receipts.drain_sell(d))
+        # Real rare retry path measured separately from common single native
+        # receipts; the same current source is read anew for each sample.
+        from time import perf_counter_ns
+        from statistics import mean,median
+        from math import ceil
+        samples=[];statements=[]
+        def timing(conn,cur,sql,p,ctx,many):statements.append(sql.lstrip().upper())
+        sa.event.listen(self.engine,"before_cursor_execute",timing)
+        try:
+            for _ in range(30):
+                start=perf_counter_ns();self.assertEqual(d,receive());self.assertEqual("APPLIED",self.rt.receipts.drain_sell(d))
+                samples.append((perf_counter_ns()-start)/1e6)
+        finally:sa.event.remove(self.engine,"before_cursor_execute",timing)
+        self.assertFalse(any(x.startswith(("UPDATE","INSERT","DELETE","MERGE")) for x in statements))
+        print("V4_KR_RARE_RETRY_REPLAY_COST",dict(baseline=os.getenv("CC_V4_KR_RARE_COST")=="1",prior=prior_baseline,
+            mean=mean(samples),p50=median(samples),p95=sorted(samples)[ceil(.95*len(samples))-1],max=max(samples),
+            sql=len(statements),writes=0,duplicate=0),flush=True)
+        if os.getenv("CC_V4_KR_RARE_COST")=="1":return
         with self.engine.connect() as db:
             rr=dict(db.execute(sa.select(g.receipts).where(g.receipts.c.digest==d)).mappings().one())
             app=dict(db.execute(sa.select(applications).where(applications.c.client_order_key=="client-tp2")).mappings().one())

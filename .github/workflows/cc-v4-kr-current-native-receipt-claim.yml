@@ -68,7 +68,7 @@ jobs:
                   assert c.execute(sa.text("select count(*) from information_schema.tables where table_schema='public'")).scalar_one()==0
               engine.dispose()
           import test_kr_current_native_receipt_lineage as t
-          if os.environ.get("CC_V4_KR_PRIOR_CONFLICT_BASELINE")=="1":
+          if os.environ.get("CC_V4_KR_RARE_COST")=="1" or os.environ.get("CC_V4_KR_PRIOR_CONFLICT_BASELINE")=="1":
               names=[t.KRCurrentNativeNoSendRetry("test_real_no_send_retry_and_prior_contradictions")]
           elif os.environ.get("CC_V4_KR_CURRENT_RECEIVE_COST")=="1":
               names=[t.KRCurrentNativeReceiveCost("test_actual_native_full_current_replay_cost")]
@@ -91,6 +91,10 @@ jobs:
             )
           }
           run_arm 1 0
+          (
+            cd "$RUNNER_TEMP/kr-claim-old"
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="${{ matrix.pg }}" V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_KR_RARE_COST=1 python -B "$RUNNER_TEMP/kr-claim-run.py"
+          )
           (
             cd "$RUNNER_TEMP/kr-claim-prior"
             env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="${{ matrix.pg }}" V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_KR_PRIOR_CONFLICT_BASELINE=1 python -B "$RUNNER_TEMP/kr-claim-run.py"
