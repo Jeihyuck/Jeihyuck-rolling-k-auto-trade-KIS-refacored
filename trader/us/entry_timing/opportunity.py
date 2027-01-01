@@ -10,6 +10,7 @@ import hashlib
 import json
 import math
 from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation, ROUND_FLOOR, localcontext
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -33,6 +34,31 @@ def finite(value: Any) -> float | None:
         result = float(value)
         return result if math.isfinite(result) else None
     except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def _exact_breakout_chase(pivot: Any, max_chase: Any) -> tuple[Decimal, Decimal] | None:
+    """The existing normalized breakout pivot and configured chase threshold.
+
+    Both operands already belong to the original price policy. Their exact
+    decimal product must constrain the certified final executable price;
+    never round the pivot to displayed cents or increase the threshold.
+    """
+    if (type(pivot) not in (str, int, float) or (type(pivot) is str and len(pivot) > 40)
+            or type(max_chase) not in (int, float)):
+        return None
+    p, chase = finite(pivot), finite(max_chase)
+    if p is None or p <= 0 or chase is None or not 0 < chase <= 0.05:
+        return None
+    try:
+        with localcontext() as ctx:
+            # Two finite binary-float normalized decimal operands have fewer
+            # than 40 combined significant digits. Do not use ambient precision.
+            ctx.prec = 64
+            exact_pivot = Decimal(str(p))
+            ceiling = exact_pivot * (Decimal(1) + Decimal(str(chase)))
+        return (exact_pivot, ceiling) if ceiling.is_finite() and ceiling > 0 else None
+    except (InvalidOperation, ValueError, ArithmeticError):
         return None
 
 
@@ -419,6 +445,7 @@ def evaluate_price_opportunity(
     local_trough = _static_recent["local_trough"]
     facts["local_trough"] = local_trough
 
+    breakout_bound = None
     if style == "ENTRY_BREAKOUT":
         pivot = finite(prep.get("breakout_pivot_price") or prep.get("pivot_price"))
         if pivot is None or pivot <= 0:
@@ -426,7 +453,11 @@ def evaluate_price_opportunity(
         confirmed = last_close >= pivot * 1.0005 and tail[-2]["close"] >= pivot
         if not confirmed or not volume_confirmed:
             return _decision("WAIT", "breakout_not_confirmed", style=style, facts=facts, price=fresh_price)
-        if ask > pivot * (1 + max_chase):
+        breakout_bound = _exact_breakout_chase(pivot, max_chase)
+        if breakout_bound is None:
+            return _decision("WAIT", "prep_pivot_missing", style=style, facts=facts, price=fresh_price)
+        if (ask > pivot * (1 + max_chase)
+                or Decimal(str(ask)) > breakout_bound[1]):
             return _decision("WAIT", "breakout_chase_too_large", style=style, facts=facts, price=fresh_price)
         target = finite(prep.get("timing_target_reference"))
     else:
@@ -469,12 +500,31 @@ def evaluate_price_opportunity(
     # Conservative tick-independent 4dp floor: rounding UP could violate R:R.
     import math as _math
     ceiling = _math.floor(ceiling * 10000.0) / 10000.0
+    if breakout_bound is not None:
+        # Clamp the original four-decimal RR/stop/spread ceiling to the same
+        # PREP pivot chase threshold used by the initial ask check. Quantize
+        # downward independently, including an exactly representable cent.
+        try:
+            with localcontext() as ctx:
+                ctx.prec = max(64, breakout_bound[1].adjusted() + 8)
+                chase_floor = breakout_bound[1].quantize(Decimal("0.0001"), rounding=ROUND_FLOOR)
+            ceiling = min(ceiling, float(chase_floor))
+            if Decimal(str(ceiling)) > breakout_bound[1]:
+                raise InvalidOperation("breakout cap rounded above exact ceiling")
+        except (InvalidOperation, ValueError, ArithmeticError):
+            return _decision("WAIT", "entry_ceiling_below_ask", style=style, facts=facts, price=fresh_price,
+                             stop_reference=stop, target_reference=target, rr=rr)
     facts["rr_price_ceiling"] = round(rr_ceiling, 6)
     facts["max_risk_price_ceiling"] = round(risk_ceiling, 6)
     if ceiling < ask:
         return _decision("WAIT", "entry_ceiling_below_ask", style=style, facts=facts,
                          price=fresh_price, stop_reference=stop, target_reference=target, rr=rr)
     facts["phase"] = "READY"
+    if breakout_bound is not None:
+        # Add exact operands only to newly issued READY BREAKOUT signatures.
+        # Existing historical evidence/hash readers remain unchanged.
+        facts["breakout_pivot_exact"] = str(breakout_bound[0])
+        facts["breakout_chase_ceiling_exact"] = str(breakout_bound[1])
     return _decision("READY", "confirmed_rebound_or_breakout_with_price_room",
                      style=style, facts=facts, price=fresh_price,
                      max_entry_price=ceiling,
@@ -699,6 +749,24 @@ def pre_submit_timing_check(intent: dict, *, now_epoch: float, fresh_ws_quote: d
     if (submitted_price != submitted_price.quantize(Decimal("0.01"))
             or submitted_price > Decimal(str(cap))):
         return False, "TIMING_PRICE_CAP_VIOLATED"
+    breakout_bound = None
+    if proof.get("entry_family") == "ENTRY_BREAKOUT":
+        # Older signed BREAKOUT proofs are still valid historical evidence,
+        # but they never signed a pivot/chase ceiling. Do not reconstruct or
+        # re-sign an existing pending order; require a freshly evaluated proof.
+        facts = proof.get("facts")
+        thresholds = facts.get("thresholds") if type(facts) is dict else None
+        pivot_text = facts.get("breakout_pivot_exact") if type(facts) is dict else None
+        chase_text = facts.get("breakout_chase_ceiling_exact") if type(facts) is dict else None
+        if (type(thresholds) is not dict or type(pivot_text) is not str
+                or type(chase_text) is not str or len(chase_text) > 80):
+            return False, "TIMING_PROOF_INVALID"
+        bound = _exact_breakout_chase(pivot_text, thresholds.get("max_chase"))
+        if bound is None or pivot_text != str(bound[0]) or chase_text != str(bound[1]):
+            return False, "TIMING_PROOF_INVALID"
+        breakout_bound = bound[1]
+        if Decimal(str(cap)) > breakout_bound or submitted_price > breakout_bound:
+            return False, "TIMING_PRICE_CAP_VIOLATED"
     if not isinstance(fresh_ws_quote, dict):
         return False, "TIMING_WS_QUOTE_MISSING"
     received = finite(fresh_ws_quote.get("received_at"))
@@ -709,7 +777,8 @@ def pre_submit_timing_check(intent: dict, *, now_epoch: float, fresh_ws_quote: d
             received > now_epoch + 1 or now_epoch - received > max_quote_age or
             last <= 0 or ask < bid or bid <= 0):
         return False, "TIMING_WS_QUOTE_STALE"
-    if (ask > cap + 1e-6 or ask > price + 1e-9
+    if ((breakout_bound is not None and Decimal(str(ask)) > breakout_bound)
+            or ask > cap + 1e-6 or ask > price + 1e-9
             or (ask - bid) / ((ask + bid) / 2) > 0.003):
         return False, "TIMING_BROKER_PRICE_MOVED"
     decision_price = finite(proof.get("decision_price"))

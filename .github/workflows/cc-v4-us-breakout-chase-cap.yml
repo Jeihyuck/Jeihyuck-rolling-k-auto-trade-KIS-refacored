@@ -1,0 +1,183 @@
+name: Exact shared US BREAKOUT chase cap candidate (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-us-breakout-chase-cap-0101"]
+permissions:
+  contents: read
+jobs:
+  shared-original-and-v4:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original shared source and disposable loopback database
+        run: |
+          set -euo pipefail
+          DA=206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          V4=d232515e7375610fc4e94e9bcbdd788dbb818827
+          test "$(git diff --name-only "$V4" HEAD -- trader migrations tests)" = "trader/us/entry_timing/opportunity.py"
+          git worktree add --detach "$RUNNER_TEMP/chase-da" "$DA"
+          git worktree add --detach "$RUNNER_TEMP/chase-old-v4" "$V4"
+          test "$(git -C "$RUNNER_TEMP/chase-da" rev-parse HEAD)" = "$DA"
+          for tree in "$RUNNER_TEMP/chase-da" "$RUNNER_TEMP/chase-old-v4"; do
+            test "$(git hash-object "$tree/trader/us/entry_timing/opportunity.py")" = "c3ed8b699641274ab6d9c95cff1cadcd4ce4a0b2"
+            test "$(git hash-object "$tree/tests/us/test_us_price_aware_opening_entry_20261029.py")" = "dc12958fe54a98cdb82aab97c0988bf9d79a5d97"
+          done
+          test "$(git hash-object trader/us/entry_timing/opportunity.py)" = "8c509d5c5de2a2b64de2d6e1ddabd89504e183ec"
+          test "$(git hash-object tests/us/test_us_price_aware_opening_entry_20261029.py)" = "dc12958fe54a98cdb82aab97c0988bf9d79a5d97"
+          test "$(git hash-object "$RUNNER_TEMP/chase-da/docs/us/us_price_aware_opening_entry_pr284.md")" = "fafa872c856c6eb3292bce2fdd05280a561fafd9"
+          test "$(git hash-object docs/us/us_price_aware_opening_entry_pr284.md)" = "fafa872c856c6eb3292bce2fdd05280a561fafd9"
+          test "$(git hash-object "$RUNNER_TEMP/chase-da/trader/us/pb1/us_entry_engine.py")" = "44b895ad52d1ccb94e6ee065588cec9879ee43e9"
+          python -m pip install -r "$RUNNER_TEMP/chase-da/requirements.txt"
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 pytest
+          mkdir -p "$RUNNER_TEMP/chase-font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/chase-font" python -c 'import matplotlib.font_manager'
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import os,ipaddress,psycopg2
+          assert os.environ["GITHUB_ACTIONS"]=="true"
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+      - name: Exact untouched old signed historical archive
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/chase-da"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/us:$PWD/tests/compact_core_v4_db" MPLCONFIGDIR="$RUNNER_TEMP/chase-font" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 RUNNER_TEMP="$RUNNER_TEMP" CHASE_ARCHIVE="$RUNNER_TEMP/chase-old-archive.json" CHASE_PENDING="$RUNNER_TEMP/chase-old-pending.json" CHASE_ARM=da python -B "$GITHUB_WORKSPACE/validation/cc_v4_us_breakout_chase_archive.py" | tee "$RUNNER_TEMP/chase-archive.log"
+          grep '^BREAKOUT_ARCHIVE_EXACT ' "$RUNNER_TEMP/chase-archive.log"
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Apply exact shared source to detached original DA and full relevant original tests
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/chase-da"
+          cp "$GITHUB_WORKSPACE/trader/us/entry_timing/opportunity.py" trader/us/entry_timing/opportunity.py
+          test "$(git hash-object trader/us/entry_timing/opportunity.py)" = "8c509d5c5de2a2b64de2d6e1ddabd89504e183ec"
+          test "$(git diff --name-only HEAD -- trader migrations tests)" = "trader/us/entry_timing/opportunity.py"
+          test "$(git hash-object tests/us/test_us_p0_timing_scope_binding_20261110.py)" = "2ea555877e3e29b172ee6d1c12ce35eabdd0f02d"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/us:$PWD/tests/compact_core_v4_db" MPLCONFIGDIR="$RUNNER_TEMP/chase-font" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 RUNNER_TEMP="$RUNNER_TEMP" CHASE_ARCHIVE="$RUNNER_TEMP/chase-old-archive.json" CHASE_PENDING="$RUNNER_TEMP/chase-old-pending.json" PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python - <<'PY'
+          import os,sys,json
+          from pathlib import Path
+          child="import json,sys\nfrom trader.marketdata.feature_reuse import shared_native_features\ndef forbidden(rows):\n    raise RuntimeError(\"expected shared hit, not recomputation\")\nkw=json.loads(sys.argv[1])\nprint(json.dumps(shared_native_features(**kw,compute=forbidden)))\n"
+          def guard(e,a):
+              if e=="subprocess.Popen":
+                  executable,argv,cwd,env=a
+                  assert os.path.realpath(executable)==os.path.realpath(sys.executable) and len(argv)==4
+                  assert os.path.realpath(argv[0])==os.path.realpath(sys.executable) and argv[1]=="-c" and argv[2]==child and cwd is None and env is None
+                  wire=json.loads(argv[3]);root=Path(wire.pop("base")).resolve()
+                  assert root.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
+                  assert wire==dict(market="US",scope=["acct:epoch","ABC","NASDAQ","US_STANDARD"],trade_date="2026-10-28",settings=["TEST_V1"],rows=[{"close":100}])
+                  return
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network or process")
+          sys.addaudithook(guard)
+          import pytest
+          raise SystemExit(pytest.main(["-q","--basetemp="+os.environ["RUNNER_TEMP"]+"/chase-pytest-tmp","--junitxml="+os.environ["RUNNER_TEMP"]+"/chase-full-da.xml",
+              "tests/us/test_us_price_aware_opening_entry_20261029.py","tests/us/test_us_p0_timing_scope_binding_20261110.py"]))
+          PY
+          python - "$RUNNER_TEMP/chase-full-da.xml" <<'PY'
+          import sys,xml.etree.ElementTree as ET
+          r=ET.parse(sys.argv[1]);tests=r.findall(".//testcase");assert len(tests)>20 and not r.findall(".//error") and not r.findall(".//failure") and not r.findall(".//skipped")
+          print("BREAKOUT_DA_ORIGINAL_TESTS",len(tests))
+          PY
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/us:$PWD/tests/compact_core_v4_db" MPLCONFIGDIR="$RUNNER_TEMP/chase-font" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 RUNNER_TEMP="$RUNNER_TEMP" CHASE_ARCHIVE="$RUNNER_TEMP/chase-old-archive.json" CHASE_PENDING="$RUNNER_TEMP/chase-old-pending.json" CHASE_ARM=da python -B "$GITHUB_WORKSPACE/validation/cc_v4_us_breakout_chase_fixed.py" | tee "$RUNNER_TEMP/chase-fixed-da.log"
+          test "$(git diff --name-only HEAD -- trader migrations tests)" = "trader/us/entry_timing/opportunity.py"
+      - name: Actual V4 native adapter and fresh isolated cash-only boundary
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/us:$PWD/tests/compact_core_v4_db" MPLCONFIGDIR="$RUNNER_TEMP/chase-font" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 RUNNER_TEMP="$RUNNER_TEMP" CHASE_ARCHIVE="$RUNNER_TEMP/chase-old-archive.json" CHASE_PENDING="$RUNNER_TEMP/chase-old-pending.json" python -B -m unittest tests.compact_core_v4.test_us_entry_advisory
+          for backend in pg sqlite; do
+            pg=0
+            if [ "$backend" = pg ]; then pg=1; fi
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/us:$PWD/tests/compact_core_v4_db" MPLCONFIGDIR="$RUNNER_TEMP/chase-font" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 RUNNER_TEMP="$RUNNER_TEMP" CHASE_ARCHIVE="$RUNNER_TEMP/chase-old-archive.json" CHASE_PENDING="$RUNNER_TEMP/chase-old-pending.json" CC_V4_ISOLATED_PG="$pg" CHASE_ARM=v4 python -B validation/cc_v4_us_breakout_chase_fixed.py | tee "$RUNNER_TEMP/chase-fixed-$backend.log"
+          done
+          python - "$RUNNER_TEMP" <<'PY'
+          import json,sys
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          def read(file):
+              rows=[json.loads(x.split(" ",1)[1]) for x in (p/file).read_text().splitlines() if x.startswith("BREAKOUT_CHASE_FIXED ")]
+              assert len(rows)==1
+              return rows[0]
+          da=read("chase-fixed-da.log");pg=read("chase-fixed-pg.log");sqlite=read("chase-fixed-sqlite.log")
+          assert pg==sqlite and len(da["cases"])==len(pg["cases"])==13
+          assert all(r["legacy_signed_readable"] and r["legacy_new_submit_denied"] and r["archive_unchanged"] and not r["broker_authority"] and r["actual_orders"]==0 for r in (da,pg,sqlite))
+          assert da["archive_sha"]==pg["archive_sha"] and da["cases"]==[{k:v for k,v in c.items() if k not in ("isolated_cash","old_over_chase_cash")} for c in pg["cases"]]
+          assert all(c["isolated_cash"]=="LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED" and c["old_over_chase_cash"]=="US_NATIVE_ENTRY_PRICE_UNPROVEN" for c in pg["cases"][:5])
+          assert all(c["isolated_cash"]=="US_NATIVE_ENTRY_NOT_READY" for c in pg["cases"][5:9])
+          print("BREAKOUT_FIXED_SAME_SOURCE",dict(cases=13,safe_cash=5,old_over_chase_cash_denied=5,initial_above_denied=4,archived_signature_unchanged=True,actual_orders=0))
+          PY
+      - name: Separately reproduce old pending V4 across source restart, permit only
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/chase-old-v4"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/us:$PWD/tests/compact_core_v4_db" MPLCONFIGDIR="$RUNNER_TEMP/chase-font" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 RUNNER_TEMP="$RUNNER_TEMP" CHASE_ARCHIVE="$RUNNER_TEMP/chase-old-archive.json" CHASE_PENDING="$RUNNER_TEMP/chase-old-pending.json" CC_V4_ISOLATED_PG=1 CHASE_ARM=v4 CHASE_PENDING_PHASE=producer python -B "$GITHUB_WORKSPACE/validation/cc_v4_us_breakout_legacy_pending.py" | tee "$RUNNER_TEMP/chase-old-pending.log"
+          grep '^BREAKOUT_LEGACY_PENDING_CREATED ' "$RUNNER_TEMP/chase-old-pending.log"
+          cd "$GITHUB_WORKSPACE"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/us:$PWD/tests/compact_core_v4_db" MPLCONFIGDIR="$RUNNER_TEMP/chase-font" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 RUNNER_TEMP="$RUNNER_TEMP" CHASE_ARCHIVE="$RUNNER_TEMP/chase-old-archive.json" CHASE_PENDING="$RUNNER_TEMP/chase-old-pending.json" CC_V4_ISOLATED_PG=1 CHASE_PENDING_PHASE=consumer python -B validation/cc_v4_us_breakout_legacy_pending.py | tee "$RUNNER_TEMP/chase-reopened-pending.log"
+          grep '^BREAKOUT_LEGACY_PENDING_REOPEN ' "$RUNNER_TEMP/chase-reopened-pending.log"
+          test -z "$(git diff HEAD -- trader migrations tests)"
+          python - "$RUNNER_TEMP/chase-reopened-pending.log" <<'PY'
+          import json,sys
+          rows=[json.loads(x.split(" ",1)[1]) for x in open(sys.argv[1]) if x.startswith("BREAKOUT_LEGACY_PENDING_REOPEN ")]
+          assert len(rows)==1 and rows[0]["fake_requests"]==rows[0]["actual_orders"]==0 and not rows[0]["economics_mutated"]
+          if rows[0]["permit_created"]:
+              print("BREAKOUT_LEGACY_PENDING_HOLD",flush=True)
+              raise SystemExit("old V4 pending authority lacks durable original chase proof; no product promotion")
+          PY
+  full-stock-pg-sqlite-wire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install isolated DB test dependencies
+        run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+      - name: Verify exact shared candidate source
+        run: test "$(git hash-object trader/us/entry_timing/opportunity.py)" = "8c509d5c5de2a2b64de2d6e1ddabd89504e183ec"
+      - name: Test temporary SQLite and dedicated loopback PostgreSQL
+        run: |
+          rm -f .env .env.local .env.price_limit
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 python tests/compact_core_v4_db/run_isolated.py
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 python tests/compact_core_v4_db/run_isolated.py
+
+      - name: Test exact isolated WebSocket loopback wire
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" python tests/compact_core_v4_ws_wire/run_wire_isolated.py
