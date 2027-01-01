@@ -34,7 +34,7 @@ for cls,name in ((OwnedDriverTest,"test_owned_native_workers_with_blocked_stage4
         status=fn(owner,claim,*args,**kwargs)
         ended=perf_counter()
         if claim.lane is Lane.PB1_PROTECTION:
-            with guard:seen.append((claim.item.event.symbol,claim.identity,status,(ended-start)*1000))
+            with guard:seen.append((claim.item.event.symbol,claim.identity,status,(ended-start)*1000,start,ended))
         return status
     start=perf_counter()
     with patch.object(driver._IsolatedOwnedProtectionDriver,"_execute",measured):
@@ -50,7 +50,18 @@ for cls,name in ((OwnedDriverTest,"test_owned_native_workers_with_blocked_stage4
     assert len(holds)==2*(n-2) and len(sells)==n-2
     assert len({x[1] for x in holds+sells})==len(holds+sells)
     assert len(case.fake.requests)==n==len(set(case.fake.requests))
+    def full(group):
+        walls=[];attempt_ms=[]
+        for terminal in group:
+            attempts=[x for x in seen if x[1]==terminal[1]]
+            assert attempts and terminal[5]>=min(x[4] for x in attempts)
+            walls.append((terminal[5]-min(x[4] for x in attempts))*1000)
+            attempt_ms.append(sum(x[3] for x in attempts))
+        return walls,attempt_ms
+    hold_wall,hold_attempt=full(holds);sell_wall,sell_attempt=full(sells)
     print("OWNED_STAGE_A_NORMAL_PAIR",dict(market="US" if cls is OwnedDriverTest else "KR",n=n,
         hold=[x[3] for x in holds],sell=[x[3] for x in sells],elapsed=elapsed,signal=case.signal_ms,
+        hold_wall=hold_wall,hold_attempt=hold_attempt,sell_wall=sell_wall,sell_attempt=sell_attempt,
+        all_execute_total=sum(x[3] for x in seen),all_attempts=[dict(symbol=x[0],event=x[1],status=x[2],ms=x[3]) for x in seen],
         defer_status=[x[2] for x in seen if "WRITER_DEFER" in x[2]],orders=n,duplicate=0),flush=True)
 assert not failed
