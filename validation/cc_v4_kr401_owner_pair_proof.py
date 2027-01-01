@@ -47,6 +47,9 @@ def receipt_shape(raw,code):
     if any(type(v) is not str or len(v)>64 for v in [*row.values(),*raw["output2"].values()]):return False
     if row.get("stck_shrn_iscd")!=code or any(row[k]!=code for k in ("pdno","symbol") if k in row):return False
     return row.get("stck_bsop_date")=="20261126" and type(row.get("aspr_acpt_hour")) is str and re.fullmatch("[0-9]{6}",row["aspr_acpt_hour"]) is not None
+def exact_body(value,text):
+    try:return canon(value)==text
+    except (TypeError,ValueError,OverflowError,RecursionError):return False
 def uuid4_hex(x):return type(x) is str and re.fullmatch("[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}",x) is not None
 def pristine_timing(now):return dict(state="READY_SHADOW",entry_policy="US_ALIGNED_V2",latest_bar_ts=(NOW-timedelta(seconds=142)).isoformat(),reference_price=80100,max_entry_price=80300)
 class Clock:
@@ -58,6 +61,17 @@ class Wire:
     def __init__(self,raw,*,status=200):self.body=copy.deepcopy(raw);self.headers={};self.status_code=status;self.text=canon(raw);self.url="https://fixture.invalid"+PATH
     def json(self):return copy.deepcopy(self.body)
     def raise_for_status(self):return None
+@dataclass(frozen=True)
+class Capture:
+    response: Wire
+    raw_text: str
+    raw_sha: str
+    request_text: str
+    status: int
+    receipt: datetime
+    host: datetime
+    mono: int
+    clock_domain: str
 @dataclass(frozen=True)
 class Pair:
     original_quote: QuoteSnapshot
@@ -100,7 +114,7 @@ class World:
         self.q,=self.ingress.ingest(self.owner,frame(code,bid,ask),received_at=NOW).quotes
         self.native_frame=frame(code,bid,ask);self.live=True;self.thread=get_ident();self.slot=Lock()
         self.calls=[];self.auth_attempts=0;self.reset_attempts=0;self.header_attempts=0
-        self.receipts=[];self.seen_ids=set();self.pending=None;self.fixed_wire=None;self.last_host=None;self.last_host_mono=None
+        self.receipts=[];self.seen_ids=set();self.pending=None;self._capture=None;self.fixed_wire=None;self.last_host=None;self.last_host_mono=None
         self.on_headers=lambda:None;self.on_return=lambda:None;self.on_capture=lambda:None;self.after_validator=lambda:None;self.before_final_guard=lambda:None
         self.api=object.__new__(kw.KisAPI);a=self.api;a.env=env;a.CANO="fixture";a.ACNT_PRDT_CD="fixture"
         a._safe_attempts=1;a._safe_max_seconds=18.;a._safe_backoff_base=1.;a._safe_backoff_cap=1.
@@ -154,8 +168,11 @@ class World:
         # unwind before the immutable receipt clocks are sampled.
         self.on_return()
         at=self.clock.sample();host=datetime.now(timezone.utc);mono=time.monotonic_ns()
+        request=(method,PATH,TR,dict(params),timeout);raw_text=canon(resp.body)
+        assert len(raw_text)<=4096 # exact finite synthetic source payload domain
+        self._capture=Capture(resp,raw_text,sha(raw_text),canon(request),resp.status_code,at,host,mono,"CI_HOST_UTC_MONOTONIC")
         self.pending.update(response=resp,raw=copy.deepcopy(resp.body),receipt=at,host=host,mono=mono,fresh=fresh,raw_status=resp.status_code,
-                            clock_domain="CI_HOST_UTC_MONOTONIC",request=(method,PATH,TR,dict(params),timeout))
+                            clock_domain="CI_HOST_UTC_MONOTONIC",request=request)
         self.on_capture() # hostile fixture mutation only; no normal work after capture
         return resp
     def read(self,*,symbol=None,order_price=80200):
@@ -187,13 +204,15 @@ class World:
                     timeout=(.8,1.2),endpoint="inquire-asking-price-exp-ccn",kr_read_attempt_cap=1)
             except (RuntimeError,kw.KisTemporaryError,kw.KisPermanentError,kw.KisAuthError,requests.RequestException):
                 return "NATIVE_READ_UNAVAILABLE",None
-            returned=self.clock.sample();p=self.pending;host_returned=datetime.now(timezone.utc);mono_returned=time.monotonic_ns()
-            if (not p.get("fresh") or p.get("response") is not response or type(response.status_code) is not int or response.status_code!=200 or p.get("raw_status")!=200 or response.body!=p.get("raw")):
+            returned=self.clock.sample();p=self.pending;host_returned=datetime.now(timezone.utc);mono_returned=time.monotonic_ns();capture=self._capture
+            if (type(capture) is not Capture or capture.response is not response or capture.status!=200 or capture.raw_sha!=sha(capture.raw_text)
+                or not p.get("fresh") or p.get("response") is not response or type(response.status_code) is not int or response.status_code!=200 or p.get("raw_status")!=200
+                or not exact_body(response.body,capture.raw_text) or not exact_body(p.get("raw"),capture.raw_text)):
                 return "RECEIPT_IDENTITY_UNPROVEN",None
             expected_request=("GET",PATH,TR,{"fid_cond_mrkt_div_code":"J","fid_input_iscd":code},(.8,1.2))
-            if p.get("request")!=expected_request:return "REQUEST_SCOPE_UNPROVEN",None
+            if p.get("request")!=expected_request or capture.request_text!=canon(expected_request):return "REQUEST_SCOPE_UNPROVEN",None
             ph=p.get("host");pm=p.get("mono")
-            if (p.get("clock_domain")!="CI_HOST_UTC_MONOTONIC" or type(ph) is not datetime or ph.tzinfo is not timezone.utc or type(pm) is not int
+            if (p.get("clock_domain")!="CI_HOST_UTC_MONOTONIC" or capture.clock_domain!="CI_HOST_UTC_MONOTONIC" or ph!=capture.host or pm!=capture.mono or type(ph) is not datetime or ph.tzinfo is not timezone.utc or type(pm) is not int
                 or not host_started<=ph<=host_returned or not 0<mono_started<=pm<=mono_returned or mono_returned-mono_started>2_500_000_000
                 or (self.last_host is not None and ph<self.last_host) or (self.last_host_mono is not None and pm<=self.last_host_mono)):
                 return "HOST_RECEIPT_UNPROVEN",None
@@ -201,7 +220,8 @@ class World:
             rid=getattr(response,"_nullim_http_request_id",None)
             if not uuid4_hex(rid) or rid in self.seen_ids:return "RECEIPT_IDENTITY_UNPROVEN",None
             self.seen_ids.add(rid)
-            receipt=p["receipt"];raw=p["raw"]
+            receipt=capture.receipt;raw=json.loads(capture.raw_text)
+            if p.get("receipt")!=receipt:return "RECEIPT_IDENTITY_UNPROVEN",None
             if not receipt_shape(raw,code):return "RAW_BOOK_UNPROVEN",None
             if not started<=receipt<=returned or (returned-started).total_seconds()>2.5 or self.latest(code,returned)!=q:return "SOURCE_OR_CLOCK_CHANGED_AFTER_GET",None
             value=eq.compose_orderbook(price,response,code=code,started=started.timestamp(),received=receipt.timestamp())
@@ -212,12 +232,12 @@ class World:
             self.after_validator()
             # All variable validation/body hashing outside the gate. Original
             # independent clocks become immutable separate fields, never a q.
-            raw_text=canon(raw);book_sha=sha(raw_text);request_text=canon(expected_request[3])
+            raw_text=capture.raw_text;book_sha=capture.raw_sha;request_text=canon(expected_request[3])
             book_native=datetime.fromtimestamp(value["book_native_timestamp"],KST)
             bid=Decimal(str(value["bid"]));ask=Decimal(str(value["ask"]))
             # Recheck unchanged raw actual response, original policy under
             # current time, then post-validator and post-lock time.
-            if response.body!=raw or response is not p["response"] or getattr(response,"_nullim_http_request_id",None)!=rid:return "RECEIPT_IDENTITY_UNPROVEN",None
+            if self._capture is not capture or not exact_body(response.body,raw_text) or not exact_body(p.get("raw"),raw_text) or response is not p["response"] or getattr(response,"_nullim_http_request_id",None)!=rid:return "RECEIPT_IDENTITY_UNPROVEN",None
             validated_at=self.clock.sample()
             if validated_at<returned:return "FINAL_CLOCK_UNPROVEN",None
             final_assessment=ep.validate_live_quote(code=code,timing=pristine_timing(validated_at),quote=value,now=validated_at,order_price=order_price)
@@ -227,7 +247,7 @@ class World:
             with self.gate._lock:
                 observed=self.clock.sample()
                 if self.current_locked(code,observed)!=q:return "FINAL_SOURCE_UNAVAILABLE",None
-                if response.body!=raw or response.status_code!=200 or getattr(response,"_nullim_http_request_id",None)!=rid:return "RECEIPT_IDENTITY_UNPROVEN",None
+                if self._capture is not capture or not exact_body(response.body,raw_text) or not exact_body(p.get("raw"),raw_text) or response.status_code!=200 or getattr(response,"_nullim_http_request_id",None)!=rid:return "RECEIPT_IDENTITY_UNPROVEN",None
                 if p.get("request")!=expected_request or p.get("host")!=ph or p.get("mono")!=pm or p.get("clock_domain")!="CI_HOST_UTC_MONOTONIC":return "RECEIPT_IDENTITY_UNPROVEN",None
                 effective=self.clock.sample()
                 if not validated_at<=observed<=effective<self.cutoff or time.monotonic()-wall_start>self.budget:return "FINAL_CLOCK_UNPROVEN",None
@@ -238,7 +258,7 @@ class World:
                 # No cache and no mutation of original SharedQuoteStore.
                 return "PAIR_READ_ONLY",Pair(q,self.owner,code,PATH,TR,rid,request_text,raw_text,book_sha,host_started,mono_started,ph,pm,host_returned,mono_returned,"CI_HOST_UTC_MONOTONIC",started,receipt,book_native,bid,ask,final_assessment["state"],final_assessment["reason"])
         finally:
-            self.pending=None;self.slot.release()
+            self.pending=None;self._capture=None;self.slot.release()
 
 results=[]
 def run(name,world,expected,*,gets=1,auth=0,order_price=80200,post=None,expected_state=None,baseline=None):
@@ -313,6 +333,12 @@ w=World();w.on_capture=lambda:setattr(w.pending["response"],"body",body(bidp1="8
 w=World();w.after_validator=lambda:w.push(received=NOW);run("newer-same-mark-and-clocks-during-validator",w,"FINAL_SOURCE_UNAVAILABLE")
 w=World();w.before_final_guard=lambda:w.clock.advance(4.1);run("late-final-guard",w,"FINAL_SOURCE_UNAVAILABLE")
 w=World();w.before_final_guard=lambda:setattr(w.pending["response"],"body",body(bidp1="80000"));run("response-changed-final",w,"RECEIPT_IDENTITY_UNPROVEN")
+w=World()
+def coherent_change():
+    w.pending["raw"]["output1"]["bidp1"]="80000"
+    w.pending["response"].body["output1"]["bidp1"]="80000"
+    assert w.pending["raw"]==w.pending["response"].body and w._capture.raw_text!=canon(w.pending["raw"])
+w.after_validator=coherent_change;run("coherent-response-and-mutable-copy-changed-after-validator",w,"RECEIPT_IDENTITY_UNPROVEN")
 w=World(cutoff=NOW+timedelta(seconds=.4));w.before_final_guard=lambda:w.clock.advance(.4);run("cutoff-final-guard",w,"FINAL_SOURCE_UNAVAILABLE")
 w=World();w.before_final_guard=lambda:w.clock.advance(-.05);run("regressed-final-clock",w,"FINAL_CLOCK_UNPROVEN")
 # Real elapsed time after a true original final validator and while waiting

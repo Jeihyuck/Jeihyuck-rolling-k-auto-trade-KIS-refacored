@@ -58,6 +58,12 @@ jobs:
       - name: Original d232 native lower call and exact local-owner pair proof only
         run: |
           set -euo pipefail
+          PRIOR="$RUNNER_TEMP/kr401-pair-prior.py"
+          git show 185358b37053c939e454f25e737f795ed293a57a:validation/cc_v4_kr401_owner_pair_proof.py > "$PRIOR"
+          test "$(git hash-object "$PRIOR")" = "$(git rev-parse 185358b37053c939e454f25e737f795ed293a57a:validation/cc_v4_kr401_owner_pair_proof.py)"
+          cd "$RUNNER_TEMP/kr401-v4"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" RUNNER_TEMP="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/kr401-font" TRADER_RUNTIME_DIR="$RUNNER_TEMP/kr401-prior-runtime" PYTHONPATH="$PWD" GITHUB_ACTIONS=true PYTHON_DOTENV_DISABLED=1 KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 NO_TRADE=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 OFFLINE_MODE=1 python -B "$GITHUB_WORKSPACE/validation/cc_v4_kr401_pair_coherent_before.py" "$RUNNER_TEMP/kr401-observed.json" "$PRIOR" | tee "$RUNNER_TEMP/kr401-prior-mutation.log"
+          grep '^KR401_MUTATION_PRIOR ' "$RUNNER_TEMP/kr401-prior-mutation.log"
           cd "$RUNNER_TEMP/kr401-v4"
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" RUNNER_TEMP="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/kr401-font" TRADER_RUNTIME_DIR="$RUNNER_TEMP/kr401-pair-runtime" PYTHONPATH="$PWD" GITHUB_ACTIONS=true PYTHON_DOTENV_DISABLED=1 KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 NO_TRADE=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 OFFLINE_MODE=1 python -B "$GITHUB_WORKSPACE/validation/cc_v4_kr401_owner_pair_proof.py" "$RUNNER_TEMP/kr401-observed.json" | tee "$RUNNER_TEMP/kr401-pair.log"
           grep '^KR401_OWNER_PAIR ' "$RUNNER_TEMP/kr401-pair.log"
