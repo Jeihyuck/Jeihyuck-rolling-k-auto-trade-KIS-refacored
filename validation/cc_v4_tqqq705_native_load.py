@@ -89,8 +89,18 @@ class Load(f.RiskOff705Candidate):
             ds=len(statements);t=time.perf_counter_ns()
             for sym in self.symbols:
                 held=self.quote("100",symbol=sym)
-                _,args=pb1.fixture(self.us,mark=100,symbol=sym,cycle="cycle-"+sym)
-                args["holdings"]=self.hp;args.pop("now")
+                # Original pure synthetic policy helper embeds an irrelevant
+                # Dec24 dummy quote. Invoke it in its exact declared date,
+                # discard that dummy event (never routed/relabelled), and
+                # bind only the fixture's timeless policy/position fields to
+                # the actual independently received Dec28 native quote and
+                # exact current synthetic held scope.
+                template_scope=replace(self.us,trading_date=f.date(2026,12,24))
+                unused,args=pb1.fixture(template_scope,mark=100,symbol=sym,cycle="cycle-"+sym)
+                self.assertEqual(template_scope,unused.event.scope)
+                self.assertEqual((self.us.epoch,"cycle-"+sym,sym),(args["position"]["trading_epoch_id"],args["position"]["position_cycle_id"],args["position"]["symbol"]))
+                args["evidence"]=dict(args["evidence"],scope=self.us);args["holdings"]=self.hp;args.pop("now")
+                self.assertEqual(self.us,held.item.event.scope)
                 risk=dict(scope=self.us,symbol=sym,contract_sha=args["evidence"]["contract_sha"],verified_native_risk_row=True,pilot_enabled=False)
                 runner=args["evidence"]|dict(verified_high=100.,high_verified=True,trend_state="HEALTHY",trend_verified=True,
                     partial_stage_status="NOT_TRIGGERED",final_stage_status="NOT_TRIGGERED",atr_evidence={"valid":True,"atr14":1.0,"two_completed_below_stop":False,"stop":90.0})
