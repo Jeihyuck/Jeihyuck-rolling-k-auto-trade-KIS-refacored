@@ -14,8 +14,49 @@ import json
 KST=ZoneInfo("Asia/Seoul")
 
 
+def _canonical_ack_bytes(value):
+    return json.dumps(value,sort_keys=True,separators=(",",":"),allow_nan=False).encode()
+
+
 def _digest(value):
-    return sha256(json.dumps(value,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
+    return sha256(_canonical_ack_bytes(value)).hexdigest()
+
+
+_NATIVE_JSON_SCALARS=(str,int,float,bool,type(None))
+
+
+def _copy_ack_json(value):
+    """Exact private native JSON tree; never retain caller-owned mutable nodes."""
+    typ=type(value)
+    if typ in _NATIVE_JSON_SCALARS:return value
+    if typ is dict:
+        private=value.copy()
+        for key,v in private.items():
+            if type(key) is not str:raise ValueError("native proof key")
+            if type(v) not in _NATIVE_JSON_SCALARS:private[key]=_copy_ack_json(v)
+        return private
+    if typ is list:
+        private=value.copy()
+        for i,v in enumerate(private):
+            if type(v) not in _NATIVE_JSON_SCALARS:private[i]=_copy_ack_json(v)
+        return private
+    raise ValueError("unsupported native proof JSON")
+
+
+def _capture_verified_native_rows(rows,expected_sha):
+    """Verify complete original canonical source bytes before any row identity."""
+    try:
+        if type(rows) is not tuple or type(expected_sha) is not str or not all(type(r) is dict for r in rows):
+            raise ValueError("native proof rows")
+        private=tuple(_copy_ack_json(row) for row in rows)
+        canonical=_canonical_ack_bytes(private)
+        if sha256(canonical).hexdigest()!=expected_sha:raise ValueError("native proof SHA")
+        # Private tree and exact bytes are one source representation; the
+        # tree is only read by the local historical verifier, never returned
+        # as a durable or caller-supplied proof.
+        return private
+    except (RuntimeError,ValueError,TypeError,AttributeError,OverflowError) as exc:
+        raise ValueError("complete original source required") from exc
 
 
 def _clock(value):
@@ -140,17 +181,48 @@ class VerifiedKRAck:
     received_at: str
 
 
-def verify_original_ack(*,identity,symbol,attempt_id,client_key,receipt,side="SELL"):
-    """Exact submit receipt alone proves ACK identity, never any fill.
+@dataclass(frozen=True)
+class _CapturedAck:
+    source: str
+    authoritative: bool
+    dispatch_token_digest: str
+    received: str
+    canonical: bytes
 
-    The retained raw response must match the durable possible-send intent and
-    token inside the caller's locked ACK transaction. No full-fill dependency.
-    """
+    def private(self):
+        captured=json.loads(self.canonical)
+        return RetainedKRAck(self.source,self.authoritative,captured["intent"],self.dispatch_token_digest,
+                            datetime.fromisoformat(self.received),captured["response"])
+
+
+def _capture_original_ack(receipt):
+    """One local supplied-response snapshot, not independent KIS authentication."""
     if not isinstance(receipt,RetainedKRAck):raise ValueError("retained original ACK required")
-    a=receipt
-    if not isinstance(a.intent,dict):raise ValueError("original submit linkage required")
+    try:
+        source,authoritative,token,received=(receipt.source,receipt.authoritative,
+            receipt.dispatch_token_digest,_clock(receipt.received_at))
+        if type(source) is not str or type(authoritative) is not bool or type(token) is not str:
+            raise ValueError("native ACK metadata")
+        intent,response=receipt.intent,receipt.response
+        if type(intent) is not dict or type(response) is not dict:raise ValueError("original submit linkage required")
+        canonical=_canonical_ack_bytes(_copy_ack_json({"intent":intent,"response":response}))
+        return _CapturedAck(source,authoritative,token,received,canonical)
+    except (RuntimeError,ValueError,TypeError,AttributeError,OverflowError) as exc:
+        raise ValueError("original submit receipt unproven") from exc
+
+
+def verify_original_ack(*,identity,symbol,attempt_id,client_key,receipt,side="SELL"):
+    """Exact submit receipt alone proves ACK identity, never any fill."""
+    verified,_=_verify_captured_ack(identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key,
+                                   captured=_capture_original_ack(receipt),side=side)
+    return verified
+
+
+def _verify_captured_ack(*,identity,symbol,attempt_id,client_key,captured,side="SELL"):
+    # Both original and historical digest derive from this one private receipt.
+    a=captured.private()
     submitted=datetime.fromisoformat(a.intent["submitted_at"])
-    received=_clock(a.received_at)
+    received=captured.received
     if side=="BUY" and identity.strategy_owner=="KR_INFINITE":
         from .kr_infinite_add import validate_infinite_buy_intent
         expected=validate_infinite_buy_intent(a.intent,identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key)
@@ -175,28 +247,31 @@ def verify_original_ack(*,identity,symbol,attempt_id,client_key,receipt,side="SE
     odno=_no(output["ODNO"])
     digest=_digest(dict(intent=expected,dispatch_token_digest=a.dispatch_token_digest,
                         received_at=received,response=a.response))
-    return VerifiedKRAck(expected,a.dispatch_token_digest,odno,digest,digest,received)
+    return VerifiedKRAck(expected,a.dispatch_token_digest,odno,digest,digest,received),a
 
 
 def verify_retained_ack(*,identity,symbol,attempt_id,client_key,bundle):
     """Historical lost-ACK recovery additionally requires full terminal book."""
-    from .kr_sell_native_amount import NativeKRSellBook,raw_rows_digest,_exact_decimal
+    from .kr_sell_native_amount import NativeKRSellBook,_exact_decimal
     if not isinstance(bundle,KRHistoricalAckBundle) or identity.strategy_owner!="PB1":raise ValueError("retained original ACK required")
-    a=bundle.receipt;b=bundle.book
-    ack=verify_original_ack(identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key,receipt=a)
+    b=bundle.book
+    ack,a=_verify_captured_ack(identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key,
+                               captured=_capture_original_ack(bundle.receipt))
     expected=ack.intent;received=ack.received_at;odno=ack.broker_order_no
     submitted=datetime.fromisoformat(expected["submitted_at"])
-    if (not isinstance(b,NativeKRSellBook) or b.account_scope!=identity.account_id or b.trading_epoch_id!=identity.trading_epoch_id
-            or b.original_date!=identity.trade_date or b.source!="kis_authenticated_order_book"
-            or b.verified is not True or b.complete is not True or not isinstance(b.query_id,str) or not b.query_id
-            or type(b.pages) is not int or b.pages<1 or not isinstance(b.rows,tuple) or not all(isinstance(r,dict) for r in b.rows)
-            or b.rows_sha256!=raw_rows_digest(b.rows) or bundle.amendment_history_complete is not True
-            or not isinstance(bundle.amendment_history,tuple)
-            or bundle.amendment_history_sha256!=amendment_history_digest(bundle.amendment_history)):
+    if not isinstance(b,NativeKRSellBook):raise ValueError("complete original source required")
+    meta=(b.account_scope,b.trading_epoch_id,b.original_date,b.source,b.verified,b.complete,b.query_id,b.pages,b.rows_sha256)
+    amendment_complete,amendment_sha=bundle.amendment_history_complete,bundle.amendment_history_sha256
+    if (meta[0]!=identity.account_id or meta[1]!=identity.trading_epoch_id
+            or meta[2]!=identity.trade_date or meta[3]!="kis_authenticated_order_book"
+            or meta[4] is not True or meta[5] is not True or not isinstance(meta[6],str) or not meta[6]
+            or type(meta[7]) is not int or meta[7]<1 or amendment_complete is not True):
         raise ValueError("complete original source required")
-    matches=[r for r in b.rows if _no(r.get("odno"))==odno]
+    rows=_capture_verified_native_rows(b.rows,meta[8])
+    history=_capture_verified_native_rows(bundle.amendment_history,amendment_sha)
+    matches=[r for r in rows if _no(r.get("odno"))==odno]
     if len(matches)!=1:raise ValueError("original order not unique")
-    for h in bundle.amendment_history:
+    for h in history:
         if not isinstance(h,dict) or _no(h.get("original_order_no"))==odno:
             raise ValueError("amendment/cancel chain review required")
     raw=matches[0];day=identity.trade_date.strftime("%Y%m%d")

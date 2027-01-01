@@ -1,0 +1,253 @@
+name: KR original/historical ACK immutable evidence candidate (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-kr-immutable-original-historical-ack-0102"]
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        path: [direct,historical,pb1-buy,kodex-buy,canonical,original-controls]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact approved retained original ACK source and current runtime fixture
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts)" = trader/compact_core_v4/kr_ack_evidence.py
+          test "$(git hash-object trader/compact_core_v4/kr_ack_evidence.py)" = 72ee5eeb4196b6fff992066dafbeddd0e17de27d
+          test "$(git hash-object validation/test_kr_immutable_ack_boundary_0102.py)" = df6d92fe83a81bf17dea0821ec146d30e60a08be
+          test "$(git hash-object validation/test_kr_immutable_ack_cost_0102.py)" = 32867c08a701e5f0ecdee2e53b1c311233d49990
+          test "$(git hash-object validation/test_native_final_send_profile.py)" = 90aa7331a578ca20dbea62876c0f1ec60f3ffc3f
+          test "$(git hash-object validation/validation_native_writer_blocked_transport.py)" = 021a0b8e5e41aa085eea0c52ef83d91765f04f87
+          test "$(git hash-object trader/compact_core_v4/kr_receipt_runtime.py)" = fadbf107e8a5cffeff230a01e9f10c737a34b37a
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_retained_ack.py)" = 44e6305626e29c3d716fd103d1fcfc4cb2414315
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Exact current lost ACK and original retained source digest boundaries
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/mutation-run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.IPv4Address(addr)
+                      assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          from test_kr_immutable_ack_boundary_0102 import ImmutableAckCandidate,ImmutablePB1Buy,ImmutableKODEXBuy,ImmutableAckCanonical
+          path=os.environ["KR_ACK_PATH"]
+          def case(cls,name):
+              reset_disposable()
+              result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([cls(name)]))
+              assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          if path=="original-controls":
+              from test_kr_retained_ack import RetainedKRAckContract
+              names=unittest.defaultTestLoader.getTestCaseNames(RetainedKRAckContract)
+              assert len(names)==9
+              for name in names:case(RetainedKRAckContract,name)
+              print("KR_ORIGINAL_ACK_CONTROLS",len(names))
+          elif path in ("pb1-buy","kodex-buy"):
+              for mode in ("normal","number","status","intent"):
+                  os.environ["KR_ACK_BUY_MODE"]=mode
+                  case(ImmutablePB1Buy if path=="pb1-buy" else ImmutableKODEXBuy,"test_original_ack")
+          elif path=="canonical":case(ImmutableAckCanonical,"test_private_canonical")
+          else:
+              modes=("direct-normal","direct-pre-status","direct-response-number","direct-response-status","direct-response-nested","direct-intent-after","direct-pre-odno","direct-int-status","direct-unsupported","direct-during-response") if path=="direct" else (
+                  "historical-full","partial-control","partial-before-sha","partial-after-sha","partial-during-copy","amend-control","amend-before-sha","amend-after-sha","amend-during-copy","historical-response-number","historical-response-status","historical-response-nested","historical-intent-after","historical-between-response","historical-pre-odno")
+              for mode in modes:
+                  os.environ["KR_ACK_MUTATION_MODE"]=mode
+                  case(ImmutableAckCandidate,"test_raw_source")
+          PY
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/validation" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 KR_ACK_PATH="${{ matrix.path }}" python -B "$RUNNER_TEMP/mutation-run.py" | tee "$RUNNER_TEMP/mutation.log"
+          case "${{ matrix.path }}" in
+            original-controls) grep -E '^KR_ORIGINAL_ACK_CONTROLS 9$' "$RUNNER_TEMP/mutation.log";;
+            canonical) grep -E '^KR_IMMUTABLE_ACK_CANONICAL 1$' "$RUNNER_TEMP/mutation.log";;
+            pb1-buy|kodex-buy) test "$(grep -c '^KR_IMMUTABLE_ACK_BUY ' "$RUNNER_TEMP/mutation.log")" = 4;;
+            direct) test "$(grep -c '^KR_IMMUTABLE_ACK_FIXED ' "$RUNNER_TEMP/mutation.log")" = 10;;
+            historical) test "$(grep -c '^KR_IMMUTABLE_ACK_FIXED ' "$RUNNER_TEMP/mutation.log")" = 15;;
+          esac
+  paired:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+        path: [direct,historical]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact source and isolated dependencies
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts)" = trader/compact_core_v4/kr_ack_evidence.py
+          test "$(git hash-object trader/compact_core_v4/kr_ack_evidence.py)" = 72ee5eeb4196b6fff992066dafbeddd0e17de27d
+          test "$(git hash-object validation/test_kr_immutable_ack_boundary_0102.py)" = df6d92fe83a81bf17dea0821ec146d30e60a08be
+          test "$(git hash-object validation/test_kr_immutable_ack_cost_0102.py)" = 32867c08a701e5f0ecdee2e53b1c311233d49990
+          test "$(git hash-object validation/test_native_final_send_profile.py)" = 90aa7331a578ca20dbea62876c0f1ec60f3ffc3f
+          test "$(git hash-object validation/validation_native_writer_blocked_transport.py)" = 021a0b8e5e41aa085eea0c52ef83d91765f04f87
+          test "$(git hash-object trader/compact_core_v4/kr_receipt_runtime.py)" = fadbf107e8a5cffeff230a01e9f10c737a34b37a
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_retained_ack.py)" = 44e6305626e29c3d716fd103d1fcfc4cb2414315
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Actual current direct and historical proof separated
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/old" d232515e7375610fc4e94e9bcbdd788dbb818827
+          test "$(git hash-object "$RUNNER_TEMP/old/trader/compact_core_v4/kr_ack_evidence.py")" = 4762ab61ddd064639785b76fc1c7ca8fa716f19d
+          cat > "$RUNNER_TEMP/isolated-run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+          try:
+              u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+              with db.begin() as c:
+                  name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+                  assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                  ip=ipaddress.IPv4Address(addr)
+                  assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+                  c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+          finally:db.dispose()
+          suite=unittest.defaultTestLoader.loadTestsFromName(sys.argv[1])
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          PY
+          candidate="$PWD"
+          mode="${{ matrix.path }}"
+          for slot in 0 1 2 3 4; do
+            extras="0"; if [ "$mode" = historical ]; then
+              case "$slot" in
+                0|3) extras="0 100 1000";;
+                1|4) extras="100 1000 0";;
+                2) extras="1000 0 100";;
+              esac
+            fi
+            for extra in $extras; do
+              if [ $((slot % 2)) = 0 ]; then arms="old candidate"; else arms="candidate old"; fi
+              for arm in $arms; do
+                root="$candidate"; if [ "$arm" = old ]; then root="$RUNNER_TEMP/old"; fi
+                (cd "$root"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 PYTHONPATH="$root:$root/tests/compact_core_v4_db:$candidate/validation" KR_ACK_ARM="$arm" KR_ACK_COST_MODE="$mode" KR_ACK_NOISE="$extra" KR_ACK_SLOT="$slot" CC_V4_SEND_BLOCK_LOAD="${{ matrix.load }}" python -B "$RUNNER_TEMP/isolated-run.py" test_kr_immutable_ack_cost_0102.AckPaired.test_paired)
+              done
+            done
+          done | tee "$RUNNER_TEMP/paired.log"
+          python - "$RUNNER_TEMP/paired.log" "${{ matrix.load }}" "$mode" <<'PY'
+          import json,statistics,sys
+          rows=[json.loads(x.split("KR_ACK_PAIRED ",1)[1]) for x in open(sys.argv[1]) if "KR_ACK_PAIRED {" in x]
+          n=int(sys.argv[2]);mode=sys.argv[3];extras=(0,) if mode=="direct" else (0,100,1000)
+          assert len(rows)==10*len(extras)
+          def dist(a):return dict(mean=statistics.mean(a),p95=max(a),raw=a)
+          result={};checks={}
+          for extra in extras:
+              g={arm:[r for r in rows if r["arm"]==arm and r["extra"]==extra] for arm in ("old","candidate")}
+              assert all(len(v)==5 and {r["slot"] for r in v}==set(range(5)) for v in g.values())
+              assert all(r["mode"]==mode and r["n"]==n and r["ack_count"]==n and r["fake"]==n and r["duplicate"]==0 and r["econ_unchanged"] and not r["auth"] and len(r["bind_raw"])==len(r["replay_raw"])==n for v in g.values() for r in v)
+              assert all(r["sql"]==g["old"][0]["sql"] for v in g.values() for r in v)
+              metrics=("whole_ms","bind_ms","replay_ms","whole_cpu","bind_cpu","replay_cpu")
+              res={arm:{k:dist([r[k] for r in v]) for k in metrics} for arm,v in g.items()}
+              test={k:all(res["candidate"][k][s]<=res["old"][k][s] for s in ("mean","p95")) for k in metrics[:3]}
+              result[str(extra)]=dict(stats=res,checks=test,sql=g["old"][0]["sql"])
+              checks.update({str(extra)+":"+k:v for k,v in test.items()})
+          print("KR_IMMUTABLE_ACK_COST "+json.dumps(dict(n=n,mode=mode,result=result,checks=checks)),flush=True)
+          assert all(checks.values()),checks
+          PY
+  stock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact source and isolated dependencies
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts)" = trader/compact_core_v4/kr_ack_evidence.py
+          test "$(git hash-object trader/compact_core_v4/kr_ack_evidence.py)" = 72ee5eeb4196b6fff992066dafbeddd0e17de27d
+          test "$(git hash-object validation/test_kr_immutable_ack_boundary_0102.py)" = df6d92fe83a81bf17dea0821ec146d30e60a08be
+          test "$(git hash-object validation/test_kr_immutable_ack_cost_0102.py)" = 32867c08a701e5f0ecdee2e53b1c311233d49990
+          test "$(git hash-object validation/test_native_final_send_profile.py)" = 90aa7331a578ca20dbea62876c0f1ec60f3ffc3f
+          test "$(git hash-object validation/validation_native_writer_blocked_transport.py)" = 021a0b8e5e41aa085eea0c52ef83d91765f04f87
+          test "$(git hash-object trader/compact_core_v4/kr_receipt_runtime.py)" = fadbf107e8a5cffeff230a01e9f10c737a34b37a
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_retained_ack.py)" = 44e6305626e29c3d716fd103d1fcfc4cb2414315
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Exact stock SQLite PostgreSQL and wire
+        run: |
+          set -euo pipefail
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone();assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+          for pg in 0 1; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG="$pg" python tests/compact_core_v4_db/run_isolated.py 2>&1 | tee "$RUNNER_TEMP/stock-$pg.log"
+            grep -E '^Ran 758 tests' "$RUNNER_TEMP/stock-$pg.log"
+            grep -E '^OK \(skipped=' "$RUNNER_TEMP/stock-$pg.log"
+          done
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 python tests/compact_core_v4_ws_wire/run_wire_isolated.py
