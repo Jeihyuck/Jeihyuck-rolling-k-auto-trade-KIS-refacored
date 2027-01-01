@@ -1,0 +1,212 @@
+name: US scheduled native scope activation validation only
+on:
+  pull_request:
+    branches: [dual-agent]
+    paths:
+      - "validation/us_scheduled_native_scope_20261230.py"
+      - ".github/workflows/us-scheduled-native-scope-only.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scheduled-scope-experiment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [buy, partial, full, outage]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: us_ci
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d us_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      PBCORE_TEST_POSTGRES_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/us_ci
+      DRY_RUN: "1"
+      KIS_ENV: practice
+      DISABLE_REAL_TRADING: "1"
+      LIVE_TRADING_ENABLED: "0"
+      ALLOW_REAL_ORDER: "0"
+      KIS_APP_KEY: ""
+      KIS_APP_SECRET: ""
+      CANO: ""
+      ACNT_PRDT_CD: ""
+      PYTHONPATH: "."
+      MATRIX_KIND: ${{ matrix.kind }}
+      BASELINE: ef966dd3ccfd3da30a229c15947ea1487f5a9967
+      MERGED_TARGET: 4b21e46253ae6ef0b6160c1f997172de3c5c6120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt pytest psycopg[binary] psycopg2-binary
+      - name: Same benchmark bytes in candidate and baseline worktrees
+        run: |
+          git diff --exit-code "$MERGED_TARGET" HEAD -- trader migrations
+          git worktree add --detach "$RUNNER_TEMP/us-baseline" "$BASELINE"
+          mkdir -p "$RUNNER_TEMP/us-baseline/validation"
+          cp validation/us_scheduled_native_scope_20261230.py "$RUNNER_TEMP/us-baseline/validation/"
+          sha256sum validation/us_scheduled_native_scope_20261230.py "$RUNNER_TEMP/us-baseline/validation/us_scheduled_native_scope_20261230.py"
+          git rev-parse HEAD
+          git -C "$RUNNER_TEMP/us-baseline" rev-parse HEAD
+      - name: Real scheduled path, actual loopback PG, no external sockets
+        run: |
+          mkdir -p "$RUNNER_TEMP/scheduled-results"
+          cat > "$RUNNER_TEMP/isolated_run.py" <<'PY'
+          import sys,os
+          def guard(event,args):
+              if event=="socket.getaddrinfo" and args[0] not in {"127.0.0.1","localhost","::1"}:
+                  raise RuntimeError("External name resolution prohibited")
+              if event=="socket.connect" and isinstance(args[1],tuple) and args[1][0] not in {"127.0.0.1","localhost","::1"}:
+                  raise RuntimeError("External socket prohibited")
+          sys.addaudithook(guard)
+          import pytest
+          raise SystemExit(pytest.main(["-q","-s","--maxfail=1","validation/us_scheduled_native_scope_20261230.py::test_scheduled_native_scope["+os.environ["MATRIX_CASE"]+"]"]))
+          PY
+          set +e
+          # Each independent disposable DB test uses a new interpreter;
+          # never clear the real duplicate guard in a live test cycle.
+          CANDIDATE_RC=0
+          BASELINE_RC=0
+          for rep in 0 1 2 3; do
+            for count in 5 10 15; do
+              export MATRIX_CASE="${MATRIX_KIND}-${rep}-${count}"
+              if ((rep % 2 == 0)); then arms="baseline candidate"; else arms="candidate baseline"; fi
+              for arm in $arms; do
+                if [ "$arm" = "baseline" ]; then
+                  (cd "$RUNNER_TEMP/us-baseline" && python "$RUNNER_TEMP/isolated_run.py") 2>&1 | tee -a "$RUNNER_TEMP/scheduled-results/baseline.log"
+                  rc=${PIPESTATUS[0]}; [ "$rc" = 0 ] || BASELINE_RC=1
+                else
+                  python "$RUNNER_TEMP/isolated_run.py" 2>&1 | tee -a "$RUNNER_TEMP/scheduled-results/candidate.log"
+                  rc=${PIPESTATUS[0]}; [ "$rc" = 0 ] || CANDIDATE_RC=1
+                fi
+              done
+            done
+          done
+          echo "candidate_rc=$CANDIDATE_RC baseline_rc=$BASELINE_RC"
+          test "$CANDIDATE_RC" = 0 && test "$BASELINE_RC" = 0
+      - name: Same-input economics and complete measured activation report
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import json,os,statistics,math
+          root=Path(os.environ["RUNNER_TEMP"])/"scheduled-results"
+          def read(side,marker):
+              return [json.loads(line.split(marker,1)[1]) for line in (root/(side+".log")).read_text().splitlines() if marker in line]
+          kind=os.environ["MATRIX_KIND"]
+          rows={side:read(side,"US_P0_SCHEDULED_NATIVE=") for side in ("baseline","candidate")}
+          faults={side:read(side,"US_P0_SCHEDULED_FAULTS=") for side in rows}
+          changed={side:read(side,"US_P0_SCHEDULED_CHANGED=") for side in rows}
+          expected={(n,c,r) for n in (5,10,15) for c in range(4) for r in range(4)}
+          byside={side:{(x["count"],x["case_rep"],x["replicate"]):x for x in v} for side,v in rows.items()}
+          assert all(set(v)==expected for v in byside.values())
+          for key in expected:
+              a,b=byside["baseline"][key],byside["candidate"][key]
+              for f in ("decisions","candidate_symbols","broker_calls"):
+                  assert a[f]==b[f],(key,f,a[f],b[f])
+          def stats(v):
+              v=sorted(v)
+              return {"n":len(v),"mean":statistics.mean(v),"p50":statistics.median(v),
+                      "p95":v[math.ceil(len(v)*.95)-1],"max":max(v)}
+          def paired(marker,fields):
+              values={side:read(side,marker) for side in rows}
+              expected2={(n,c) for n in (5,10,15) for c in range(4)}
+              indexed={side:{(x["count"],x["case_rep"]):x for x in v} for side,v in values.items()}
+              assert all(set(v)==expected2 for v in indexed.values()),(marker,indexed)
+              for key in expected2:
+                  a,b=indexed["baseline"][key],indexed["candidate"][key]
+                  for f in fields:assert a[f]==b[f],(marker,key,f,a[f],b[f])
+              return values
+          def summarize(values,times):
+              out={}
+              for side,v in values.items():
+                  out[side]={str(n):{f:stats([x[f] for x in v if x["count"]==n and x["case_rep"]>0]) for f in times}
+                               for n in (5,10,15)}
+              return out
+          output={"label":"synthetic normal-scheduled actual PG/fake-native transport; not operating",
+                  "scenario_kind":kind,"stable":{},"changed_hwm":changed}
+          for side,v in rows.items():
+              output["stable"][side]={str(n):{"wall":stats([x["elapsed"] for x in v if x["count"]==n and not x["warmup"]]),
+                  "sql":[x["sql"] for x in v if x["count"]==n and not x["warmup"]],
+                  "hits":[x["optimization_hits"] for x in v if x["count"]==n and not x["warmup"]]}
+                  for n in (5,10,15)}
+          if kind=="buy":
+              positive=paired("US_P0_SCHEDULED_POSITIVE=",["broker_calls","filled_qty","duplicate_orders"])
+              assert all(x["hits"].get("buy_preclaim_hit",0)>0 and x["sql"].get("buy_reservation_aggregate_sql",0)>0 for x in positive["candidate"])
+              pending={side:read(side,"US_P0_SCHEDULED_PENDING_REFRESH=") for side in rows}
+              assert all(len(v)==12 for v in pending.values())
+              assert all(x["fresh_balance_reads"]==0 and x["lineage_after"]=="ORIGINAL_BUY_SCOPE_UNVERIFIED" for x in pending["baseline"])
+              assert all(x["fresh_balance_reads"]>=1 and x["lineage_after"]=="VERIFIED_ORIGINAL_KIS_BUY" and x["hit"]==1 for x in pending["candidate"])
+              assert all(len(v)==12 for v in faults.values())
+              output.update(positive=summarize(positive,["buy_wall_sec","accepted_ready_to_fake_native_boundary_s"]),
+                            positive_raw=positive,pending_refresh=pending,faults=faults)
+          elif kind=="partial":
+              part=paired("US_P0_MATRIX_PARTIAL=",["requested","partial_cumulative","terminal_cumulative","remaining_position_qty","broker_calls","duplicate_orders"])
+              output.update(partial=summarize(part,["tick_wall_s","signal_to_fake_prehttp_s","settle_wall_s"]),partial_raw=part)
+          elif kind=="full":
+              full=paired("US_P0_MATRIX_FULL=",["requested","terminal_cumulative","remaining_position_qty","broker_calls","duplicate_orders"])
+              output.update(full=summarize(full,["tick_wall_s","signal_to_fake_prehttp_s","settle_wall_s"]),full_raw=full)
+          elif kind=="outage":
+              outage=paired("US_P0_MATRIX_OUTAGE=",["new_generation_verified","extra_orders","candidate_symbols"])
+              output.update(outage=summarize(outage,["stale_fence_wall_s","dead_fence_wall_s","restart_and_recovery_tick_s"]),outage_raw=outage)
+          print("US_SCHEDULED_SAME_INPUT_REPORT="+json.dumps(output,sort_keys=True))
+          (root/"report.json").write_text(json.dumps(output,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: us-scheduled-scope-experiment-${{ matrix.kind }}
+          path: ${{ runner.temp }}/scheduled-results
+
+  detached-readonly-protection-observers:
+    name: Current #766 #770 detached TQQQ and PB1 protection guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: tqqq_recovery
+        ports: [5432:5432]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      MERGED_TARGET: 4b21e46253ae6ef0b6160c1f997172de3c5c6120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Unchanged latest merged production sources
+        run: git diff --exit-code "$MERGED_TARGET" HEAD -- trader migrations
+      - run: python -m pip install 'SQLAlchemy>=2,<3' 'psycopg[binary]>=3,<4'
+      - name: Actual current component guards with isolated PostgreSQL and synthetic broker
+        run: |
+          # These read-only observer components do not exist in the old
+          # baseline. This is candidate-only guard coverage, NOT paired Tick
+          # elapsed or proof of real-market zero protection gap.
+          for pg in 0 1; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHONDONTWRITEBYTECODE=1 KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 US_TQQQ_RECOVERY_TEST_PG="$pg" python tests/us/test_us_tqqq_protection_evidence_20261230.py || exit 1
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHONDONTWRITEBYTECODE=1 KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 US_TQQQ_RECOVERY_TEST_PG="$pg" python tests/us/test_us_pb1_recovery_hard_stop_20261230.py || exit 1
+          done
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHONDONTWRITEBYTECODE=1 KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 python tests/us/test_us_tqqq_recovery_watch_20261230.py
