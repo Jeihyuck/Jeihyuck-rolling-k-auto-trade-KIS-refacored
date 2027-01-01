@@ -54,7 +54,7 @@ def _holding_proof(runtime):
         return None
     return expected
 
-def _read_current(runtime):
+def _read_current(runtime,supervisor):
     """One coherent SELECT, no lock acquisition of account/custody rows."""
     try:
         expected=_holding_proof(runtime)
@@ -65,12 +65,21 @@ def _read_current(runtime):
             return None
         account=sha256(scope.account.encode()).hexdigest()
         w,p,c,b=g.writer,g.balance_poll_state,g.custody,g.binding
+        registry=supervisor.registry;owner=supervisor.owner
+        if owner.scope!=scope or owner.term!=1 or registry.engine is not g.engine:return None
+        fp=registry._fingerprint(supervisor.credential_fingerprint)
+        owner_token=registry.token(owner);own,cred=registry.owners,registry.credentials
         same=lambda x,y:sa.and_(x.c.market==y.c.market,x.c.account==y.c.account)
         # Include all positive physical rows, including duplicates/missing
         # bindings. Never prefilter to the expected symbols or choose one owner.
-        base=w.join(p,same(w,p)).outerjoin(c,sa.and_(same(w,c),c.c.holding>0)).outerjoin(
+        # Exact original durable registry owner AND credential token in the
+        # same bounded snapshot (never call an unbounded optional is_current).
+        base=w.join(p,same(w,p)).join(own,sa.and_(own.c.key==registry.key(scope),
+            own.c.active.is_(True),own.c.term==owner.term,own.c.token==owner_token,
+            own.c.credential_fingerprint==fp)).join(cred,sa.and_(cred.c.fingerprint==fp,
+            cred.c.token==owner_token)).outerjoin(c,sa.and_(same(w,c),c.c.holding>0)).outerjoin(
             b,sa.and_(same(b,c),b.c.symbol==c.c.symbol,b.c.epoch==scope.epoch))
-        stmt=sa.select(w.c.epoch,w.c.term,p.c.failures,p.c.next_ms,p.c.active_token,
+        stmt=sa.select(w.c.epoch,w.c.term,p.c.failures,p.c.next_ms,p.c.active_token,p.c.lease_until_ms,
             p.c.verified_token,p.c.verified_source_digest,p.c.verified_roster,
             c.c.symbol,c.c.snapshot_id,c.c.holding,c.c.orderable,c.c.uncertain,c.c.revision,c.c.account_source_proof,
             b.c.owner,b.c.lifecycle).select_from(base).where(w.c.market=="US",w.c.account==account).limit(MAX_HELD+1)
@@ -88,7 +97,7 @@ def _read_current(runtime):
             return None
         source=rows[0]
         if (source["epoch"]!=scope.epoch or source["term"]!=term or source["failures"]!=0
-                or source["next_ms"]!=0 or source["active_token"] is not None
+                or source["next_ms"]!=0 or source["active_token"] is not None or source["lease_until_ms"] is not None
                 or not isinstance(source["verified_roster"],dict)):
             return None
         roster=source["verified_roster"]
@@ -119,7 +128,8 @@ def _read_current(runtime):
                 csource=row["account_source_proof"]
                 if (not row["snapshot_id"].startswith("account-balance-") or not isinstance(csource,dict)
                         or csource.get("source_token")!=token or csource.get("source_digest")!=digest
-                        or csource.get("observed")!=roster["observed"]
+                        or csource.get("observed")!=roster["observed"] or csource.get("rows_sha256")!=roster["rows_sha256"]
+                        or any(type(csource.get(k)) is not int for k in ("revision","holding","orderable","term"))
                         or not account_balance_current(row,scope,SimpleNamespace(
                             strategy_owner=p.owner,lifecycle_id=p.cycle_id),term,lambda:now)):
                     return None
@@ -168,16 +178,14 @@ def apply_first_prepared_priority(runtime,supervisor,bridge):
             if ordered[:p._capacity]==p.keys:return HoldingSubscriptionPriority("PRIORITY_ALREADY_ORDERED_NO_SOURCE_CHECK")
             start=clock();start_mono=monotonic()
             if not _aware(start):return unavailable()
-            first=_read_current(runtime)
+            first=_read_current(runtime,supervisor)
             if first is None or not first.observed<=start<first.observed+BALANCE_AGE:return unavailable()
             original=(p.keys,p.excess)
             try:
-                result=supervisor.prioritize_holdings(supervisor.owner,first.proof)
+                result=p.prioritize_holdings(supervisor.owner,first.proof)
                 if result.status not in ("PRIORITY_APPLIED","PRIORITY_UNCHANGED"):return result
-                post=_read_current(runtime)
-                current=(supervisor.registry.is_current(supervisor.owner,
-                    credential_fingerprint=supervisor.credential_fingerprint)
-                    and supervisor.gate.is_current(supervisor.owner))
+                post=_read_current(runtime,supervisor)
+                current=supervisor.gate.is_current(supervisor.owner)
                 end=clock();end_mono=monotonic()
                 if (post==first and current and _empty_initial(supervisor) and _aware(end)
                         and first.observed<=start<=end<first.observed+BALANCE_AGE

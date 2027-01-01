@@ -14,6 +14,7 @@ from trader.compact_core_v4.ws_reconnect_coordinator import IsolatedWSReconnectC
 from trader.compact_core_v4.recovery_sources import CustodyRow
 from trader.compact_core_v4.holding_ownership import BrokerHolding,OwnershipWitness,verify_holdings
 from trader.compact_core_v4 import initial_prepared_ws_priority as priority
+from trader.compact_core_v4.ws_retry import NativeSubscriptionPump
 from trader.compact_core_v4.balance_custody_evidence import account_source_digest
 from dataclasses import replace
 from test_balance_poll import witness
@@ -75,6 +76,18 @@ def run(name):
             with c.engine.begin() as db:
                 db.execute(c.g.custody.insert().values(market="US",account="foreign",symbol=held[0],snapshot_id="foreign",holding=99,orderable=99,uncertain=False))
                 db.execute(c.g.binding.insert().values(market="US",account="foreign",epoch=c.us.epoch,owner="US_STANDARD",lifecycle="foreign",symbol=held[0]))
+        if name in ("custody-sha","custody-bool-revision","custody-bool-term"):
+            with c.engine.begin() as db:
+                q=db.execute(sa.select(c.g.custody).filter_by(market="US",account=c.account,symbol=held[0])).mappings().one()
+                proof0=dict(q["account_source_proof"])
+                if name=="custody-sha":proof0["rows_sha256"]="f"*64
+                if name=="custody-bool-revision":
+                    assert q["revision"]==1;proof0["revision"]=True
+                if name=="custody-bool-term":
+                    assert proof0["term"]==1;proof0["term"]=True
+                db.execute(c.g.custody.update().filter_by(market="US",account=c.account,symbol=held[0]).values(account_source_proof=proof0))
+        if name=="lease-residual":
+            with c.engine.begin() as db:db.execute(st.update().where(where).values(lease_until_ms=1800000000000))
         if name=="duplicate":
             with c.engine.begin() as db:db.execute(c.g.binding.insert().values(market="US",account=c.account,epoch=c.us.epoch,owner="US_STANDARD",lifecycle="alias",symbol=held[0]))
         if name=="custody":
@@ -97,15 +110,27 @@ def run(name):
         p.addCleanup(lambda:coord.supervisor.stop() if coord.supervisor else None)
         flags=dict(phase=WSPhase.TRADE_AM,subscriber_enabled=True,native_network_allowed=True,verified_owner=True)
         counts=[]; original_read=priority._read_current
-        original_hint=IsolatedNativeSocketSupervisor.prioritize_holdings
+        original_hint=NativeSubscriptionPump.prioritize_holdings
+        original_start=IsolatedNativeSocketSupervisor.start
         original_apply=priority.apply_first_prepared_priority
         hits=[];current_source=[]
-        def read(rt):
-            result=original_read(rt);counts.append(result is not None)
+        def read(rt,s):
+            result=original_read(rt,s);counts.append(result is not None)
             if name=="final-expiry" and len(counts)==2:c.now+=timedelta(seconds=31)
+            return result
+        def locked_registry(table):
+            holder=stack.enter_context(c.engine.connect());tx=holder.begin()
+            stack.callback(tx.rollback)
+            holder.exec_driver_sql("LOCK TABLE "+table+" IN ACCESS EXCLUSIVE MODE")
+        def start_socket(s,**kw):
+            result=original_start(s,**kw)
+            if result and name in ("owner-lock-pre","credential-lock-pre"):
+                locked_registry("cc_v4_iso_ws_owner" if name=="owner-lock-pre" else "cc_v4_iso_ws_credential")
             return result
         def hint(s,owner,hp):
             result=original_hint(s,owner,hp);hits.append(result.status)
+            if name in ("owner-lock-post","credential-lock-post"):
+                locked_registry("cc_v4_iso_ws_owner" if name=="owner-lock-post" else "cc_v4_iso_ws_credential")
             if name=="replacement":
                 with c.engine.connect() as db:current_source.append(db.execute(sa.select(st.c.verified_token).where(where)).scalar_one())
                 refresh()
@@ -126,7 +151,8 @@ def run(name):
             if name=="db-fault" and "set_config('statement_timeout'" in sql:raise RuntimeError("isolated optional source unavailable")
         with ExitStack() as stack:
             stack.enter_context(patch.object(priority,"_read_current",read))
-            stack.enter_context(patch.object(IsolatedNativeSocketSupervisor,"prioritize_holdings",hint))
+            stack.enter_context(patch.object(NativeSubscriptionPump,"prioritize_holdings",hint))
+            stack.enter_context(patch.object(IsolatedNativeSocketSupervisor,"start",start_socket))
             stack.enter_context(patch.object(priority,"apply_first_prepared_priority",apply))
             if name=="db-fault":
                 sa.event.listen(c.engine,"before_cursor_execute",fail_stmt)
@@ -149,7 +175,7 @@ def run(name):
             assert result.status=="PRIORITY_ALREADY_ORDERED_NO_SOURCE_CHECK" and counts==[] and hits==[]
         else:
             assert result.status=="HOLDINGS_SOURCE_UNPROVEN" and s.pump.keys==original_keys and not s.pump.excess
-            if name in ("replacement","expiry-post","backward","final-expiry","owner-lost"):
+            if name in ("replacement","expiry-post","backward","final-expiry","owner-lost","owner-lock-post","credential-lock-post"):
                 assert hits==["PRIORITY_APPLIED"] and len(counts)==2
         assert len(s.transport.submitted)==int(name=="pinned")
         assert c.count(c.g.reservations)==0 and c.count(c.buy.reserved)==0 and c.count(c.g.dispatch_journal)==0
