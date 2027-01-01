@@ -6,6 +6,8 @@ the already-observed position persistence failure. No real order or network.
 """
 from __future__ import annotations
 import ast
+import copy
+from dataclasses import replace
 import hashlib
 import json
 import logging
@@ -80,7 +82,7 @@ class Case:
         self.native_rows=[dict(symbol=p["symbol"],qty=p["qty"]) for p in self.rows if p["symbol"]!=LS]
         self.mutate_native=None
         self.first,self.second=_runner_blocks()
-        self.ctx=SimpleNamespace(metrics={},balance_snapshot=None,balance_snapshot_at=None)
+        self.ctx=SimpleNamespace(metrics={},balance_snapshot=None,balance_snapshot_at=None,positions_by_symbol={},invalidated_symbols=set())
         with engine.begin() as db:
             db.exec_driver_sql("""
               CREATE TABLE trading_epochs(trading_epoch_id text,env text,account_id text,status text,
@@ -166,6 +168,7 @@ class Case:
             return db.execute(sa.text("SELECT qty FROM us_positions WHERE symbol=:s"),{"s":LS}).scalar_one()
     def run(self,index):
         self.ctx.balance_snapshot=None; self.ctx.balance_snapshot_at=None
+        self.ctx.positions_by_symbol={}; self.ctx.invalidated_symbols=set()
         ns=dict(reconcile_only_until_clean=False,session="am",tick_index=index,balance_reconcile_interval=3,
             provider=self,trade_date=DAY,env="practice",offline=False,os=os,time=time,logger=logging.getLogger("terminal-sell-fixture"),
             tick_context=self.ctx,require_protection_coverage=True,protection_account_scope=SCOPE,_stage4_mode=True,
@@ -220,16 +223,17 @@ def test_exact_skip_and_fresh_complete_zero_after_real_rollback(case,n,monkeypat
         else:
             assert r["status"]=="POSITION_PERSIST_ERROR"
             assert not ns["authoritative_recon"] and r["block_new_entry"] is True
-            assert ns["_terminal_zero_closed"]==(LS,)
+            assert tuple(ns["_terminal_zero_proofs"])==(LS,)
             assert len(eligible)==n-1 and LS not in {p["symbol"] for p in eligible}
             assert not ns["entry_can_proceed"] and not ns["tqqq_policy_override_allowed"]
-            assert ns["tick_context"]._native_zero_terminal_closed_symbols=={LS}
+            assert set(ns["tick_context"]._native_zero_terminal_proofs)=={LS}
         # An independent overlay can still emit a stale candidate from the
         # conservative accounting roster. Exercise the actual final router
         # wrapper; the broker boundary is a fixture, never a real POST.
+        f.ctx.positions_by_symbol={p["symbol"]:p for p in ns["current_positions"]}
         out=ticks.route_exit_orders_immediately(
-            [{"symbol":s,"side":"SELL","qty":7,"exit_type":"persistent_soft_stop_full_exit",
-              "reason":"fixture-stop","meta":{}} for s in (LS,"S0")],
+            [{**f.ctx.positions_by_symbol[s],"side":"SELL","qty":7,"exit_type":"persistent_soft_stop_full_exit",
+              "reason":"fixture-stop"} for s in (LS,"S0")],
             buy_daily_notional=0,position_count=n,effective_budget=1000,signal_only=True,
             kis_order_allowed=False,current_position_symbols={LS,"S0"},context=f.ctx)
         assert any(d["symbol"]=="S0" for d in out["decisions"])
@@ -280,13 +284,13 @@ def test_unproven_zero_never_skips_protection(case,variant):
         f.mutate_native=lambda b:b["raw_balance"].update(balance_conflicts=[LS])
     ns,r,_=f.run(30)
     if variant in ("unknown_scope","expired"):
-        from trader.us.runner.terminal_sell_balance_refresh import fresh_closed_symbols_for_failed_snapshot
-        assert fresh_closed_symbols_for_failed_snapshot(positions=ns["current_positions"],recon=r,
+        from trader.us.runner.terminal_sell_balance_refresh import fresh_closed_position_proofs_for_failed_snapshot
+        assert fresh_closed_position_proofs_for_failed_snapshot(positions=ns["current_positions"],recon=r,
           native_balance=ns["_coverage_native_balance"],started=time.monotonic()-61 if variant=="expired" else ns["_position_reconcile_started"],
           received=ns["_coverage_native_received"],trade_date=DAY,env="practice",
-          admitted_scope={"env":"practice","account_digest":"foreign"} if variant=="unknown_scope" else SCOPE)==()
+          admitted_scope={"env":"practice","account_digest":"foreign"} if variant=="unknown_scope" else SCOPE)=={}
     else:
-        assert ns["_terminal_zero_closed"]==()
+        assert ns["_terminal_zero_proofs"]=={}
         assert LS in {p["symbol"] for p in ns["_protection_positions"]}
     assert f.db_qty()==7
 
@@ -345,3 +349,49 @@ def test_ordinary_no_terminal_hint_uses_one_statement_and_multiple_epoch_fails_c
         assert len(calls)==1
     finally:sa.event.remove(f.e,"before_cursor_execute",count)
     assert f.calls==0 and f.db_qty()==7
+
+
+@requires_pg
+@pytest.mark.parametrize("variant",["new_intent_cycle","new_context_cycle","new_epoch","new_account","qty_changed",
+    "invalidated","expired","unknown_intent","missing_context"])
+def test_changed_exact_lifecycle_or_authority_keeps_canonical_route(case,monkeypatch,variant):
+    if BASE:pytest.skip("candidate only")
+    f=case();ns,r,_=f.run(30)
+    from trader.us.runner.terminal_sell_balance_refresh import (
+        skip_exact_native_zero_exit,protection_positions_without_exact_native_zero)
+    old=copy.deepcopy(next(p for p in ns["current_positions"] if p["symbol"]==LS))
+    intent=copy.deepcopy(old)|dict(side="SELL",qty=7,exit_type="persistent_soft_stop_full_exit",reason="fixture")
+    f.ctx.positions_by_symbol={LS:copy.deepcopy(old)}
+    assert skip_exact_native_zero_exit(intent,f.ctx)
+    assert protection_positions_without_exact_native_zero([old],f.ctx._native_zero_terminal_proofs,f.ctx)==[]
+    def cycle(row):
+        row.update(position_cycle_id="new-life",position_lifecycle_id="new-life")
+        row["meta"].update(position_cycle_id="new-life",position_lifecycle_id="new-life")
+    if variant=="new_intent_cycle":cycle(intent)
+    elif variant=="new_context_cycle":cycle(f.ctx.positions_by_symbol[LS])
+    elif variant=="new_epoch":
+        f.ctx.positions_by_symbol[LS]["trading_epoch_id"]="new-epoch"
+        intent["trading_epoch_id"]="new-epoch"
+    elif variant=="new_account":
+        f.ctx.positions_by_symbol[LS]["account_id"]="foreign"
+        intent["account_id"]="foreign"
+    elif variant=="qty_changed":f.ctx.positions_by_symbol[LS]["qty"]=8
+    elif variant=="invalidated":f.ctx.invalidated_symbols.add(LS)
+    elif variant=="expired":
+        f.ctx._native_zero_terminal_proofs[LS]=replace(f.ctx._native_zero_terminal_proofs[LS],expires_mono=time.monotonic()-1)
+    elif variant=="unknown_intent":
+        intent={"symbol":LS,"side":"SELL","qty":7,"exit_type":"persistent_soft_stop_full_exit","reason":"fixture"}
+    elif variant=="missing_context":f.ctx.positions_by_symbol={}
+    assert not skip_exact_native_zero_exit(intent,f.ctx)
+    if variant not in ("new_intent_cycle","unknown_intent"):
+        assert protection_positions_without_exact_native_zero([old],f.ctx._native_zero_terminal_proofs,f.ctx)==[old]
+    if variant=="new_context_cycle":
+        new=f.ctx.positions_by_symbol[LS]
+        assert protection_positions_without_exact_native_zero([new],f.ctx._native_zero_terminal_proofs,f.ctx)==[new]
+    calls=[]
+    monkeypatch.setattr("trader.us.execution.order_router.route_order",
+        lambda i,**kw:calls.append(i["symbol"]) or {"status":"WARN_DUPLICATE_EXIT_BLOCKED","intent":i,"broker_submit":False})
+    result=ticks.route_exit_orders_immediately([intent],buy_daily_notional=0,position_count=5,
+        effective_budget=1000,signal_only=True,kis_order_allowed=False,current_position_symbols={LS},context=f.ctx)
+    assert calls==[LS] and result["decisions"][0]["action"]=="DEDUP"
+    assert f.db_qty()==7

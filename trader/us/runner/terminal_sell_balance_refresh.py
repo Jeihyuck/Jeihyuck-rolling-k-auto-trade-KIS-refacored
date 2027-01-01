@@ -8,6 +8,7 @@ only that old lifecycle from this Tick's in-memory protection roster. No
 durable position, claim, stage, journal or account capacity proof is changed.
 """
 from __future__ import annotations
+from dataclasses import dataclass
 import hashlib
 import logging
 import math
@@ -204,7 +205,95 @@ def terminal_full_sell_refresh_symbols(*, positions, trade_date, env, admitted_s
         return ()
 
 
-def fresh_closed_symbols_for_failed_snapshot(*, positions, recon, native_balance,
+@dataclass(frozen=True)
+class TerminalZeroProtectionProof:
+    symbol: str
+    account: str
+    epoch: str
+    portfolio: str
+    cycle: str
+    cached_qty: int
+    expires_mono: float
+
+    @property
+    def identity(self):
+        return (self.symbol,self.account,self.epoch,self.portfolio,self.cycle)
+
+
+def _exact_row_identity(row, account):
+    """Same exact lot or UNKNOWN. Raw account aliases may only hash to it."""
+    if not isinstance(row,dict):return None
+    meta=row.get("meta")
+    if meta is None:meta={}
+    if not isinstance(meta,dict):return None
+    sources=(row,meta)
+    def one(*names):
+        values={str(d[k]).strip() for d in sources for k in names if d.get(k) not in (None,"")}
+        return next(iter(values)) if len(values)==1 and "" not in values else None
+    sym=one("symbol")
+    epoch=one("trading_epoch_id")
+    portfolio=one("portfolio_epoch_id")
+    cycle=one("position_cycle_id")
+    life=one("position_lifecycle_id")
+    owner=one("strategy_owner","sleeve_id")
+    env=one("env","trading_env")
+    if (not sym or not epoch or not portfolio or not cycle or life!=cycle
+            or owner!="US_STANDARD" or env!="practice"):
+        return None
+    hashes=[str(d["broker_account_hash"]).strip() for d in sources if d.get("broker_account_hash") not in (None,"")]
+    aliases=[str(d[k]).strip() for d in sources for k in ("account_id","account_key") if d.get(k) not in (None,"")]
+    if (not account or not (hashes or aliases) or any(a!=account for a in hashes)
+            or any(a!=account and hashlib.sha256(a.encode()).hexdigest()!=account for a in aliases)):
+        return None
+    return (sym.upper(),account,epoch,portfolio,cycle)
+
+
+def _proof_current(proof,context=None):
+    if type(proof) is not TerminalZeroProtectionProof or time.monotonic()>proof.expires_mono:
+        return False
+    invalidated=getattr(context,"invalidated_symbols",None)
+    if not isinstance(invalidated,(set,frozenset)) or proof.symbol in invalidated:
+        return False
+    return True
+
+
+def _position_matches(row,proof):
+    return (type(proof) is TerminalZeroProtectionProof
+            and _exact_row_identity(row,proof.account)==proof.identity
+            and type(row.get("qty")) is int and row["qty"]==proof.cached_qty)
+
+
+def protection_positions_without_exact_native_zero(positions,proofs,context=None,*,require_context=True):
+    """Filter only the exact old positive lot; any changed evidence restores it."""
+    if not isinstance(proofs,dict) or not proofs:
+        return list(positions)
+    out=[]
+    current=getattr(context,"positions_by_symbol",None)
+    for row in positions:
+        symbol=str(row.get("symbol") or "").upper() if isinstance(row,dict) else ""
+        p=proofs.get(symbol)
+        if (_proof_current(p,context) and _position_matches(row,p)
+                and ((not require_context and not current)
+                     or (isinstance(current,dict) and _position_matches(current.get(symbol),p)))):
+            continue
+        out.append(row)
+    return out
+
+
+def skip_exact_native_zero_exit(intent, context):
+    """Deny old exact-lot route only; ambiguity/new identity uses canonical router."""
+    if not isinstance(intent,dict) or context is None:
+        return False
+    symbol=str(intent.get("symbol") or "").upper()
+    proofs=getattr(context,"_native_zero_terminal_proofs",None)
+    p=proofs.get(symbol) if isinstance(proofs,dict) else None
+    current=getattr(context,"positions_by_symbol",None)
+    return bool(_proof_current(p,context) and isinstance(current,dict)
+        and _position_matches(current.get(symbol),p)
+        and _exact_row_identity(intent,p.account)==p.identity)
+
+
+def fresh_closed_position_proofs_for_failed_snapshot(*, positions, recon, native_balance,
         started, received, trade_date, env, admitted_scope):
     """In-memory exclusion only; failed snapshot remains failed for coverage."""
     if (env != "practice" or not isinstance(recon, dict)
@@ -214,25 +303,33 @@ def fresh_closed_symbols_for_failed_snapshot(*, positions, recon, native_balance
             or recon.get("authoritative_positions") is not True
             or recon.get("preserve_previous_positions") is not True
             or recon.get("block_new_entry") is not True):
-        return ()
+        return {}
     def fresh():
         now=time.monotonic()
         return (type(started) in (int,float) and type(received) in (int,float)
                 and math.isfinite(started) and math.isfinite(received)
                 and 0 <= started <= received <= now and now-started <= _MAX_NATIVE_AGE)
     if not fresh():
-        return ()
+        return {}
     from trader.us.runner.protection_balance_observation import native_quantities, _quantities
     try:
         native=native_quantities(native_balance)
         if native is None or native != _quantities(recon.get("positions")):
-            return ()
-        absent = [row for row in positions if isinstance(row,dict)
-                  and str(row.get("symbol") or "").upper() not in native]
+            return {}
+        account=(admitted_scope or {}).get("account_digest")
+        candidates=_candidate_positions(positions,trade_date,account)
         proved=terminal_full_sell_refresh_symbols(positions=positions,trade_date=trade_date,
             env=env,admitted_scope=admitted_scope)
-        symbols={str(row.get("symbol") or "").upper() for row in absent}
-        # Query latency cannot extend original broker response freshness.
-        return tuple(s for s in proved if s in symbols) if fresh() else ()
-    except (TypeError,ValueError,KeyError):
-        return ()
+        if not fresh():return {}
+        proofs={}
+        for row in positions:
+            if not isinstance(row,dict):continue
+            symbol=str(row.get("symbol") or "").upper()
+            if symbol not in proved or symbol in native or symbol not in candidates:continue
+            epoch,portfolio,cycle=candidates[symbol]
+            p=TerminalZeroProtectionProof(symbol,account,epoch,portfolio,cycle,row["qty"],started+_MAX_NATIVE_AGE)
+            if _position_matches(row,p):
+                proofs[symbol]=p
+        return proofs
+    except (TypeError,ValueError,KeyError,AttributeError):
+        return {}
