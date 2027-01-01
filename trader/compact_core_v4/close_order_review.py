@@ -6,7 +6,7 @@ reservation and priced settlement rows; it cannot authenticate a live broker.
 """
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from zoneinfo import ZoneInfo
 import sqlalchemy as sa
 from trader.settlement.schema import applications, evidence
@@ -35,6 +35,72 @@ class FinalOrderSnapshot:
     source_digest: str
     complete_original_pages: bool
     orders: tuple[FinalOrder, ...]
+
+
+@dataclass(frozen=True)
+class NativeFilledSide:
+    """Gross confirmed fills, counted once at original order watermark."""
+    filled_orders: int
+    filled_qty: int
+    gross_notional: Decimal
+
+
+@dataclass(frozen=True)
+class NativeFilledAmounts:
+    """Final current original-book/ledger comparison only, not cash or P&L."""
+    market: str
+    account_scope: str
+    trading_epoch_id: str
+    trade_date: str
+    currency: str
+    observed_at: datetime
+    original_source_digest: str
+    buy: NativeFilledSide
+    sell: NativeFilledSide
+
+
+def _compared_amounts(snapshot, scope, account, matches):
+    """Report-only exact aggregation of already-compared local applications.
+
+    Each positive order must have one compared terminal cumulative ledger
+    row. Canceled zero orders add nothing. Do not sum intermediate receipts,
+    credit theoretical cash, or certify status/price contradictions.
+    """
+    currency = "KRW" if scope.market == "KR" else "USD"
+    quantum = Decimal("1") if scope.market == "KR" else Decimal("0.00000001")
+    try:
+        with localcontext() as ctx:
+            ctx.prec = 64
+            counts = {"BUY": 0, "SELL": 0}
+            qty = {"BUY": 0, "SELL": 0}
+            totals = {"BUY": Decimal(0), "SELL": Decimal(0)}
+            if len(matches) != sum(o.filled > 0 for o in snapshot.orders):
+                return None
+            for original, ledger in matches:
+                expected = "SETTLED" if original.filled == original.requested else "PARTIALLY_SETTLED"
+                price = ledger["ev_price"]
+                amount = ledger["applied_notional"]
+                if (ledger["settlement_status"] != expected or ledger["price_status"] != "CONFIRMED"
+                        or ledger["ev_execution_qty"] is not None
+                        or not isinstance(ledger["ev_digest"], str) or not ledger["ev_digest"]
+                        or not isinstance(price, Decimal) or not price.is_finite() or price <= 0
+                        or not isinstance(amount, Decimal) or not amount.is_finite() or amount <= 0):
+                    return None
+                exact = amount.quantize(quantum)
+                if (exact != amount or exact != original.notional
+                        or (scope.market == "US" and price * original.filled != amount)):
+                    return None
+                side = original.side
+                counts[side] += 1
+                qty[side] += original.filled
+                totals[side] += exact
+            buy = NativeFilledSide(counts["BUY"], qty["BUY"], totals["BUY"])
+            sell = NativeFilledSide(counts["SELL"], qty["SELL"], totals["SELL"])
+    except (ValueError, TypeError, ArithmeticError, KeyError, AttributeError):
+        return None
+    return NativeFilledAmounts(scope.market, account, scope.epoch,
+        scope.trading_date.isoformat(), currency, snapshot.observed_at,
+        snapshot.source_digest, buy, sell)
 
 
 def _original_key(market, exchange, number):
@@ -126,9 +192,20 @@ def valid_local_no_send(r, scope, account, *, ledger_conflict):
         and r["ack_market"] is None and r["cancel_market"] is None and not ledger_conflict)
 
 
-def compare_orders(g, conn, buy_gate, scope, key, snapshot, cutoff, now, global_reasons, mark):
+def compare_orders(g, conn, buy_gate, scope, key, snapshot, cutoff, now, global_reasons, mark, *, collect_amounts=False):
     if not _valid(snapshot,scope,cutoff,now):
         global_reasons.add("FINAL_ORIGINAL_ORDER_SNAPSHOT_UNPROVEN");return
+    # Capture comparison-local failures without changing the original
+    # reason collector or any existing authorization/close semantics.
+    original_mark = mark
+    comparison_failed = False
+    report_unproven = False
+    matches = []
+    if collect_amounts:
+        def mark(symbol, reason):
+            nonlocal comparison_failed
+            comparison_failed = True
+            original_mark(symbol, reason)
     originals={(o.exchange,o.broker_order_no):o for o in snapshot.orders}
     # _valid has already rejected duplicate canonical keys in the source.
     alias_originals={_original_key(scope.market,o.exchange,o.broker_order_no):o for o in snapshot.orders}
@@ -193,6 +270,9 @@ def compare_orders(g, conn, buy_gate, scope, key, snapshot, cutoff, now, global_
         ).select_from(applications.outerjoin(evidence,applications.c.last_evidence_id==evidence.c.evidence_id)).where(
         applications.c.env=="practice",applications.c.market==scope.market,
         applications.c.account_scope==key["account"],applications.c.broker_trade_date==scope.trading_date)
+    if collect_amounts:
+        q=q.add_columns(evidence.c.evidence_digest.label("ev_digest"),
+            evidence.c.execution_price.label("ev_price"),evidence.c.execution_qty.label("ev_execution_qty"))
     # Last-evidence projection alone misses orphan evidence and conflicting
     # earlier observations even if all current broker orders/holdings match.
     # Preserve the single ledger SELECT and return only bounded reason markers,
@@ -291,6 +371,16 @@ def compare_orders(g, conn, buy_gate, scope, key, snapshot, cutoff, now, global_
                     or l["ev_client"]!=lk[3] or l["ev_date"]!=scope.trading_date
                     or l["ev_exchange"]!=lk[4] or l["ev_side"]!=lk[5] or l["ev_currency"]!=currency))):
             mark(symbol,"FINAL_NATIVE_PRICED_LEDGER_UNPROVEN")
+        elif collect_amounts:
+            if o.filled > 0:
+                matches.append((o,l))
+            elif l["price_status"]!="PRICE_PENDING" or l["settlement_status"]!="QUANTITY_PENDING":
+                report_unproven = True
     for k,o in originals.items():
         if k not in matched_orders:mark(o.symbol,"FINAL_ORIGINAL_ORDER_NOT_LINKED_LOCALLY")
     if set(by_ledger)-matched_ledger:global_reasons.add("FINAL_NATIVE_LEDGER_WITHOUT_ORDER")
+    # Existing callers may ignore the optional report-only result. A failed
+    # or conflicting comparison cannot expose a partial sum or inferred zero.
+    if not collect_amounts or comparison_failed or report_unproven or global_reasons:
+        return None
+    return _compared_amounts(snapshot,scope,key["account"],matches)

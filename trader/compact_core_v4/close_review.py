@@ -14,7 +14,7 @@ import sqlalchemy as sa
 from .decision_events import Scope
 from .reservation_gateway import IsolatedReservationGateway
 from .buy_cash_gate import IsolatedBuyCashGate, _micros
-from .close_order_review import compare_orders
+from .close_order_review import compare_orders, NativeFilledAmounts
 
 
 @dataclass(frozen=True)
@@ -32,6 +32,9 @@ class CloseReview:
     # not today's orders/fills or verified complete historical broker books.
     current_order_comparison_clear: bool | None = None
     prior_sell_debt: tuple[tuple[str,int],...] | None = None
+    # None means unavailable, never an inferred zero. A full final original
+    # order/balance/ledger CLEAR may supply this read-only gross amount.
+    native_filled_amounts: NativeFilledAmounts | None = None
 
 
 @dataclass(frozen=True)
@@ -257,7 +260,7 @@ def _review(g,conn,scope,key,expected,day_exits,buy_gate,final,orders):
         else:mark(symbol,"NATIVE_CLAIM_WITHOUT_RESERVATION")
     if final is not None:
         _compare_final(*final,scope,by_symbol,cash,global_reasons,mark)
-    current_order_comparison_clear=None;prior_debt=None
+    current_order_comparison_clear=None;prior_debt=None;compared_amounts=None
     if orders is not None:
         if scope.market=="KR":
             # The current original-order comparison and the prior local
@@ -265,7 +268,7 @@ def _review(g,conn,scope,key,expected,day_exits,buy_gate,final,orders):
             # let a successful current book imply historical completeness.
             current_reasons=set();current_symbols={}
             def current_mark(symbol,reason):current_symbols.setdefault(symbol,set()).add(reason)
-            compare_orders(g,conn,buy_gate,scope,key,*orders,current_reasons,current_mark)
+            compared_amounts=compare_orders(g,conn,buy_gate,scope,key,*orders,current_reasons,current_mark,collect_amounts=True)
             current_order_comparison_clear=not (current_reasons or current_symbols)
             global_reasons.update(current_reasons)
             for symbol,items in current_symbols.items():
@@ -274,6 +277,12 @@ def _review(g,conn,scope,key,expected,day_exits,buy_gate,final,orders):
             prior_debt=prior_sell_debt(g,conn,scope=scope,key=key)
             if prior_debt:global_reasons.add("PRIOR_SELL_SETTLEMENT_DEBT_UNRESOLVED")
         else:
-            compare_orders(g,conn,buy_gate,scope,key,*orders,global_reasons,mark)
+            compared_amounts=compare_orders(g,conn,buy_gate,scope,key,*orders,global_reasons,mark,collect_amounts=True)
     result=tuple(SymbolReview(s,tuple(sorted(r))) for s,r in sorted(reasons.items()))
-    return CloseReview("REVIEW_REQUIRED" if global_reasons or result else ("ISOLATED_FULL_CLOSE_COMPARISON_CLEAR" if orders is not None else "ISOLATED_BROKER_COMPARISON_CLEAR" if final is not None else "ISOLATED_REVIEW_CLEAR"),tuple(sorted(global_reasons)),result,current_order_comparison_clear,prior_debt)
+    state=("REVIEW_REQUIRED" if global_reasons or result else
+        ("ISOLATED_FULL_CLOSE_COMPARISON_CLEAR" if orders is not None else
+         "ISOLATED_BROKER_COMPARISON_CLEAR" if final is not None else "ISOLATED_REVIEW_CLEAR"))
+    # Even an independently compared current book cannot turn an unresolved
+    # overall close into an amount certificate. No further query/source call.
+    amounts=compared_amounts if state=="ISOLATED_FULL_CLOSE_COMPARISON_CLEAR" else None
+    return CloseReview(state,tuple(sorted(global_reasons)),result,current_order_comparison_clear,prior_debt,amounts)
