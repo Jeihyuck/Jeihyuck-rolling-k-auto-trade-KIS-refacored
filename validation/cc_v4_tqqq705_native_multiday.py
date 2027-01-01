@@ -47,7 +47,8 @@ class NativeMulti(f.SettledNativeRiskOff):
         return cash,custody
     def all_economic(self):
         tables=(self.g.actions,self.g.attempts,self.buy.reserved,self.g.reservations,self.g.ack_bindings,self.g.dispatch_journal,self.g.receipts,
-            self.buy.cash_refreshes,self.buy.tqqq_cycle_state,self.buy.cash,self.g.custody,f.applications,f.evidence)
+            self.buy.cash_refreshes,self.buy.tqqq_cycle_state,self.buy.cash,self.g.custody,f.applications,f.evidence,
+            self.runtime._buy.outcomes,self.runtime._sell.outcomes,self.g.local_no_send,self.g.cancel_proofs)
         with self.engine.connect() as db:return [list(map(dict,db.execute(sa.select(t).order_by(*list(t.primary_key.columns))).mappings())) for t in tables]
     def exercise(self,n):
         self.init(available="1500");self.overlay=deepcopy(self.w.overlay)
@@ -110,7 +111,59 @@ class NativeMulti(f.SettledNativeRiskOff):
         p=propose_tqqq_native_buy(c.item,scope=self.us,now=self.now,holdings=self.h,witness=w,fee_buffer=Decimal(0),max_quote_age=f.timedelta(seconds=5),
             max_cash_age=f.timedelta(seconds=20),native_price_field="last",verified_quote_owner=True)
         self.assertEqual(("TQQQ_NATIVE_BLOCK","BLOCK","defense_risk_off_wait",0,None),(p.status,p.native_action,p.native_reason,p.native_qty,p.proof))
-        before=self.all_economic();actual_before=self.event(c);calls=[];writer={}
+        before=self.all_economic();actual_before=dict(self.event(c));calls=[];writer={}
+        def attempt_final():
+            return self.runtime.reserve_tqqq_native_tp(c,native=native,holdings=self.h,verified_quote_owner=True,max_quote_age=f.timedelta(seconds=5),
+                attempt_id="final-risk-off",writer_term=1,custody_snapshot_id=custody_sid,verified_fresh_custody=True,buy_witness=w,max_cash_age=f.timedelta(seconds=20)).status
+        if os.getenv("TQQQ705_MULTI_FAULTS")=="1":
+            self.assertEqual(4,n);g=self.g;bo=self.runtime._buy.outcomes;so=self.runtime._sell.outcomes;e=self.runtime._inbox.events
+            with self.engine.connect() as db:
+                first=dict(db.execute(sa.select(bo).where(bo.c.attempt_id=="native-buy-1")).mappings().one())
+                event=dict(db.execute(sa.select(e).where(e.c.identity==first["identity"])).mappings().one())
+                ar=dict(db.execute(sa.select(g.attempts).where(g.attempts.c.attempt_id=="native-buy-1")).mappings().one())
+            denied_count=0
+            def denied():
+                nonlocal denied_count
+                self.assertNotEqual("TQQQ_NATIVE_JOINT_HOLD_RECORDED",attempt_final())
+                self.assertEqual(actual_before,dict(self.event(c)));denied_count+=1
+            def inserted(table,row,key):
+                with self.engine.begin() as db:db.execute(table.insert().values(**row))
+                denied()
+                with self.engine.begin() as db:self.assertEqual(1,db.execute(table.delete().where(key)).rowcount)
+                self.assertEqual(before,self.all_economic())
+            # Every opposite-side anchor independently. Same old immutable
+            # event, actual action, or actual attempt with foreign companions.
+            base=dict(identity="a"*64,digest="b"*64,action_key="c"*64,attempt_id="orphan-link",client_key="orphan",qty=1)
+            for fields in (dict(identity=first["identity"]),dict(action_key=first["action_key"]),dict(attempt_id=first["attempt_id"])):
+                row=base|fields;inserted(so,row,so.c.identity==row["identity"])
+            row=first|{"identity":"e"*64,"attempt_id":"orphan-buy","client_key":"orphan-buy"}
+            inserted(bo,row,bo.c.identity==row["identity"])
+            # Missing original outcome; actual original restored byte-for-byte.
+            with self.engine.begin() as db:self.assertEqual(1,db.execute(bo.delete().where(bo.c.identity==first["identity"])).rowcount)
+            denied()
+            with self.engine.begin() as db:db.execute(bo.insert().values(**first))
+            self.assertEqual(before,self.all_economic())
+            # The current native decision still cannot use a mutated historical
+            # terminal event, even when its linked original outcome remains.
+            with self.engine.begin() as db:db.execute(e.update().where(e.c.identity==first["identity"]).values(state="NO_ORDER"))
+            denied()
+            with self.engine.begin() as db:db.execute(e.update().where(e.c.identity==first["identity"]).values(state=event["state"]))
+            self.assertEqual(before,self.all_economic())
+            row=ar|{"attempt_id":"orphan-ordinal","attempt_no":2,"client_order_key":"orphan-ordinal"}
+            inserted(g.attempts,row,g.attempts.c.attempt_id=="orphan-ordinal")
+            # Negative markers anchored exact attempt even if their physical
+            # scope is contradictory; no new order or repair.
+            inserted(g.local_no_send,dict(attempt_id=first["attempt_id"],market="KR",account="foreign",symbol="foreign",epoch="foreign",lifecycle="foreign",
+                action_key=first["action_key"],client_key=first["client_key"],trade_date=TAPE[0][0],writer_term=1,requested=4,reason="CONTRADICTION",
+                broker_submit=False,order_http_attempted=False),g.local_no_send.c.attempt_id==first["attempt_id"])
+            inserted(g.cancel_proofs,dict(attempt_id=first["attempt_id"],market="KR",account="foreign",trade_date=TAPE[0][0],exchange="KRX",
+                cancel_order_no="987654",proof_digest="d"*64,filled=0,cancelled=4),g.cancel_proofs.c.attempt_id==first["attempt_id"])
+            # Foreign unrelated outcome is outside every exact anchor, retained
+            # untouched through the final valid disposition (no blanket scan).
+            with self.engine.begin() as db:db.execute(so.insert().values(**base))
+            before=self.all_economic()
+            print("TQQQ705_MULTI_BATCH_FAULTS "+f.canonical(dict(denied=denied_count,groups=n,foreign_unchanged=True)),flush=True)
+            self.assertEqual(9,denied_count)
         def query(conn,cursor,stmt,params,context,executemany):
             calls.append(stmt)
             if "cc_v4_iso_writer" in stmt.lower() and "FOR UPDATE" in stmt.upper():
@@ -123,8 +176,7 @@ class NativeMulti(f.SettledNativeRiskOff):
         sa.event.listen(self.engine,"before_cursor_execute",query);sa.event.listen(self.engine,"after_cursor_execute",after);sa.event.listen(self.engine,"commit",commit)
         started=time.perf_counter_ns()
         try:
-            status=self.runtime.reserve_tqqq_native_tp(c,native=native,holdings=self.h,verified_quote_owner=True,max_quote_age=f.timedelta(seconds=5),
-                attempt_id="final-risk-off",writer_term=1,custody_snapshot_id=custody_sid,verified_fresh_custody=True,buy_witness=w,max_cash_age=f.timedelta(seconds=20)).status
+            status=attempt_final()
         finally:
             elapsed=ms(started)
             sa.event.remove(self.engine,"before_cursor_execute",query);sa.event.remove(self.engine,"after_cursor_execute",after);sa.event.remove(self.engine,"commit",commit)
@@ -132,9 +184,11 @@ class NativeMulti(f.SettledNativeRiskOff):
         final=self.event(c);self.assertEqual(("CLAIMED",c.token,c.term),(actual_before["state"],actual_before["token"],actual_before["term"]))
         self.assertEqual(("NO_ORDER","US_TQQQ_NATIVE_RISK_OFF_BLOCK_BOTH",None,None,None),(final["state"],final["no_order_reason"],final["token"],final["term"],final["coverage_proof"]))
         self.assertEqual(before,self.all_economic());self.assertEqual((n,2*n,2*n,n),(self.count(self.buy.reserved),self.count(self.g.receipts),self.count(f.evidence),self.count(f.applications)))
-        self.assertEqual(n,fake_total);self.assertGreaterEqual(writer["commit"],writer["acquired"])
-        print("TQQQ705_MULTI_HISTORY "+f.canonical(dict(groups=n,actual=actual,final_day=str(day),final_price=price,final_holding=held,
-            final_cash=str(available),status=status,elapsed_ms=elapsed,sql=len(calls),writer_held_to_commit_event_ms=(writer["commit"]-writer["acquired"])/1e6,
+        self.assertEqual(n,fake_total)
+        pg=self.engine.dialect.name=="postgresql"
+        if pg:self.assertGreaterEqual(writer["commit"],writer["acquired"])
+        print("TQQQ705_MULTI_HISTORY "+f.canonical(dict(groups=n,arm=os.getenv("TQQQ_BATCH_ARM","baseline"),pair=int(os.getenv("TQQQ_PAIR","0")),actual=actual,final_day=str(day),final_price=price,final_holding=held,
+            final_cash=str(available),status=status,elapsed_ms=elapsed,sql=len(calls),writer_held_to_commit_event_ms=(writer["commit"]-writer["acquired"])/1e6 if pg else None,backend=self.engine.dialect.name,
             actual_receipts=2*n,duplicate=0,new_orders=0,full_economics_unchanged=True)),flush=True)
 
 if __name__=="__main__":

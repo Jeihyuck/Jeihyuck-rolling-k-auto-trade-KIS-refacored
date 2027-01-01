@@ -47,21 +47,14 @@ def _identity_dict(ident):
     result=asdict(ident);result["trade_date"]=ident.trade_date.isoformat();return result
 
 
-def _bound_event(db,runtime,proof,identity,attempt,client,qty,side):
-    """Exact original terminal intent and native advisory link, not a new decision."""
-    o=runtime._buy.outcomes if side=="BUY" else runtime._sell.outcomes
-    other=runtime._sell.outcomes if side=="BUY" else runtime._buy.outcomes
-    e=runtime._inbox.events
-    rows=db.execute(sa.select(o,e).select_from(o.outerjoin(e,e.c.identity==o.c.identity)).where(
-        sa.or_(o.c.attempt_id==attempt,o.c.action_key==identity.action_key)).limit(2)).mappings().all()
-    if len(rows)!=1 or db.execute(sa.select(other.c.attempt_id).where(sa.or_(other.c.attempt_id==attempt,
-        other.c.identity==proof["event_id"],other.c.action_key==identity.action_key)).limit(1)).first():return False
-    row=rows[0]
-    if (row[o.c.attempt_id]!=attempt or row[o.c.identity]!=proof["event_id"] or row[o.c.digest]!=proof["event_digest"] or
-        row[o.c.action_key]!=identity.action_key or row[o.c.client_key]!=client or row[o.c.qty]!=qty
-        or row[e.c.state]!="DONE" or row[e.c.symbol]!="TQQQ"
-        or row[e.c.digest]!=proof["event_digest"] or row[e.c.token] is not None or row[e.c.term] is not None):return False
-    item=decode(row[e.c.payload],row[e.c.digest]);scope=item.event.scope
+def _bound_event_row(row,proof,identity,attempt,client,qty,side):
+    """Exact original projected outcome and native advisory, not new authority."""
+    if (row["side"]!=side or row["out_attempt_id"]!=attempt or row["out_identity"]!=proof["event_id"]
+        or row["out_digest"]!=proof["event_digest"] or row["out_action_key"]!=identity.action_key
+        or row["out_client_key"]!=client or row["out_qty"]!=qty or row["event_state"]!="DONE"
+        or row["event_symbol"]!="TQQQ" or row["event_digest"]!=proof["event_digest"]
+        or row["event_token"] is not None or row["event_term"] is not None):return False
+    item=decode(row["event_payload"],row["event_digest"]);scope=item.event.scope
     return (event_identity(item)==proof["event_id"] and item.event.symbol=="TQQQ" and
         item.event.scope.trading_date==identity.trade_date and item.event.scope.market=="US"
         and item.event.scope.epoch==identity.trading_epoch_id
@@ -69,11 +62,57 @@ def _bound_event(db,runtime,proof,identity,attempt,client,qty,side):
             "US",scope.account,identity.trade_date.isoformat(),identity.trading_epoch_id])
 
 
-def _original_proof(db,runtime,row,identity,attempt,client,qty,side,account):
+def _batched_original_links(db,runtime,groups):
+    """Fresh bounded links in the existing writer transaction, never cached.
+
+    Every same-action ordinal is included; both BUY and SELL outcomes retain
+    their side and every attempt/action/event anchor. Exact row cardinality is
+    checked before indexing; missing, duplicate, opposite or orphan links deny.
+    No cancel/no-transport marker can be used as positive native history.
+    """
+    if not groups:return True
+    by_attempt={}
+    for group in groups:
+        attempt=group["attempt"];ident=group["identity"];proof=group["proof_data"]
+        if attempt in by_attempt or not _hex64(proof["event_id"]) or not _hex64(proof["event_digest"]):return False
+        by_attempt[attempt]=group
+    attempts=tuple(by_attempt);actions=tuple(group["identity"].action_key for group in groups)
+    events=tuple(group["proof_data"]["event_id"] for group in groups);n=len(attempts)
+    if n>_MAX_RECEIPTS or len(set(actions))!=n or len(set(events))!=n:return False
+    g=runtime._gateway;t=g.attempts
+    ordinals=db.execute(sa.select(t.c.action_key,t.c.attempt_id).where(t.c.action_key.in_(actions)).limit(n+1)).all()
+    if len(ordinals)!=n or {tuple(x) for x in ordinals}!={(group["identity"].action_key,group["attempt"]) for group in groups}:return False
+
+    e=runtime._inbox.events
+    def side_rows(o,side):
+        return sa.select(sa.literal(side).label("side"),
+            *(o.c[k].label("out_"+k) for k in ("identity","digest","action_key","attempt_id","client_key","qty")),
+            *(e.c[k].label("event_"+k) for k in ("state","symbol","digest","token","term","payload"))
+            ).select_from(o.outerjoin(e,e.c.identity==o.c.identity)).where(sa.or_(
+                o.c.attempt_id.in_(attempts),o.c.action_key.in_(actions),o.c.identity.in_(events)))
+    # UNION ALL is essential: do not deduplicate contradictory cross-side or
+    # repeated rows, including an exact old event with a wrong attempt/action.
+    rows=db.execute(sa.union_all(side_rows(runtime._buy.outcomes,"BUY"),
+        side_rows(runtime._sell.outcomes,"SELL")).limit(n+1)).mappings().all()
+    if len(rows)!=n:return False
+    seen=set()
+    for row in rows:
+        attempt=row["out_attempt_id"];group=by_attempt.get(attempt)
+        if group is None or attempt in seen or not _bound_event_row(row,group["proof_data"],group["identity"],
+            attempt,group["client"],group["qty"],group["side"]):return False
+        seen.add(attempt)
+    if seen!=set(attempts):return False
+    cancel=g.cancel_proofs;local=g.local_no_send
+    return not db.execute(sa.select(sa.or_(
+        sa.exists(sa.select(1).select_from(cancel).where(cancel.c.attempt_id.in_(attempts))),
+        sa.exists(sa.select(1).select_from(local).where(local.c.attempt_id.in_(attempts)))
+    ))).scalar_one()
+
+
+def _original_proof_data(runtime,row,identity,attempt,qty,side,account):
+    """Verify the exact existing raw native proof/body within fresh joined rows."""
     g=runtime._gateway;buy=runtime._cash_gate
     r=_row(row,buy.reserved if side=="BUY" else g.reservations);j=_row(row,g.dispatch_journal)
-    ordinals=db.execute(sa.select(g.attempts.c.attempt_id).where(g.attempts.c.action_key==identity.action_key).limit(2)).scalars().all()
-    if ordinals!=[attempt]:return False
     if (j["attempt_id"]!=attempt or j["action_key"]!=identity.action_key or j["writer_term"]!=r["writer_term"]
         or j["status"] not in _JOURNAL or not _hex64(j["token_digest"])
         or not isinstance(j["snapshot_id"],str) or not j["snapshot_id"] or j["kr_native_intent"] is not None):return False
@@ -101,7 +140,7 @@ def _original_proof(db,runtime,row,identity,attempt,client,qty,side,account):
             or p.get("retry_parent") is not None or p.get("partial_parent") is not None):return False
     if (len(_dump(p))>65_536 or proof["digest"]!=sha256(_dump(p).encode()).hexdigest() or p["identity"]!=_identity_dict(identity)
         or p["qty"]!=qty):return False
-    return _bound_event(db,runtime,p,identity,attempt,client,qty,side)
+    return p
 
 
 def risk_off_history_proven(db,runtime,physical):
@@ -166,21 +205,21 @@ def risk_off_history_proven(db,runtime,physical):
             key=canonical_settlement_key(obs);eid=_evidence_id(obs)
             group=by_key.get(key)
             if group is None:
-                if attempt in attempt_keys or not _original_proof(db,runtime,row,ident,attempt,obs.client_order_key,obs.requested_qty,side,account):return False
-                # Current branch supports exactly fully settled initial attempt
-                # histories. Old terminal cancellations/retries remain fenced.
-                cancel=g.cancel_proofs;local=g.local_no_send
-                if db.execute(sa.select(sa.or_(
-                    sa.exists(sa.select(1).select_from(cancel).where(cancel.c.attempt_id==attempt)),
-                    sa.exists(sa.select(1).select_from(local).where(local.c.attempt_id==attempt))
-                ))).scalar_one():return False
-                group=dict(attempt=attempt,obs=[],ids={},reservation=reservation,side=side)
+                if attempt in attempt_keys:return False
+                data=_original_proof_data(runtime,row,ident,attempt,obs.requested_qty,side,account)
+                if type(data) is not dict:return False
+                group=dict(attempt=attempt,obs=[],ids={},reservation=reservation,side=side,
+                    proof_data=data,identity=ident,client=obs.client_order_key,qty=obs.requested_qty)
                 by_key[key]=group;attempt_keys[attempt]=key
                 if len(original_ack_aliases(obs.market,obs.broker_order_no))>1:
                     alias_checks.append((attempt,dict(market="US",account=account,trade_date=ident.trade_date,
                         exchange=obs.exchange,broker_order_no=obs.broker_order_no)))
             if group["attempt"]!=attempt or (eid in group["ids"] and group["ids"][eid]!=obs):return False
             group["ids"][eid]=obs;group["obs"].append(obs)
+        # All current physical receipt/action checks above still precede
+        # complete link proof. Every link association is freshly read within
+        # the same caller writer transaction, no results survive the call.
+        if not _batched_original_links(db,runtime,list(by_key.values())):return False
         if alias_checks:
             peer=db.execute(sa.select(k).where(sa.or_(*(original_ack_filter(k,key) for _,key in alias_checks))).limit(_MAX_RECEIPTS+1)).mappings().all()
             if len(peer)>_MAX_RECEIPTS or any(row["attempt_id"]!=attempt and original_ack_matches(row,key)

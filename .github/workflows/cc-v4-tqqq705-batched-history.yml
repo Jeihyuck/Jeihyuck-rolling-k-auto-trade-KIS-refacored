@@ -1,0 +1,206 @@
+name: TQQQ705 held exact bounded batch history validation
+on:
+  push:
+    branches: ["validation-cc-v4-tqqq705-batched-history-0101"]
+permissions:
+  contents: read
+jobs:
+  paired-batch-history:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: us_tqqq_idle_ci
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d us_tqqq_idle_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact approved and original DA source; disposable databases
+        run: |
+          set -euo pipefail
+          DA=206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          V4=d232515e7375610fc4e94e9bcbdd788dbb818827
+          test "$(git diff --name-only "$V4" HEAD -- trader migrations tests)" = "$(printf '%s\n' trader/compact_core_v4/tqqq_hold_completion.py trader/compact_core_v4/tqqq_risk_off_history.py)"
+          git worktree add --detach "$RUNNER_TEMP/tqqq705-da" "$DA"
+          git worktree add --detach "$RUNNER_TEMP/tqqq705-v4" "$V4"
+          python - "$GITHUB_WORKSPACE/validation/cc_v4_tqqq705_risk_off_baseline.json" "$RUNNER_TEMP" <<'PY'
+          import json,sys,subprocess
+          from pathlib import Path
+          m=json.load(open(sys.argv[1]));root=Path(sys.argv[2])
+          assert m["synthetic"] and not m["order_authority"] and len(m["source_pins"])==21
+          for p in m["source_pins"]:
+              d=root/("tqqq705-"+p["tree"])
+              assert subprocess.check_output(["git","rev-parse","HEAD"],cwd=d,text=True).strip()==m[p["tree"]]
+              assert subprocess.check_output(["git","hash-object",p["path"]],cwd=d,text=True).strip()==p["blob"],p
+          PY
+          test "$(git hash-object validation/test_tqqq705_v4_baseline.py)" = "$(git rev-parse 47e42e2244a32195a8239b2e215de22687a7c296:validation/test_tqqq705_v4_baseline.py)"
+          test "$(git hash-object validation/test_tqqq705_da_baseline.py)" = "$(git rev-parse 47e42e2244a32195a8239b2e215de22687a7c296:validation/test_tqqq705_da_baseline.py)"
+          python -m pip install -r "$RUNNER_TEMP/tqqq705-da/requirements.txt"
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+          mkdir -p "$RUNNER_TEMP/tqqq705-font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/tqqq705-font" python -c 'import matplotlib.font_manager'
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import os,ipaddress,psycopg2
+          assert os.environ["GITHUB_ACTIONS"]=="true"
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="us_tqqq_idle_ci")
+          c.autocommit=True
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="us_tqqq_idle_ci" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT datname FROM pg_database WHERE datname='cc_v4_isolated'");assert cur.fetchone() is None
+              cur.execute("CREATE DATABASE cc_v4_isolated")
+          c.close()
+          PY
+      - name: Actual original DA repository and native decision inputs
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/tqqq705-da"
+          cp "$GITHUB_WORKSPACE/validation/test_tqqq705_da_baseline.py" "$RUNNER_TEMP/test_tqqq705_da_baseline.py"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" RUNNER_TEMP="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/tqqq705-font" TRADER_RUNTIME_DIR="$RUNNER_TEMP/tqqq705-da-runtime" PYTHONPATH="$PWD:$PWD/tests/us" GITHUB_ACTIONS=true GITHUB_SHA="206e2604104f1d5dd9d1e824fb200cf9ad9238f2" PYTHON_DOTENV_DISABLED=1 KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 NO_TRADE=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 OFFLINE_MODE=1 PBCORE_TEST_POSTGRES_URL="postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/us_tqqq_idle_ci" TQQQ_SCOPE_VECTOR_PATH="$RUNNER_TEMP/tqqq705-original.json" python -B -m pytest -q -s "$RUNNER_TEMP/test_tqqq705_da_baseline.py" tests/us/test_us_tqqq_idle_io_20261229.py::test_298_exact_idle_ticks_save_and_pending_sum_eliminated tests/us/test_us_tqqq_idle_io_20261229.py::test_price_trigger_still_sends_protected_tp_and_version_cas --junitxml="$RUNNER_TEMP/tqqq705-da.xml" | tee "$RUNNER_TEMP/tqqq705-da.log"
+          python - "$RUNNER_TEMP/tqqq705-da.xml" <<'PY'
+          import sys,xml.etree.ElementTree as ET
+          root=ET.parse(sys.argv[1]);tests=root.findall(".//testcase")
+          assert len(tests)==3 and not root.findall(".//skipped") and not root.findall(".//failure") and not root.findall(".//error")
+          PY
+          grep '^TQQQ705_DA ' "$RUNNER_TEMP/tqqq705-da.log"
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Exact reference/current source and actual native negative controls
+        run: |
+          set -euo pipefail
+          REF=cd84b308d74be400c7700010a2bb9af829caba66
+          test "$(git diff --name-only "$REF" HEAD -- trader migrations tests)" = "trader/compact_core_v4/tqqq_risk_off_history.py"
+          test "$(git hash-object trader/compact_core_v4/tqqq_hold_completion.py)" = "a22ecc2130b8a02a77dab868dad673bb66cce643"
+          test "$(git hash-object validation/test_tqqq705_v4_candidate.py)" = "bddad37e7f798ab464fb384dc6e705aff937ce85"
+          test "$(git hash-object trader/compact_core_v4/tqqq_risk_off_history.py)" = "ae7f3985e9683b1dc02402219cec1a4adbfd7f7d"
+          git worktree add --detach "$RUNNER_TEMP/tqqq705-reference" "$REF"
+          test "$(git -C "$RUNNER_TEMP/tqqq705-reference" rev-parse HEAD)" = "$REF"
+          for db in pg sqlite; do
+            pg=0
+            if [ "$db" = pg ]; then pg=1; fi
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" RUNNER_TEMP="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/tqqq705-font" TRADER_RUNTIME_DIR="$RUNNER_TEMP/tqqq705-candidate-runtime" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true PYTHON_DOTENV_DISABLED=1 KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 NO_TRADE=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 OFFLINE_MODE=1 CC_V4_ISOLATED_PG="$pg" TQQQ_SCOPE_VECTOR_PATH="$RUNNER_TEMP/tqqq705-original.json" python -B validation/test_tqqq705_v4_candidate.py 2>&1 | tee "$RUNNER_TEMP/tqqq-batch-focused-$db.log"
+            grep '^Ran 10 tests in ' "$RUNNER_TEMP/tqqq-batch-focused-$db.log"
+          done
+          for arm in reference candidate; do
+            cd "$GITHUB_WORKSPACE"
+            if [ "$arm" = reference ]; then cd "$RUNNER_TEMP/tqqq705-reference"; fi
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" RUNNER_TEMP="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/tqqq705-font" TRADER_RUNTIME_DIR="$RUNNER_TEMP/tqqq705-candidate-runtime" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true PYTHON_DOTENV_DISABLED=1 KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 NO_TRADE=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 OFFLINE_MODE=1 CC_V4_ISOLATED_PG=1 TQQQ_SCOPE_VECTOR_PATH="$RUNNER_TEMP/tqqq705-original.json" TQQQ705_HISTORY_GROUPS=4 TQQQ705_MULTI_FAULTS=1 TQQQ_BATCH_ARM="$arm" python -B "$GITHUB_WORKSPACE/validation/cc_v4_tqqq705_native_multiday.py" | tee "$RUNNER_TEMP/tqqq-batch-faults-$arm.log"
+            grep '^TQQQ705_MULTI_BATCH_FAULTS ' "$RUNNER_TEMP/tqqq-batch-faults-$arm.log"
+          done
+          cd "$GITHUB_WORKSPACE"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" RUNNER_TEMP="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/tqqq705-font" TRADER_RUNTIME_DIR="$RUNNER_TEMP/tqqq705-candidate-runtime" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true PYTHON_DOTENV_DISABLED=1 KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 NO_TRADE=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 OFFLINE_MODE=1 CC_V4_ISOLATED_PG=0 TQQQ_SCOPE_VECTOR_PATH="$RUNNER_TEMP/tqqq705-original.json" TQQQ705_HISTORY_GROUPS=4 TQQQ705_MULTI_FAULTS=1 TQQQ_BATCH_ARM=candidate python -B validation/cc_v4_tqqq705_native_multiday.py | tee "$RUNNER_TEMP/tqqq-batch-faults-sqlite.log"
+          grep '^TQQQ705_MULTI_BATCH_FAULTS ' "$RUNNER_TEMP/tqqq-batch-faults-sqlite.log"
+      - name: Same actual paired genuine 1/2/4 groups and controlled native sibling contention
+        run: |
+          set -euo pipefail
+          for groups in 1 2 4; do
+            for pair in 0 1 2 3 4 5; do
+              arms="reference candidate"
+              if [ "$((pair % 2))" = 1 ]; then arms="candidate reference"; fi
+              for arm in $arms; do
+                cd "$GITHUB_WORKSPACE"
+                if [ "$arm" = reference ]; then cd "$RUNNER_TEMP/tqqq705-reference"; fi
+                env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" RUNNER_TEMP="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/tqqq705-font" TRADER_RUNTIME_DIR="$RUNNER_TEMP/tqqq705-candidate-runtime" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true PYTHON_DOTENV_DISABLED=1 KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 NO_TRADE=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 OFFLINE_MODE=1 CC_V4_ISOLATED_PG=1 TQQQ_SCOPE_VECTOR_PATH="$RUNNER_TEMP/tqqq705-original.json" TQQQ705_HISTORY_GROUPS="$groups" TQQQ_BATCH_ARM="$arm" TQQQ_PAIR="$pair" python -B "$GITHUB_WORKSPACE/validation/cc_v4_tqqq705_native_multiday.py" | tee -a "$RUNNER_TEMP/tqqq-batch-pairs.log"
+              done
+            done
+          done
+          for pair in 0 1 2; do
+            arms="reference candidate"
+            if [ "$((pair % 2))" = 1 ]; then arms="candidate reference"; fi
+            for arm in $arms; do
+              cd "$GITHUB_WORKSPACE"
+              if [ "$arm" = reference ]; then cd "$RUNNER_TEMP/tqqq705-reference"; fi
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" RUNNER_TEMP="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/tqqq705-font" TRADER_RUNTIME_DIR="$RUNNER_TEMP/tqqq705-candidate-runtime" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true PYTHON_DOTENV_DISABLED=1 KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 NO_TRADE=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 OFFLINE_MODE=1 CC_V4_ISOLATED_PG=1 TQQQ_SCOPE_VECTOR_PATH="$RUNNER_TEMP/tqqq705-original.json" TQQQ705_HISTORY_LOAD=1 TQQQ_ARM=candidate TQQQ_BATCH_ARM="$arm" TQQQ_PAIR="$pair" TQQQ_PROFILE_MODE=overlap python -B "$GITHUB_WORKSPACE/validation/cc_v4_tqqq705_batch_overlap.py" | tee -a "$RUNNER_TEMP/tqqq-batch-overlap.log"
+            done
+          done
+          python - "$RUNNER_TEMP" <<'PY'
+          import json,sys,math,statistics
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          def read(file,marker):
+              return [json.loads(x.split(marker,1)[1]) for x in (p/file).read_text().splitlines() if x.startswith(marker)]
+          def stats(v):
+              assert v and all(math.isfinite(x) and x>=0 for x in v)
+              return [statistics.mean(v),statistics.median(v),max(v),max(v)]
+          rows=read("tqqq-batch-pairs.log","TQQQ705_MULTI_HISTORY ")
+          assert len(rows)==36
+          strict=[]
+          for n in (1,2,4):
+              a=[r for r in rows if r["groups"]==n and r["arm"]=="reference"]
+              b=[r for r in rows if r["groups"]==n and r["arm"]=="candidate"]
+              assert len(a)==len(b)==6 and {r["pair"] for r in a}=={r["pair"] for r in b}==set(range(6))
+              a.sort(key=lambda r:r["pair"]);b.sort(key=lambda r:r["pair"])
+              for x,y in zip(a,b):
+                  assert all(x[k]==y[k] for k in ("actual","actual_receipts","final_day","final_price","final_cash","final_holding","status","duplicate","new_orders","full_economics_unchanged"))
+                  assert x["actual_receipts"]==2*n and x["duplicate"]==x["new_orders"]==0 and x["full_economics_unchanged"]
+                  assert x["status"]=="TQQQ_NATIVE_JOINT_HOLD_RECORDED" and x["sql"]==29+4*(n-1) and y["sql"]==28
+              summary={"groups":n,"sql":[[r["sql"] for r in a[1:]],[r["sql"] for r in b[1:]]]}
+              for k in ("elapsed_ms","writer_held_to_commit_event_ms"):
+                  old=stats([r[k] for r in a[1:]]);new=stats([r[k] for r in b[1:]])
+                  summary[k]=[old,new];strict.append(new[0]<=old[0] and new[2]<=old[2])
+              print("TQQQ705_BATCH_PAIRED_SUMMARY",json.dumps(summary,sort_keys=True),flush=True)
+          overlap=read("tqqq-batch-overlap.log","TQQQ705_PROFILE ")
+          assert len(overlap)==6
+          a=[r for r in overlap if r["arm"]=="reference"];b=[r for r in overlap if r["arm"]=="candidate"]
+          assert len(a)==len(b)==3 and {r["pair"] for r in a}=={r["pair"] for r in b}==set(range(3))
+          assert all(r["overlap"]["actual_pg_blocker"] and r["subsequent_native_sell"]==dict(fake=1,duplicate=0,qty=10,gross="930",custody=0,receipts=2) for r in a+b)
+          os={}
+          for k in ("claim_ms","sibling_writer_acquire_sql_ms","hold_wall_ms"):
+              old=stats([r["overlap"][k] for r in a]);new=stats([r["overlap"][k] for r in b]);os[k]=[old,new]
+              strict.append(new[0]<=old[0] and new[2]<=old[2])
+          print("TQQQ705_BATCH_CONTROLLED_OVERLAP_SUMMARY",json.dumps(os,sort_keys=True),flush=True)
+          print("TQQQ705_BATCH_STRICT",sum(strict),len(strict),"PRIOR_COMMON_GATE_STILL_HELD",flush=True)
+          assert all(strict),"batch targeted paired/controlled gate failed; no product promotion"
+          PY
+          cd "$GITHUB_WORKSPACE"
+          test -z "$(git diff HEAD -- trader migrations tests)"
+  full-stock-pg-sqlite-wire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install isolated DB test dependencies
+        run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+      - name: Exact batch source and original stock suite
+        run: |
+          test "$(git hash-object trader/compact_core_v4/tqqq_risk_off_history.py)" = "ae7f3985e9683b1dc02402219cec1a4adbfd7f7d"
+          test "$(git hash-object trader/compact_core_v4/tqqq_hold_completion.py)" = "a22ecc2130b8a02a77dab868dad673bb66cce643"
+      - name: Test temporary SQLite and dedicated loopback PostgreSQL
+        run: |
+          rm -f .env .env.local .env.price_limit
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 python tests/compact_core_v4_db/run_isolated.py
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 python tests/compact_core_v4_db/run_isolated.py
+
+      - name: Test exact isolated WebSocket loopback wire
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" python tests/compact_core_v4_ws_wire/run_wire_isolated.py
