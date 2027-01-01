@@ -16,6 +16,7 @@ from trader.compact_core_v4.kr_pb1_native_proposal import kr_proof_digest
 import trader.compact_core_v4.quote_preio_abort_evidence as diagnostic
 import test_kr_pb1_full_protection_scaling as kr_fixture
 N=base.N
+PREVIOUS=os.environ.get("QUOTE_ABORT_PREVIOUS_SCOPE_HOLD")=="1"
 def marker(name,x):print(name+" "+json.dumps(x,sort_keys=True,separators=(",",":")),flush=True)
 def digest(x):return sha256(_dump(x).encode()).hexdigest()
 
@@ -92,6 +93,11 @@ class KR(base.KR):
                 deadline=(p.kr_quote_deadline+timedelta(seconds=1)).isoformat()
                 newdigest=self.rt._native_quote_fence.deadline_digest(row["identity"],row["digest"],row["action_key"],attempt,deadline)
                 undo=change(o,pred,dict(native_quote_deadline=deadline,native_quote_deadline_digest=newdigest))
+            elif mode=="moved_event_lane":
+                from trader.compact_core_v4.durable_decision_inbox import IsolatedDurableDecisionInbox
+                from trader.compact_core_v4.decision_events import Lane
+                undo=change(evt,evt.c.identity==c.identity,dict(lane_key=IsolatedDurableDecisionInbox.key(self.scope,Lane.ENTRY)))
+                expected=PREVIOUS
             elif mode=="changed_native_proof":
                 pred=o.c.attempt_id==attempt
                 with self.engine.connect() as db:row=dict(db.execute(sa.select(o).where(pred)).mappings().one())
@@ -119,6 +125,15 @@ class KR(base.KR):
             elif mode=="receipt_body":
                 undo=add(g.receipts,g.receipts.c.digest,dict(digest="b"*64,market="KR",account=self.account,symbol="OTHER",attempt_id="wrong-receipt",
                     body={"attempt_id":attempt},state="APPLIED"))
+            elif mode in ("receipt_semantic_alias","foreign_receipt"):
+                from dataclasses import asdict
+                si=asdict(ident);si["trade_date"]=ident.trade_date.isoformat()
+                account=self.account
+                expected=PREVIOUS
+                if mode=="foreign_receipt":
+                    si["account_id"]="9"*64;account="9"*64;expected=True
+                undo=add(g.receipts,g.receipts.c.digest,dict(digest="9"*64,market="KR",account=account,symbol=target,attempt_id="foreign-attempt",
+                    body={"attempt_id":"foreign-attempt","identity":si,"observation":{"client_order_key":"foreign-client","side":"BUY"}},state="APPLIED"))
             elif mode=="cancel":
                 undo=add(g.cancel_proofs,g.cancel_proofs.c.attempt_id,dict(attempt_id=attempt,market="KR",account=self.account,trade_date=self.scope.trading_date,
                     exchange="KRX",cancel_order_no="999",proof_digest="c"*64,filled=0,cancelled=2))
@@ -142,6 +157,10 @@ class KR(base.KR):
             elif mode=="journal_alias":
                 undo=add(g.dispatch_journal,g.dispatch_journal.c.attempt_id,dict(attempt_id="wrong-journal",token_digest="8"*64,
                     action_key=ident.action_key,writer_term=1,snapshot_id="snap",status="POSSIBLE_SEND"))
+            elif mode=="journal_token_alias":
+                undo=add(g.dispatch_journal,g.dispatch_journal.c.attempt_id,dict(attempt_id="foreign-journal",token_digest=sha256(p.token.encode()).hexdigest(),
+                    action_key="a"*64,writer_term=1,snapshot_id="foreign",status="POSSIBLE_SEND"))
+                expected=PREVIOUS
             elif mode=="clock_regression":
                 original_fn=diagnostic.record_expired
                 def revert(*a,**kw):
@@ -215,8 +234,12 @@ class Candidate(unittest.TestCase):
             # Original mode suite itself checks exact unchanged state; no US
             # diagnostic fence flag or consumer is introduced.
     def test_adversary(self):
-        for case in ("changed_link","changed_native_proof","claim_conflict","same_account_alias","foreign_account","ack_alias",
-            "receipt_body","cancel","no_send_alias","opposite_buy","economic_application","economic_evidence","journal_alias","clock_regression","rollback_insert","preexisting_marker","new_quote_before_arm"):
+        for case in ("changed_link","moved_event_lane","changed_native_proof","claim_conflict","same_account_alias","foreign_account","ack_alias",
+            "receipt_body","receipt_semantic_alias","foreign_receipt","cancel","no_send_alias","opposite_buy","economic_application","economic_evidence","journal_alias","journal_token_alias","clock_regression","rollback_insert","preexisting_marker","new_quote_before_arm"):
+            with self.subTest(case=case):KR().adversary(case)
+    def test_previous_exact_scope_holes(self):
+        assert PREVIOUS
+        for case in ("moved_event_lane","receipt_semantic_alias","journal_token_alias","foreign_receipt"):
             with self.subTest(case=case):KR().adversary(case)
     def test_normal_cost(self):
         results={False:[],True:[]}

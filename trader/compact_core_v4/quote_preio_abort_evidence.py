@@ -11,6 +11,7 @@ import sqlalchemy as sa
 from .decision_payload import encode,event_identity,_dump
 from .decision_events import ClockSource,Lane
 from .kr_pb1_native_proposal import kr_proof_digest
+from .durable_decision_inbox import IsolatedDurableDecisionInbox
 
 KST=ZoneInfo("Asia/Seoul")
 def _digest(v):return sha256(_dump(v).encode()).hexdigest()
@@ -47,6 +48,14 @@ def _outcome(conn,fence,permit,client):
             or not _hex(row["native_kr_proof_digest"]) or kr_proof_digest(p)!=row["native_kr_proof_digest"]):return None
     return row
 
+def _event_row(conn,fence,permit,item,eid,payload,ed):
+    ev=fence._native_events
+    row=conn.execute(sa.select(ev).where(ev.c.identity==eid)).mappings().one_or_none()
+    return (item.lane is Lane.PB1_PROTECTION and row is not None
+        and row["identity"]==eid and row["lane_key"]==IsolatedDurableDecisionInbox.key(permit.scope,Lane.PB1_PROTECTION)
+        and row["symbol"]==permit.symbol and row["state"]=="DONE" and row["token"] is None and row["term"] is None
+        and row["payload"]==payload and row["digest"]==ed)
+
 def capture_arm(conn,fence,permit,t,linked,native_intent,now):
     """Exact linked body at successful arm; optional metadata, not a new gate."""
     try:
@@ -59,6 +68,7 @@ def capture_arm(conn,fence,permit,t,linked,native_intent,now):
                 or e.scope!=permit.scope or e.symbol!=permit.symbol or item.quote is None
                 or e.source_at>now or e.observed_at>now):return None
         payload,ed=encode(item);eid=event_identity(item)
+        if not _event_row(conn,fence,permit,item,eid,payload,ed):return None
         client=t["client_order_key"];qty=t["requested_qty"]
         row=_outcome(conn,fence,permit,client)
         if (row is None or row["identity"]!=eid or row["digest"]!=ed or row["qty"]!=qty):return None
@@ -104,7 +114,8 @@ def record_expired(conn,fence,permit,t,custody,j,now):
             identity=ident,attempt_id=permit.attempt_id,symbol=permit.symbol)
         if linked is None:return False
         item,deadline=linked;e=item.event
-        if deadline!=arm.deadline or event_identity(item)!=arm.event_id or encode(item)!=(arm.payload,arm.event_digest):return False
+        if (deadline!=arm.deadline or event_identity(item)!=arm.event_id or encode(item)!=(arm.payload,arm.event_digest)
+                or not _event_row(conn,fence,permit,item,arm.event_id,arm.payload,arm.event_digest)):return False
         row=_outcome(conn,fence,permit,arm.client)
         if row is None or row["identity"]!=arm.event_id or row["digest"]!=arm.event_digest or row["qty"]!=arm.qty or row["native_kr_proof_digest"]!=arm.outcome_proof_digest:return False
         a=g.actions;ta=g.attempts;r=g.reservations;account=ident.account_id;attempt=permit.attempt_id;key=ident.action_key;client=arm.client
@@ -127,13 +138,18 @@ def record_expired(conn,fence,permit,t,custody,j,now):
         def exists(tab,pred):return sa.exists(sa.select(sa.literal(1)).select_from(tab).where(pred))
         def client_scope(tab):return sa.and_(tab.c.market=="KR",tab.c.account==account,tab.c.client_key==client)
         conflicts=[exists(r,sa.and_(r.c.attempt_id!=attempt,sa.or_(r.c.action_key==key,client_scope(r)))),
-            exists(g.dispatch_journal,sa.and_(g.dispatch_journal.c.attempt_id!=attempt,g.dispatch_journal.c.action_key==key)),
+            exists(g.dispatch_journal,sa.and_(g.dispatch_journal.c.attempt_id!=attempt,sa.or_(g.dispatch_journal.c.action_key==key,g.dispatch_journal.c.token_digest==j["token_digest"]))),
             exists(g.ack_bindings,sa.or_(g.ack_bindings.c.attempt_id==attempt,client_scope(g.ack_bindings))),
             exists(g.cancel_proofs,g.cancel_proofs.c.attempt_id==attempt),
             exists(g.tqqq_cancel_proofs,g.tqqq_cancel_proofs.c.attempt_id==attempt),
             exists(g.local_no_send,sa.or_(g.local_no_send.c.attempt_id==attempt,g.local_no_send.c.action_key==key,client_scope(g.local_no_send)))]
-        rec=g.receipts
-        conflicts.append(exists(rec,sa.or_(rec.c.attempt_id==attempt,rec.c.body["attempt_id"].as_string()==attempt,
+        rec=g.receipts;si=rec.c.body["identity"]
+        exact_body_identity=sa.and_(*(si[k].as_string()==v for k,v in {
+            "env":ident.env,"market":ident.market,"account_id":account,"trading_epoch_id":scope.epoch,
+            "strategy_owner":ident.strategy_owner,"lifecycle_id":ident.lifecycle_id,"action":ident.action,
+            "trade_date":scope.trading_date.isoformat()}.items()),
+            si["action_instance"].as_string().is_(None) if ident.action_instance is None else si["action_instance"].as_string()==ident.action_instance)
+        conflicts.append(exists(rec,sa.or_(rec.c.attempt_id==attempt,rec.c.body["attempt_id"].as_string()==attempt,exact_body_identity,
             sa.and_(rec.c.market=="KR",rec.c.account==account,rec.c.body["observation"]["client_order_key"].as_string()==client),
             sa.and_(rec.c.body["identity"]["market"].as_string()=="KR",rec.c.body["identity"]["account_id"].as_string()==account,rec.c.body["observation"]["client_order_key"].as_string()==client))))
         buy=g.metadata.tables.get("cc_v4_iso_buy_cash_reservation")
