@@ -172,7 +172,33 @@ class MutableBuy(KRRuntimeBuy):
         with self.engine.connect() as c:
             h=c.execute(sa.select(self.g.custody).where(self.g.custody.c.symbol=="005930")).mappings().one()
             assert h["holding"]==int(d is not None)
-        print("KR_MUTABLE_BOOK_BASELINE "+json.dumps(dict(market="KR",side="BUY",mode=mode,accepted=d is not None,
+        if mode=="normal":
+            from trader.compact_core_v4.kr_buy_native_amount import native_kr_buy_observation,linked_native_buy_book_proof
+            original_row=json.loads(json.dumps(w["old_fields"]))
+            clean_rows=(original_row,)
+            clean=replace(b,rows=clean_rows,rows_sha256=raw_rows_digest(clean_rows))
+            args=dict(identity=ident,symbol="005930",attempt_id="a",client_key="key-a",
+                broker_order_no="0000000123",requested_qty=2)
+            obs=native_kr_buy_observation(**args,book=clean)
+            old_proof=linked_native_buy_book_proof(identity=ident,symbol="005930",obs=obs,book=clean)
+            assert old_proof["data"]["stable"]["notional"]=="24"
+            # Standalone API has no shared in-call record: independently verify
+            # current complete bytes AND exact prior observation before proof.
+            for mutate in ("amount","nested"):
+                changed=json.loads(json.dumps(original_row))
+                if mutate=="amount":changed.update(tot_ccld_amt="25",avg_prvs="25")
+                else:changed["fixture_extra"]["array"][0]["raw"]="changed-standalone"
+                stale=replace(clean,rows=(changed,))
+                with self.assertRaises(SettlementConflict):native_kr_buy_observation(**args,book=stale)
+                with self.assertRaises(SettlementConflict):linked_native_buy_book_proof(identity=ident,symbol="005930",obs=obs,book=stale)
+                altered=replace(stale,rows_sha256=raw_rows_digest(stale.rows))
+                distinct=native_kr_buy_observation(**args,book=altered)
+                assert distinct!=obs
+                with self.assertRaises(SettlementConflict):linked_native_buy_book_proof(identity=ident,symbol="005930",obs=obs,book=altered)
+            assert linked_native_buy_book_proof(identity=ident,symbol="005930",obs=obs,book=clean)==old_proof
+            assert self.count(evidence)==1 and self.count(self.g.receipts)==1
+            print("KR_IMMUTABLE_BUY_STANDALONE "+json.dumps(dict(wrong_sha=4,coherent_mismatch=2,restored=True,auth=False)),flush=True)
+        print("KR_MUTABLE_BOOK_FIXED "+json.dumps(dict(market="KR",side="BUY",mode=mode,accepted=d is not None,
             applied=gross is not None,deny=deny,gross=str(gross) if gross is not None else None,
             whole_retained=retained,raw_retained=raw_retained,duplicate=0,fake=1,witness=w,auth=False)),flush=True)
 

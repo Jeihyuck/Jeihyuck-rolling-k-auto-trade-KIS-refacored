@@ -1,0 +1,85 @@
+name: KR immutable native BUY standalone correction (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-kr-immutable-book-buy-standalone-0102"]
+permissions:
+  contents: read
+jobs:
+  mutation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [BUY]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact source and isolated dependencies
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts | sort)" = "$(printf '%s\n' tests/compact_core_v4_db/test_kr_receipt_runtime.py trader/compact_core_v4/kr_buy_cash_source.py trader/compact_core_v4/kr_buy_native_amount.py trader/compact_core_v4/kr_receipt_runtime.py trader/compact_core_v4/kr_sell_native_amount.py)"
+          test "$(git hash-object trader/compact_core_v4/kr_sell_native_amount.py)" = 0519e6ce83f0bb05e9ea0bfc3b7fe3b42d70f6fc
+          test "$(git hash-object trader/compact_core_v4/kr_buy_native_amount.py)" = dc760709efa7a7c8dc829fa0e43db2dde100b9e6
+          test "$(git hash-object trader/compact_core_v4/kr_receipt_runtime.py)" = 27c7a782b4d36c0e765b0d86474acbc4fd93e292
+          test "$(git hash-object trader/compact_core_v4/kr_buy_cash_source.py)" = 9e8573015c06ca9910a259879dded587c353f272
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_receipt_runtime.py)" = 0ed1cfae780b16c9713dff631667083b973caa5a
+          test "$(git hash-object validation/test_kr_immutable_native_book_boundary_0102.py)" = cebb29ac34e612a8b3718f0223912b56d9332bbb
+          test "$(git hash-object validation/test_kr_immutable_native_book_cost_0102.py)" = e90b386da6c39eaa26b76dde0d0c4ef84c937a57
+          test "$(git hash-object validation/test_native_final_send_profile.py)" = 90aa7331a578ca20dbea62876c0f1ec60f3ffc3f
+          test "$(git hash-object validation/validation_native_writer_blocked_transport.py)" = 021a0b8e5e41aa085eea0c52ef83d91765f04f87
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Actual source mutation, exact current native ACK/receipts
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/isolated-run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+          try:
+              u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+              with db.begin() as c:
+                  name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+                  assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                  ip=ipaddress.IPv4Address(addr)
+                  assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+                  c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+          finally:db.dispose()
+          suite=unittest.defaultTestLoader.loadTestsFromName(sys.argv[1])
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          PY
+          if [ "${{ matrix.side }}" = STANDALONE ]; then
+            for test in StandaloneSell.test_immutable_direct CapturedKODEX.test_original_with_external_mutation; do
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/validation" python -B "$RUNNER_TEMP/isolated-run.py" "test_kr_immutable_native_book_boundary_0102.$test"
+            done | tee "$RUNNER_TEMP/mutation.log"
+            test "$(grep -c '^KR_IMMUTABLE_STANDALONE ' "$RUNNER_TEMP/mutation.log")" = 1
+            test "$(grep -c '^KR_IMMUTABLE_KODEX ' "$RUNNER_TEMP/mutation.log")" = 1
+          else
+            cls=MutableSell; if [ "${{ matrix.side }}" = BUY ]; then cls=MutableBuy; fi
+            for mode in normal prehash before-bytes serialize-error gross clock alias quantity nested post-selection badclock-valid badgross-valid unsupported-shape; do
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/validation" KR_BOOK_MUTATION_MODE="$mode" python -B "$RUNNER_TEMP/isolated-run.py" "test_kr_immutable_native_book_boundary_0102.$cls.test_mutable_source"
+            done | tee "$RUNNER_TEMP/mutation.log"
+            test "$(grep -c '^KR_MUTABLE_BOOK_FIXED ' "$RUNNER_TEMP/mutation.log")" = 13
+            test "$(grep -c '^KR_IMMUTABLE_BUY_STANDALONE ' "$RUNNER_TEMP/mutation.log")" = 1
+          fi
