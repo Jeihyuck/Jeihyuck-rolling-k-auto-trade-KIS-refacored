@@ -13,7 +13,7 @@ from trader.execution_state import SemanticActionIdentity
 from trader.settlement.core import SettlementConflict
 from .decision_events import Lane
 from .settlement_inbox import IsolatedSettlementInbox,_digest
-from .kr_sell_native_amount import NativeKRSellBook,_capture_native_book,_receive_native_kr_sell_record,verify_native_kr_book_proof
+from .kr_sell_native_amount import NativeKRSellBook,_capture_native_book,_NativeBookSelectionError,_receive_native_kr_sell_record,verify_native_kr_book_proof
 from .kr_ack_evidence import KRSubmitIntent,_qty,freeze_buy_intent,_digest as kr_buy_digest
 from .buy_settlement_inbox import IsolatedBuySettlementInbox
 from .kr_buy_native_amount import _native_kr_buy_observation_and_proof
@@ -194,11 +194,12 @@ class IsolatedKRReceiptRuntime:
             raise SettlementConflict("KR_RECEIPT_ORIGINAL_BOOK_IDENTITY_UNPROVEN") from exc
         # Capture source bytes once, before any row identity/economics check.
         # The lower source guard owns the same typed whole-book rejection.
-        try:captured=_capture_native_book(book,NativeKRSellBook)
+        try:record=_capture_native_book(book,NativeKRSellBook,broker_order_no)
+        except _NativeBookSelectionError as exc:
+            raise SettlementConflict("KR_RECEIPT_ORIGINAL_BOOK_IDENTITY_UNPROVEN") from exc
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError) as exc:
             raise SettlementConflict("ISOLATED_KR_NATIVE_ORIGINAL_UNPROVEN") from exc
         try:
-            record=captured.select(broker_order_no)
             raw=record.raw();day=identity.trade_date.strftime("%Y%m%d")
             native_time=datetime.strptime(day+raw["ord_tmd"],"%Y%m%d%H%M%S").replace(tzinfo=KST)
             qty=_qty(raw["ord_qty"]);filled=_qty(raw["tot_ccld_qty"])

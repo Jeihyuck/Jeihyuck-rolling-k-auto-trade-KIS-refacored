@@ -69,10 +69,10 @@ class Trace:
             if self.arm=="candidate":
                 for mod in (rtmod,bmod,smod):
                     original=getattr(mod,"_capture_native_book")
-                    def capture(book,expected_type,original=original,key=mod.__name__.split(".")[-1]):
+                    def capture(book,expected_type,broker_order_no,original=original,key=mod.__name__.split(".")[-1]):
                         full=id(book.rows) in self.book_ids
                         t=perf_counter_ns();cpu=thread_time_ns()
-                        try:return original(book,expected_type)
+                        try:return original(book,expected_type,broker_order_no)
                         finally:
                             if full:
                                 self.calls[self.phase][key+"_full_capture"]+=1

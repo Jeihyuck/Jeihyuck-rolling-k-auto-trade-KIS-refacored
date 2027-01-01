@@ -1,0 +1,259 @@
+name: KR immutable native book private copy (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-kr-immutable-native-book-private-copy-0102"]
+permissions:
+  contents: read
+jobs:
+  mutation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [SELL,BUY,STANDALONE]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact source and isolated dependencies
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts | sort)" = "$(printf '%s\n' tests/compact_core_v4_db/test_kr_receipt_runtime.py trader/compact_core_v4/kr_buy_cash_source.py trader/compact_core_v4/kr_buy_native_amount.py trader/compact_core_v4/kr_receipt_runtime.py trader/compact_core_v4/kr_sell_native_amount.py)"
+          test "$(git hash-object trader/compact_core_v4/kr_sell_native_amount.py)" = 55ecc8d28ae83d48ecd8d3a88e2ef299253a0213
+          test "$(git hash-object trader/compact_core_v4/kr_buy_native_amount.py)" = 615ddcbd371527bd3a6cd03b09e51841551af126
+          test "$(git hash-object trader/compact_core_v4/kr_receipt_runtime.py)" = 346c7b6a9b41a4670380995668712282d40272ad
+          test "$(git hash-object trader/compact_core_v4/kr_buy_cash_source.py)" = 9e8573015c06ca9910a259879dded587c353f272
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_receipt_runtime.py)" = 0ed1cfae780b16c9713dff631667083b973caa5a
+          test "$(git hash-object validation/test_kr_immutable_native_book_boundary_0102.py)" = f49e8c27e0ce380a3774926fd02ac9808221ef5e
+          test "$(git hash-object validation/test_kr_immutable_native_book_cost_0102.py)" = 24a38fa58a220da59a3f50eff30df53278c7bfd2
+          test "$(git hash-object validation/test_native_final_send_profile.py)" = 90aa7331a578ca20dbea62876c0f1ec60f3ffc3f
+          test "$(git hash-object validation/validation_native_writer_blocked_transport.py)" = 021a0b8e5e41aa085eea0c52ef83d91765f04f87
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Actual source mutation, exact current native ACK/receipts
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/isolated-run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+          try:
+              u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+              with db.begin() as c:
+                  name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+                  assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                  ip=ipaddress.IPv4Address(addr)
+                  assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+                  c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+          finally:db.dispose()
+          suite=unittest.defaultTestLoader.loadTestsFromName(sys.argv[1])
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          PY
+          if [ "${{ matrix.side }}" = STANDALONE ]; then
+            for test in StandaloneSell.test_immutable_direct CapturedKODEX.test_original_with_external_mutation CanonicalBytes.test_exact_private_native_json_bytes; do
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/validation" python -B "$RUNNER_TEMP/isolated-run.py" "test_kr_immutable_native_book_boundary_0102.$test"
+            done | tee "$RUNNER_TEMP/mutation.log"
+            test "$(grep -c '^KR_IMMUTABLE_STANDALONE ' "$RUNNER_TEMP/mutation.log")" = 1
+            test "$(grep -c '^KR_IMMUTABLE_KODEX ' "$RUNNER_TEMP/mutation.log")" = 1
+            test "$(grep -c '^KR_IMMUTABLE_CANONICAL_BYTES ' "$RUNNER_TEMP/mutation.log")" = 1
+          else
+            cls=MutableSell; if [ "${{ matrix.side }}" = BUY ]; then cls=MutableBuy; fi
+            for mode in normal prehash before-copy during-copy after-copy before-bytes serialize-error gross clock alias quantity nested post-selection badclock-valid badgross-valid unsupported-shape; do
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/validation" KR_BOOK_MUTATION_MODE="$mode" python -B "$RUNNER_TEMP/isolated-run.py" "test_kr_immutable_native_book_boundary_0102.$cls.test_mutable_source"
+            done | tee "$RUNNER_TEMP/mutation.log"
+            test "$(grep -c '^KR_MUTABLE_BOOK_FIXED ' "$RUNNER_TEMP/mutation.log")" = 16
+            if [ "${{ matrix.side }}" = BUY ]; then test "$(grep -c '^KR_IMMUTABLE_BUY_STANDALONE ' "$RUNNER_TEMP/mutation.log")" = 1; fi
+          fi
+  paired:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact source and isolated dependencies
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts | sort)" = "$(printf '%s\n' tests/compact_core_v4_db/test_kr_receipt_runtime.py trader/compact_core_v4/kr_buy_cash_source.py trader/compact_core_v4/kr_buy_native_amount.py trader/compact_core_v4/kr_receipt_runtime.py trader/compact_core_v4/kr_sell_native_amount.py)"
+          test "$(git hash-object trader/compact_core_v4/kr_sell_native_amount.py)" = 55ecc8d28ae83d48ecd8d3a88e2ef299253a0213
+          test "$(git hash-object trader/compact_core_v4/kr_buy_native_amount.py)" = 615ddcbd371527bd3a6cd03b09e51841551af126
+          test "$(git hash-object trader/compact_core_v4/kr_receipt_runtime.py)" = 346c7b6a9b41a4670380995668712282d40272ad
+          test "$(git hash-object trader/compact_core_v4/kr_buy_cash_source.py)" = 9e8573015c06ca9910a259879dded587c353f272
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_receipt_runtime.py)" = 0ed1cfae780b16c9713dff631667083b973caa5a
+          test "$(git hash-object validation/test_kr_immutable_native_book_boundary_0102.py)" = f49e8c27e0ce380a3774926fd02ac9808221ef5e
+          test "$(git hash-object validation/test_kr_immutable_native_book_cost_0102.py)" = 24a38fa58a220da59a3f50eff30df53278c7bfd2
+          test "$(git hash-object validation/test_native_final_send_profile.py)" = 90aa7331a578ca20dbea62876c0f1ec60f3ffc3f
+          test "$(git hash-object validation/validation_native_writer_blocked_transport.py)" = 021a0b8e5e41aa085eea0c52ef83d91765f04f87
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Actual exact old and candidate repeated shared full book
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/old" d232515e7375610fc4e94e9bcbdd788dbb818827
+          test "$(git hash-object "$RUNNER_TEMP/old/trader/compact_core_v4/kr_sell_native_amount.py")" = 02d9efbdfc3b3914d12223eba3d68bac3478a8ba
+          test "$(git hash-object "$RUNNER_TEMP/old/trader/compact_core_v4/kr_receipt_runtime.py")" = fadbf107e8a5cffeff230a01e9f10c737a34b37a
+          test "$(git hash-object "$RUNNER_TEMP/old/trader/compact_core_v4/kr_buy_native_amount.py")" = 45c7bfc45337b31c2362f8ef4870eb2312138270
+          cat > "$RUNNER_TEMP/isolated-run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+          try:
+              u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+              with db.begin() as c:
+                  name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+                  assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                  ip=ipaddress.IPv4Address(addr)
+                  assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+                  c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+          finally:db.dispose()
+          suite=unittest.defaultTestLoader.loadTestsFromName(sys.argv[1])
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          PY
+          candidate="$PWD"
+          for slot in 0 1 2 3 4 5 6; do
+            case "$slot" in
+              0|6) extras="0 100 1000";;
+              1) extras="0 1000 100";;
+              2) extras="100 0 1000";;
+              3) extras="100 1000 0";;
+              4) extras="1000 0 100";;
+              5) extras="1000 100 0";;
+            esac
+            for extra in $extras; do
+              if [ $((slot % 2)) = 0 ]; then arms="old candidate"; else arms="candidate old"; fi
+              for arm in $arms; do
+                root="$candidate"; if [ "$arm" = old ]; then root="$RUNNER_TEMP/old"; fi
+                (cd "$root"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 PYTHONPATH="$root:$root/tests/compact_core_v4_db:$candidate/validation" KR_BOOK_ARM="$arm" KR_BOOK_NOISE="$extra" KR_BOOK_SLOT="$slot" CC_V4_SEND_BLOCK_LOAD="${{ matrix.load }}" python -B "$RUNNER_TEMP/isolated-run.py" test_kr_immutable_native_book_cost_0102.SellBook.test_raw_shared_book)
+                if [ "${{ matrix.load }}" = 5 ]; then
+                  (cd "$root"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 PYTHONPATH="$root:$root/tests/compact_core_v4_db:$candidate/validation" KR_BOOK_ARM="$arm" KR_BOOK_NOISE="$extra" KR_BOOK_SLOT="$slot" CC_V4_SEND_BLOCK_LOAD="5" python -B "$RUNNER_TEMP/isolated-run.py" test_kr_immutable_native_book_cost_0102.BuyBook.test_raw_buy_book)
+                fi
+              done
+            done
+          done | tee "$RUNNER_TEMP/paired.log"
+          python - "$RUNNER_TEMP/paired.log" "${{ matrix.load }}" <<'PY'
+          import json,statistics,sys
+          rows=[json.loads(x.split("KR_SHARED_BOOK_FIXED ",1)[1]) for x in open(sys.argv[1]) if "KR_SHARED_BOOK_FIXED {" in x]
+          buys=[json.loads(x.split("KR_SHARED_BUY_BOOK_FIXED ",1)[1]) for x in open(sys.argv[1]) if "KR_SHARED_BUY_BOOK_FIXED {" in x]
+          n=int(sys.argv[2]);assert len(rows)==42 and len(buys)==(42 if n==5 else 0)
+          phases=("partial_receive","partial_repeat_receive","full_receive","full_repeat_receive","late_partial_receive")
+          def dist(a):return dict(mean=statistics.mean(a),p95=max(a),raw=a)
+          result={};checks={}
+          for side,source in (("SELL",rows),("BUY",buys)):
+              if not source:continue
+              for extra in (0,100,1000):
+                  g={arm:[r for r in source if r["arm"]==arm and r["extra"]==extra and not r["instrumented"]] for arm in ("old","candidate")}
+                  assert all(len(v)==6 and {r["slot"] for r in v}==set(range(6)) for v in g.values())
+                  keys=("fake","duplicate","qty","gross","evidence","receipts")
+                  assert all(tuple(r[k] for k in keys)==tuple(g["old"][0][k] for k in keys) for v in g.values() for r in v)
+                  assert all(r["trace"]["sql"]==g["old"][0]["trace"]["sql"] for v in g.values() for r in v)
+                  def receive(r):return sum(x[0] for p in phases for x in r["trace"]["elapsed"][p])
+                  funcs={"whole_ms":lambda r:r["whole_ms"],"receipt_ms":lambda r:r["receipt_ms"],"receive_ms":receive}
+                  if side=="BUY":
+                      funcs.update(full_ms=lambda r:r["full_ms"],cash_and_custody_ms=lambda r:r["cash_and_custody_ms"])
+                  res={arm:{k:dist([fn(r) for r in v]) for k,fn in funcs.items()} for arm,v in g.items()}
+                  test={k:all(res["candidate"][k][stat]<=res["old"][k][stat] for stat in ("mean","p95")) for k in funcs}
+                  prof={arm:[r for r in source if r["arm"]==arm and r["extra"]==extra and r["instrumented"]] for arm in ("old","candidate")}
+                  assert all(len(v)==1 and v[0]["faults"]==6 for v in prof.values())
+                  profile={arm:dict(calls=v[0]["trace"]["calls"],full_hash_ms=v[0]["trace"]["full_hash_ms"],full_capture_ms=v[0]["trace"]["full_capture_ms"]) for arm,v in prof.items()}
+                  result[side+":"+str(extra)]=dict(stats=res,checks=test,profile=profile)
+                  checks.update({side+":"+str(extra)+":"+k:v for k,v in test.items()})
+          print("KR_IMMUTABLE_BOOK_COST "+json.dumps(dict(n=n,result=result,checks=checks)),flush=True)
+          assert all(checks.values()),checks
+          PY
+  stock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact source and isolated dependencies
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts | sort)" = "$(printf '%s\n' tests/compact_core_v4_db/test_kr_receipt_runtime.py trader/compact_core_v4/kr_buy_cash_source.py trader/compact_core_v4/kr_buy_native_amount.py trader/compact_core_v4/kr_receipt_runtime.py trader/compact_core_v4/kr_sell_native_amount.py)"
+          test "$(git hash-object trader/compact_core_v4/kr_sell_native_amount.py)" = 55ecc8d28ae83d48ecd8d3a88e2ef299253a0213
+          test "$(git hash-object trader/compact_core_v4/kr_buy_native_amount.py)" = 615ddcbd371527bd3a6cd03b09e51841551af126
+          test "$(git hash-object trader/compact_core_v4/kr_receipt_runtime.py)" = 346c7b6a9b41a4670380995668712282d40272ad
+          test "$(git hash-object trader/compact_core_v4/kr_buy_cash_source.py)" = 9e8573015c06ca9910a259879dded587c353f272
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_receipt_runtime.py)" = 0ed1cfae780b16c9713dff631667083b973caa5a
+          test "$(git hash-object validation/test_kr_immutable_native_book_boundary_0102.py)" = f49e8c27e0ce380a3774926fd02ac9808221ef5e
+          test "$(git hash-object validation/test_kr_immutable_native_book_cost_0102.py)" = 24a38fa58a220da59a3f50eff30df53278c7bfd2
+          test "$(git hash-object validation/test_native_final_send_profile.py)" = 90aa7331a578ca20dbea62876c0f1ec60f3ffc3f
+          test "$(git hash-object validation/validation_native_writer_blocked_transport.py)" = 021a0b8e5e41aa085eea0c52ef83d91765f04f87
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Exact stock SQLite PostgreSQL and wire
+        run: |
+          set -euo pipefail
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone();assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+          for pg in 0 1; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG="$pg" python tests/compact_core_v4_db/run_isolated.py 2>&1 | tee "$RUNNER_TEMP/stock-$pg.log"
+            grep -E '^Ran 758 tests' "$RUNNER_TEMP/stock-$pg.log"
+            grep -E '^OK \(skipped=' "$RUNNER_TEMP/stock-$pg.log"
+          done
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 python tests/compact_core_v4_ws_wire/run_wire_isolated.py

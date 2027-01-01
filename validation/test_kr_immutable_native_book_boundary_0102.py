@@ -22,47 +22,69 @@ from trader.settlement.schema import applications,evidence,metadata as settlemen
 
 def row_hash(row):return raw_rows_digest((row,))
 def run_receive(module,book,row,changes,mode,receive):
-    old_book=book.rows_sha256;old_row=row_hash(row);old_contents=json.loads(json.dumps(row));calls=[];failure=None;digest=None
+    old_book=book.rows_sha256;old_row=row_hash(row);old_contents=json.loads(json.dumps(row));calls=[];copy_calls=[];failure=None;digest=None
     assert raw_rows_digest(book.rows)==old_book
     original=smod._canonical_native_bytes
+    copy=smod._copy_native_rows
+    objcopy=smod._copy_native_object
+    selected=smod._select_native_record
+    private_ids=set();private_trees=[]
     def mutate():
-        if mode=="nested":row["fixture_extra"]["array"][0]["raw"]="changed"
+        if mode in ("nested","during-copy"):row["fixture_extra"]["array"][0]["raw"]="changed"
         else:row.update(changes)
+    def independent(a,b):
+        if type(a) is dict:
+            assert type(b) is dict and a is not b and a.keys()==b.keys()
+            for k in a:independent(a[k],b[k])
+        elif type(a) is list:
+            assert type(b) is list and a is not b and len(a)==len(b)
+            for x,y in zip(a,b):independent(x,y)
+        else:assert type(a) is type(b) and a==b
+    def copied(rows):
+        if rows is not book.rows:return copy(rows)
+        if mode=="before-copy":mutate()
+        private=copy(rows);private_ids.add(id(private));private_trees.append(private);copy_calls.append(len(private))
+        for a,b in zip(rows,private):independent(a,b)
+        # For all unmodified native JSON inputs, bytes are exactly original
+        # canonical including nested arrays/objects, empty containers, Unicode,
+        # negative zero, ints and nulls. No mutable node shared with caller.
+        if mode not in ("before-copy","during-copy","prehash"):
+            assert original(private)==original(rows)
+        if mode=="after-copy":mutate()
+        return private
+    def during(value):
+        if mode=="during-copy" and "fixture_extra" in row and value is row["fixture_extra"]["array"][0]:
+            mutate()
+        return objcopy(value)
     def capture_bytes(rows):
-        if rows is not book.rows:return original(rows)
-        if mode=="serialize-error":raise RuntimeError("simulated mutation during canonical capture")
+        if id(rows) not in private_ids:return original(rows)
+        if mode=="serialize-error":raise RuntimeError("simulated serialization failure after private capture")
         if mode=="before-bytes":mutate()
         value=original(rows);calls.append(value)
         if mode in ("gross","clock","alias","quantity","nested"):mutate()
         return value
-    select=smod._CapturedNativeBook.select
-    def selected(captured,number):
-        item=select(captured,number)
-        if captured.rows_sha256==old_book and mode=="post-selection" and not calls:
-            calls.append(captured.canonical);mutate()
+    def selected_record(captured,private_rows,number):
+        item=selected(captured,private_rows,number)
+        if captured.rows_sha256==old_book and mode=="post-selection" and id(private_rows) in private_ids:
+            mutate()
         return item
     if mode=="prehash":mutate()
     try:
-        if mode in ("before-bytes","serialize-error","gross","clock","alias","quantity","nested"):
-            with patch.object(smod,"_canonical_native_bytes",capture_bytes):
-                digest=receive()
-        elif mode=="post-selection":
-            with patch.object(smod._CapturedNativeBook,"select",selected):digest=receive()
-        else:digest=receive()
+        with patch.object(smod,"_copy_native_rows",copied),patch.object(smod,"_copy_native_object",during),patch.object(smod,"_canonical_native_bytes",capture_bytes),patch.object(smod,"_select_native_record",selected_record):
+            digest=receive()
     except SettlementConflict as exc:failure=str(exc)
-    mutated=mode in ("before-bytes","gross","clock","alias","quantity","nested","post-selection","prehash")
-    if mutated:
-        assert row!=old_contents and raw_rows_digest(book.rows)!=old_book
-    accepted_expected=mode in ("normal","gross","clock","alias","quantity","nested","post-selection")
+    mutated=mode in ("before-copy","during-copy","after-copy","before-bytes","gross","clock","alias","quantity","nested","post-selection","prehash")
+    if mutated:assert row!=old_contents and raw_rows_digest(book.rows)!=old_book
+    accepted_expected=mode in ("normal","after-copy","before-bytes","gross","clock","alias","quantity","nested","post-selection")
     assert (digest is not None)==accepted_expected,(mode,failure)
-    if accepted_expected:assert failure is None
+    if accepted_expected:assert failure is None and len(copy_calls)==1
     else:assert failure
-    if mode in ("gross","clock","alias","quantity","nested","post-selection","before-bytes"):
+    if mode!="serialize-error" and mode!="unsupported-shape":
         assert len(calls)==1
-        if mode!="before-bytes":assert smod.sha256(calls[0]).hexdigest()==old_book
-        else:assert smod.sha256(calls[0]).hexdigest()!=old_book
+        if mode in ("before-copy","during-copy","prehash"):assert smod.sha256(calls[0]).hexdigest()!=old_book
+        else:assert smod.sha256(calls[0]).hexdigest()==old_book
     return digest,failure,dict(old_book=old_book,new_book=raw_rows_digest(book.rows),old_row=old_row,new_row=row_hash(row),
-        old_fields=old_contents,new_fields=json.loads(json.dumps(row)),hash_boundary_calls=len(calls))
+        old_fields=old_contents,new_fields=json.loads(json.dumps(row)),hash_boundary_calls=len(calls),private_copy_calls=len(copy_calls))
 
 class MutableSell(ActualProfile):
     def test_mutable_source(self):
@@ -89,7 +111,7 @@ class MutableSell(ActualProfile):
                     rmn_qty="6",cncl_cfrm_qty="0",rjct_qty="0")))
         assert len(fake.requests)==2
         k,row=bound[0];healthy,healthy_row=bound[1]
-        row["fixture_extra"]={"array":[{"raw":"original"}],"bool":True,"null":None}
+        row["fixture_extra"]={"array":[{"raw":"original"},[],{},"한글\u2028\"\\", 1.25,12345678901234567890],"bool":True,"null":None}
         if mode=="badclock-valid":row["ord_tmd"]="130000"
         if mode=="badgross-valid":row["tot_ccld_amt"]="0"
         if mode=="unsupported-shape":row["fixture_extra"]["tuple"]=(1,2)
@@ -150,7 +172,7 @@ class MutableBuy(KRRuntimeBuy):
             ord_qty="2",tot_ccld_qty="1",tot_ccld_amt="24",avg_prvs="24",odno="0000000123",
             ord_tmd=self.now.astimezone(ZoneInfo("Asia/Seoul")).strftime("%H%M%S"),market="J",
             ord_dvsn_cd="00",ord_unpr="25",rmn_qty="1",cncl_cfrm_qty="0",rjct_qty="0")
-        row["fixture_extra"]={"array":[{"raw":"original"}],"bool":True,"null":None}
+        row["fixture_extra"]={"array":[{"raw":"original"},[],{},"한글\u2028\"\\", 1.25,12345678901234567890],"bool":True,"null":None}
         if mode=="badclock-valid":row["ord_tmd"]="130000"
         if mode=="badgross-valid":row["tot_ccld_amt"]="0"
         if mode=="unsupported-shape":row["fixture_extra"]["tuple"]=(1,2)
@@ -243,3 +265,24 @@ class CapturedKODEX(KRInfiniteProtection):
             self.test_kodex_original_partial_then_final_after_close_restart()
         assert seen==[12,12,33]
         print("KR_IMMUTABLE_KODEX "+json.dumps(dict(partial_final=seen,original_gross=1913999,original_raw=True,after_close=True,auth=False)),flush=True)
+
+import unittest
+class CanonicalBytes(unittest.TestCase):
+    def test_exact_private_native_json_bytes(self):
+        from datetime import date
+        first={"odno":"0000000123","native":{"unicode":"한글\u2028\"\\","array":[[],{},-0.0,0,1.25,12345678901234567890,True,False,None],"empty":{}}}
+        second={"odno":"124","other":{"x":[1.25,"0",[],{}]}}
+        rows=(first,second)
+        source=NativeKRSellBook("synthetic-account","synthetic-epoch",date(2026,12,24),"kis_authenticated_order_book",True,True,"synthetic-query",1,rows,raw_rows_digest(rows))
+        canonical=json.dumps(rows,sort_keys=True,separators=(",",":"),allow_nan=False).encode()
+        target=json.dumps(first,sort_keys=True,separators=(",",":"),allow_nan=False).encode()
+        rec=smod._capture_native_book(source,NativeKRSellBook,"0000000123")
+        assert rec.source.canonical==canonical and rec.canonical==target
+        assert smod.sha256(canonical).hexdigest()==source.rows_sha256
+        assert json.dumps(rec.raw(),sort_keys=True,separators=(",",":"),allow_nan=False).encode()==target
+        # This is canonical byte proof only, not a claim PostgreSQL JSONB
+        # preserves negative-zero or arbitrary numeric display lexemes.
+        first["native"]["array"][2]=0.0
+        assert rec.canonical==target and rec.source.canonical==canonical
+        with self.assertRaises(ValueError):smod._capture_native_book(source,NativeKRSellBook,"0000000123")
+        print("KR_IMMUTABLE_CANONICAL_BYTES "+json.dumps(dict(whole_exact=True,row_exact=True,negative_zero=True,nested=True,auth=False)),flush=True)

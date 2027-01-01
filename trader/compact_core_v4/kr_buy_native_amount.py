@@ -31,7 +31,7 @@ class NativeKRBuyBook:
 
 
 def _capture_buy_record(book,broker_order_no):
-    try:return _capture_native_book(book,NativeKRBuyBook).select(broker_order_no)
+    try:return _capture_native_book(book,NativeKRBuyBook,broker_order_no)
     except (ValueError,TypeError,KeyError,AttributeError,OverflowError) as exc:
         raise SettlementConflict("ISOLATED_KR_NATIVE_ORIGINAL_UNPROVEN") from exc
 

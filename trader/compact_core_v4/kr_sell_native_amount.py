@@ -27,14 +27,31 @@ def raw_rows_digest(rows):
 _NATIVE_JSON_SCALARS=(str,int,float,bool,type(None))
 
 
-def _native_json_shape(value):
-    """Only native JSON values: do not coerce a custom Python number or key."""
+def _copy_native_value(value):
+    """Copy only exact JSON values; no custom copy or conversion callbacks."""
     t=type(value)
-    if t in _NATIVE_JSON_SCALARS:return True
-    if t is list:return all(type(v) in _NATIVE_JSON_SCALARS or _native_json_shape(v) for v in value)
-    if t is dict:
-        return all(type(k) is str and (type(v) in _NATIVE_JSON_SCALARS or _native_json_shape(v)) for k,v in value.items())
-    return False
+    if t in _NATIVE_JSON_SCALARS:return value
+    if t is dict:return _copy_native_object(value)
+    if t is list:
+        private=value.copy()
+        for i,v in enumerate(private):
+            if type(v) not in _NATIVE_JSON_SCALARS:private[i]=_copy_native_value(v)
+        return private
+    raise ValueError("unsupported native JSON value")
+
+
+def _copy_native_object(value):
+    if type(value) is not dict:raise ValueError("native JSON object")
+    private=value.copy()
+    for key,v in private.items():
+        if type(key) is not str:raise ValueError("native JSON key")
+        if type(v) not in _NATIVE_JSON_SCALARS:private[key]=_copy_native_value(v)
+    return private
+
+
+def _copy_native_rows(rows):
+    if type(rows) is not tuple:raise ValueError("native book JSON rows")
+    return tuple(_copy_native_object(row) for row in rows)
 
 
 @dataclass(frozen=True)
@@ -50,19 +67,6 @@ class _CapturedNativeBook:
     rows_sha256: str
     canonical: bytes
 
-    def select(self,broker_order_no):
-        # Decode only the exact captured bytes. Every unrelated raw order
-        # number still passes the original canonical-number validation.
-        try:
-            rows=json.loads(self.canonical)
-            if type(rows) is not list or not all(type(r) is dict for r in rows):
-                raise ValueError("native book canonical rows")
-            matched=[r for r in rows if _order_no(r.get("odno"))==broker_order_no]
-            if len(matched)!=1:raise ValueError("original order uniqueness")
-            return _CapturedNativeRow(self,_canonical_native_bytes(matched[0]))
-        except (RuntimeError,TypeError,ValueError,KeyError,AttributeError,OverflowError) as exc:
-            raise ValueError("native book canonical record unproven") from exc
-
 
 @dataclass(frozen=True)
 class _CapturedNativeRow:
@@ -70,30 +74,44 @@ class _CapturedNativeRow:
     canonical: bytes
 
     def raw(self):
-        # Each consumer receives a private decode of the same immutable row.
         return json.loads(self.canonical)
 
 
-def _capture_native_book(book,expected_type):
-    """One exact whole-book SHA over immutable bytes. No caller-row reuse."""
+class _NativeBookSelectionError(ValueError):
+    pass
+
+
+def _select_native_record(source,private_rows,broker_order_no):
+    """Only the personally captured, deep-owned exact JSON tree is inspected."""
+    matched=[r for r in private_rows if _order_no(r.get("odno"))==broker_order_no]
+    if len(matched)!=1:raise ValueError("original order uniqueness")
+    return _CapturedNativeRow(source,_canonical_native_bytes(matched[0]))
+
+
+def _capture_native_book(book,expected_type,broker_order_no):
+    """One privately owned source snapshot and exact SHA, no external row aliases.
+
+    The transient built-in deep copy is never exposed or mutated after capture.
+    Serialize immutable canonical bytes, verify the original whole-book SHA,
+    select from that identical isolated tree, and return immutable row bytes
+    only. No whole-book reparse or caller-owned row survives the call.
+    """
     if not isinstance(book,expected_type):raise ValueError("native book type")
     try:
-        # Metadata is captured before the serialization; no later raw-source
-        # reference is retained or consulted. Native JSON exact values only.
         meta=(book.account_scope,book.trading_epoch_id,book.original_date,book.source,
               book.verified,book.complete,book.query_id,book.pages,book.rows_sha256)
-        rows=book.rows
-        if (type(rows) is not tuple or not all(type(r) is dict and _native_json_shape(r) for r in rows)
-                or any(type(meta[i]) is not str for i in (0,1,3,6,8))
+        if (any(type(meta[i]) is not str for i in (0,1,3,6,8))
                 or type(meta[2]) is not date or type(meta[4]) is not bool or type(meta[5]) is not bool
-                or type(meta[7]) is not int):
-            raise ValueError("native book JSON shape")
-        canonical=_canonical_native_bytes(rows)
+                or type(meta[7]) is not int):raise ValueError("native book metadata")
+        private_rows=_copy_native_rows(book.rows)
+        canonical=_canonical_native_bytes(private_rows)
         if sha256(canonical).hexdigest()!=meta[-1]:raise ValueError("native book SHA")
-        return _CapturedNativeBook(*meta,canonical)
+        captured=_CapturedNativeBook(*meta,canonical)
     except (RuntimeError,TypeError,ValueError,OverflowError,AttributeError) as exc:
         raise ValueError("native book capture unproven") from exc
-
+    try:return _select_native_record(captured,private_rows,broker_order_no)
+    except (RuntimeError,TypeError,ValueError,KeyError,AttributeError,OverflowError) as exc:
+        raise _NativeBookSelectionError("native book canonical record unproven") from exc
 
 
 def _order_no(value):
@@ -195,7 +213,7 @@ def receive_native_kr_sell(inbox, *, identity, symbol, attempt_id, client_key,
                            broker_order_no, requested_qty, book):
     """Validate original source and receive exact amount through native inbox."""
     try:
-        record=_capture_native_book(book,NativeKRSellBook).select(broker_order_no)
+        record=_capture_native_book(book,NativeKRSellBook,broker_order_no)
     except (ValueError,TypeError,KeyError,OverflowError,AttributeError) as exc:
         raise SettlementConflict("ISOLATED_KR_NATIVE_ORIGINAL_UNPROVEN") from exc
     return _receive_native_kr_sell_record(inbox,identity=identity,symbol=symbol,attempt_id=attempt_id,
