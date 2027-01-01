@@ -132,6 +132,18 @@ class KRCurrentReceiveLineage(unittest.TestCase):
                         with self.engine.begin() as db:db.execute(table.update().where(key).values(**{field:before}))
                     self.assertEqual(d,self.receive(book))
             self.assertEqual(original,self.snapshot_without_claim())
+        def contradictory_cancel(book,d):
+            with self.engine.begin() as db:
+                db.execute(g.cancel_proofs.insert().values(attempt_id="tp",market="KR",account=self.account,
+                    trade_date=self.scope.trading_date,exchange="KRX",cancel_order_no="contradictory-cancel",
+                    proof_digest="contradictory",filled=1,cancelled=1))
+            try:
+                with self.assertRaisesRegex(SettlementConflict,"KR_CURRENT_NATIVE_RECEIVE_CLAIM_UNPROVEN"):self.receive(book)
+                self.assertEqual("APPLIED",self.rt.receipts.drain_sell(d))
+            finally:
+                with self.engine.begin() as db:db.execute(g.cancel_proofs.delete().where(g.cancel_proofs.c.attempt_id=="tp"))
+            self.assertEqual(d,self.receive(book))
+        contradictory_cancel(part,p)
         common=[(a,ak,"env","Practice"),(a,ak,"market","US"),(a,ak,"account_id","foreign"),(a,ak,"lifecycle_id","wrong"),
             (a,ak,"trading_epoch_id","other"),(a,ak,"strategy_owner","KR_INFINITE"),(a,ak,"action","SELL:WRONG"),
             (a,ak,"action_instance","wrong"),(a,ak,"trade_date",None),(a,ak,"claim_conflicts",1),
@@ -143,6 +155,7 @@ class KRCurrentReceiveLineage(unittest.TestCase):
             (t,tk,"attempt_state","ACKED"),(t,tk,"cumulative_filled_qty",0)])
         final=self.book(tot_ccld_qty="2",tot_ccld_amt="217",avg_prvs="109",rmn_qty="0")
         d=self.receive(final);self.assertEqual("APPLIED",self.rt.receipts.drain_sell(d))
+        contradictory_cancel(final,d)
         deny(final,d,common+[(a,ak,"active_attempt_id","unexpected"),(a,ak,"action_state","PARTIALLY_SATISFIED"),
             (a,ak,"cumulative_filled_qty",1),(a,ak,"remaining_target_qty",1),
             (t,tk,"attempt_state","PARTIALLY_FILLED"),(t,tk,"cumulative_filled_qty",1)])
@@ -157,6 +170,19 @@ class KRCurrentReceiveLineage(unittest.TestCase):
             self.assertEqual(p,self.receive(part));self.assertEqual("APPLIED",self.rt.receipts.drain_sell(p))
         finally:
             with self.engine.begin() as db:db.execute(t.delete().where(t.c.attempt_id=="orphan-later"))
+        # An orphan newer attempt with a synthetic matching reservation
+        # still cannot turn the old same watermark into a current certificate.
+        with self.engine.begin() as db:
+            db.execute(t.insert().values(**row))
+            reservation=dict(db.execute(sa.select(g.reservations).where(g.reservations.c.attempt_id=="tp")).mappings().one())
+            db.execute(g.reservations.insert().values(**dict(reservation,attempt_id="orphan-later",client_key="other",terminal=False,filled=0)))
+        try:
+            with self.assertRaisesRegex(SettlementConflict,"KR_CURRENT_NATIVE_RECEIVE_CLAIM_UNPROVEN"):self.receive(final)
+            self.assertEqual(p,self.receive(part));self.assertEqual("APPLIED",self.rt.receipts.drain_sell(d))
+        finally:
+            with self.engine.begin() as db:
+                db.execute(g.reservations.delete().where(g.reservations.c.attempt_id=="orphan-later"))
+                db.execute(t.delete().where(t.c.attempt_id=="orphan-later"))
         self.assertEqual(d,self.receive(final));self.assertEqual(["tp"],self.t.requests)
         print("V4_KR_CURRENT_NATIVE_SEMANTIC_NEGATIVES",dict(partial=22,full=22,orphan_later=True,
             historical_partial=True,restored=True,duplicate=0),flush=True)
@@ -188,6 +214,13 @@ class KRCurrentNativeContinuation(unittest.TestCase):
             self.assertEqual("APPLIED",self.inbox.drain(p))
         finally:
             with self.engine.begin() as db:db.execute(g.cancel_proofs.update().where(g.cancel_proofs.c.attempt_id=="a").values(filled=72))
+        self.assertEqual(p,self.receive(72,1800010))
+        with self.engine.begin() as db:db.execute(g.cancel_proofs.update().where(g.cancel_proofs.c.attempt_id=="a").values(cancel_order_no=self.odno))
+        try:
+            with self.assertRaisesRegex(SettlementConflict,"KR_CURRENT_NATIVE_RECEIVE_CLAIM_UNPROVEN"):self.receive(72,1800010)
+            self.assertEqual("APPLIED",self.inbox.drain(p))
+        finally:
+            with self.engine.begin() as db:db.execute(g.cancel_proofs.update().where(g.cancel_proofs.c.attempt_id=="a").values(cancel_order_no="cancel-native"))
         self.assertEqual(p,self.receive(72,1800010))
         with self.engine.connect() as db:h=db.execute(sa.select(g.custody).where(g.custody.c.market=="KR",g.custody.c.symbol=="000001")).mappings().one()
         self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",IsolatedCustodyRefresh(g).refresh(scope=self.scope,symbol="000001",

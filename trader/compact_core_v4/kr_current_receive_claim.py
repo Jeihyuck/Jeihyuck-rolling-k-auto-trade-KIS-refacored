@@ -2,8 +2,8 @@
 
 No receipt reconstruction, fill authority, order permission or mutation.
 A lower-watermark historical APPLIED receipt/drain remains an audit read.
-An earlier exact terminal attempt with a later durable attempt is historical
-as well; the current action's authority is never inferred from that digest.
+A same-watermark receive is not a historical bypass just because a later
+reservation exists. Previously APPLIED drain remains historical audit.
 """
 import sqlalchemy as sa
 from trader.settlement.core import ExactKRCumulativeSellObservation
@@ -44,10 +44,6 @@ def claim_for_observation(g,identity,symbol,attempt_id,obs):
     def phys(x):return sa.and_(x.c.market=="KR",x.c.account==identity.account_id,x.c.symbol==symbol)
     older=sa.and_(p.c.action_key==a.c.action_key,p.c.attempt_no<t.c.attempt_no)
     newer=sa.exists(sa.select(1).select_from(l).where(l.c.action_key==a.c.action_key,l.c.attempt_no>t.c.attempt_no))
-    later_real=sa.exists(sa.select(1).select_from(l.join(lr,lr.c.attempt_id==l.c.attempt_id)).where(
-        l.c.action_key==a.c.action_key,l.c.attempt_no>t.c.attempt_no,l.c.client_order_key.is_not(None),l.c.client_order_key!="",
-        l.c.requested_qty>0,lr.c.action_key==a.c.action_key,phys(lr),lr.c.client_key==l.c.client_order_key,
-        lr.c.requested==l.c.requested_qty).correlate(a,t))
     count=sa.select(sa.func.count()).select_from(p).where(older).correlate(a,t).scalar_subquery()
     # Exact same scoped absence predicates as pretrade_no_send_conflict,
     # plus the cross-attempt ACK-client check in KR native TP ledger.
@@ -75,21 +71,21 @@ def claim_for_observation(g,identity,symbol,attempt_id,obs):
     cancel=sa.exists(sa.select(1).select_from(ca.join(ack,ack.c.attempt_id==ca.c.attempt_id)).where(
         ca.c.attempt_id==t.c.attempt_id,ca.c.market=="KR",ca.c.account==identity.account_id,ca.c.trade_date==identity.trade_date,
         ca.c.exchange==obs.exchange,ca.c.filled==qty,ca.c.cancelled==requested-qty,ca.c.cancelled>0,ca.c.proof_digest!="",
-        ca.c.cancel_order_no!="",phys(ack),ack.c.side=="SELL",ack.c.trade_date==identity.trade_date,
+        ca.c.cancel_order_no!="",ca.c.cancel_order_no!=obs.broker_order_no,phys(ack),ack.c.side=="SELL",ack.c.trade_date==identity.trade_date,
         ack.c.exchange==obs.exchange,ack.c.broker_order_no==obs.broker_order_no,ack.c.client_key==obs.client_order_key).correlate(t))
-    active=sa.and_(t.c.attempt_state=="PARTIALLY_FILLED",qty<requested,r.c.terminal.is_(False))
-    terminal=sa.or_(sa.and_(t.c.attempt_state=="FILLED",qty==requested,r.c.terminal.is_(True)),
+    no_cancel=~sa.exists(sa.select(1).select_from(ca).where(ca.c.attempt_id==t.c.attempt_id).correlate(t))
+    active=sa.and_(t.c.attempt_state=="PARTIALLY_FILLED",qty<requested,r.c.terminal.is_(False),no_cancel)
+    terminal=sa.or_(sa.and_(t.c.attempt_state=="FILLED",qty==requested,r.c.terminal.is_(True),no_cancel),
         sa.and_(t.c.attempt_state=="CANCELLED_PARTIAL_FILL",qty<requested,r.c.terminal.is_(True),cancel))
     latest=sa.and_(~newer,count==t.c.attempt_no-1,~invalid,a.c.claim_conflicts==0,a.c.trade_date==identity.trade_date,
         a.c.target_qty==requested,a.c.filled_qty_before_attempt==0,a.c.cumulative_filled_qty==qty,
         a.c.remaining_target_qty==requested-qty,sa.or_(
         sa.and_(active,a.c.active_attempt_id==t.c.attempt_id,a.c.action_state=="PARTIALLY_SATISFIED"),
         sa.and_(terminal,a.c.active_attempt_id.is_(None),a.c.action_state==("SATISFIED" if qty==requested else "PARTIALLY_SATISFIED"))))
-    historical=sa.and_(newer,later_real,terminal,a.c.trade_date>=identity.trade_date)
     return sa.exists(sa.select(1).select_from(a.join(t,t.c.action_key==a.c.action_key).join(r,r.c.attempt_id==t.c.attempt_id)).where(
         a.c.action_key==identity.action_key,a.c.env=="practice",a.c.market=="KR",a.c.account_id==identity.account_id,
         a.c.trading_epoch_id==identity.trading_epoch_id,a.c.strategy_owner=="PB1",a.c.lifecycle_id==identity.lifecycle_id,
         a.c.action==identity.action,a.c.action_instance.is_(None),t.c.attempt_id==attempt_id,t.c.attempt_no>0,t.c.attempt_no<=64,
         t.c.authoritative.is_(True),t.c.client_order_key==obs.client_order_key,t.c.requested_qty==requested,t.c.cumulative_filled_qty==qty,
         phys(r),r.c.action_key==identity.action_key,r.c.client_key==obs.client_order_key,r.c.requested==requested,r.c.filled==qty,
-        r.c.native_economics_mode=="KR_EXACT_CUMULATIVE_V1",sa.or_(latest,historical)))
+        r.c.native_economics_mode=="KR_EXACT_CUMULATIVE_V1",latest))
