@@ -120,21 +120,22 @@ class NativeWriterContention(unittest.TestCase):
         blocked_link=self.reserve(self.claim_for(self.symbols[0],2))
         permit=self.arm(blocked_link)
         entered,release=Event(),Event();fake=FakeTransport(entered=entered,release=release)
-        tls=local();pids={};seen={x:Event() for x in ("send","receipt","reserve")}
+        tls=local();pids={};seen={x:Event() for x in ("send","receipt","reserve","offer")}
         def tag(role,fn,*a,**kw):
             tls.role=role
             try:return fn(*a,**kw)
             finally:tls.role=None
         def listen(conn,cur,stmt,params,ctx,many):
             role=getattr(tls,"role",None)
-            if role in seen and self.g.writer.name in stmt and "FOR UPDATE" in stmt.upper():
+            table=self.rt._inbox.lanes.name if role=="offer" else self.g.writer.name
+            if role in seen and table in stmt and "FOR UPDATE" in stmt.upper():
                 pids[role]=conn.connection.driver_connection.get_backend_pid();seen[role].set()
-        def blocked_by_send(role):
+        def blocked_by(role,blocker):
             self.assertTrue(seen[role].wait(2));end=perf_counter()+1
             while perf_counter()<end:
                 with self.engine.connect() as c:
                     row=c.execute(sa.text("select wait_event_type,pg_blocking_pids(pid) from pg_stat_activity where pid=:pid"),{"pid":pids[role]}).one_or_none()
-                if row and row[0]=="Lock" and pids["send"] in row[1]:return True
+                if row and row[0]=="Lock" and pids[blocker] in row[1]:return True
                 sleep(.005)
             return False
         sa.event.listen(self.engine,"before_cursor_execute",listen)
@@ -150,7 +151,7 @@ class NativeWriterContention(unittest.TestCase):
                     # economic reservation/receipt need the locked writer.
                     t=perf_counter();prepared=self.claim_for(self.symbols[1],3);claim_ms=(perf_counter()-t)*1000
                     t=perf_counter();receipt=pool.submit(tag,"receipt",drain,d,lock_timeout_ms=350)
-                    self.assertTrue(blocked_by_send("receipt"))
+                    self.assertTrue(blocked_by("receipt","send"))
                     with self.assertRaises(sa.exc.DBAPIError) as caught:receipt.result(timeout=2)
                     self.assertEqual("55P03",getattr(caught.exception.orig,"pgcode",None) or getattr(caught.exception.orig,"sqlstate",None))
                     receipt_ms=(perf_counter()-t)*1000
@@ -158,11 +159,22 @@ class NativeWriterContention(unittest.TestCase):
                         self.assertEqual("PENDING",c.execute(sa.select(self.g.receipts.c.state).where(self.g.receipts.c.digest==d)).scalar_one())
                         self.assertEqual(0,c.execute(sa.select(sa.func.count()).select_from(applications)).scalar_one())
                     reserve_wait=pool.submit(tag,"reserve",self.reserve,prepared)
-                    self.assertTrue(blocked_by_send("reserve"))
+                    self.assertTrue(blocked_by("reserve","send"))
                     with self.assertRaises(TimeoutError):reserve_wait.result(timeout=.15)
                     with self.engine.connect() as c:
                         self.assertIsNone(c.execute(sa.select(self.g.reservations.c.attempt_id).where(
                             self.g.reservations.c.attempt_id==prepared[1]["attempt_id"])).scalar_one_or_none())
+                    # The waiting reservation holds the shared advisory lane
+                    # row. A different symbol's next quote blocks on *that*
+                    # backend, forming the observed send→writer→lane chain.
+                    if self.scope.market=="KR":q=kr.quote(self.scope,self.symbols[3],self.now,100,4)
+                    else:
+                        item,_=us.hard_fixture(self.scope,100,symbol=self.symbols[3],cycle="cycle-"+self.symbols[3])
+                        q=replace(item.quote,event=replace(item.event,sequence=4,source_at=self.now,observed_at=self.now))
+                    toffer=perf_counter();offer=pool.submit(tag,"offer",self.rt.offer_quote,q)
+                    self.assertTrue(blocked_by("offer","reserve"))
+                    with self.assertRaises(TimeoutError):offer.result(timeout=.10)
+                    self.assertFalse(offer.done());offer_wait_ms=(perf_counter()-toffer)*1000
                     # Attempt a real rotation with transaction-local lock cap;
                     # it must not cross the in-flight original writer boundary.
                     try:
@@ -178,6 +190,7 @@ class NativeWriterContention(unittest.TestCase):
                 finally:release.set()
                 self.assertEqual("FAKE_ACK_OBSERVED",send.result(timeout=3))
                 sibling=reserve_wait.result(timeout=3)
+                self.assertEqual(("QUEUED",),offer.result(timeout=3))
         finally:sa.event.remove(self.engine,"before_cursor_execute",listen)
         sib_fake=FakeTransport()
         self.assertEqual("FAKE_ACK_OBSERVED",self.rt.dispatch_sell_fake(self.arm(sibling),sib_fake,verified_fresh_quote=True))
@@ -195,6 +208,7 @@ class NativeWriterContention(unittest.TestCase):
         self.assertEqual(3,len(set(fake.requests+sib_fake.requests+prior_fake.requests)))
         print("V4_NATIVE_WRITER_PHYSICAL_CONTENTION",dict(n=n,market=self.scope.market,claim_ms=claim_ms,
             receipt_lock_timeout_ms=receipt_ms,blocked_window_ms=wait_ms,actual_pg_blocker=True,
+            actual_lane_chain=True,offer_lock_wait_ms=offer_wait_ms,offer_before_release=0,offer_after_release=1,
             sibling_reserve_before_release=0,receipt_apply_before_release=0,rotation_before_release=0,
             after_release_sibling_send=1,after_release_receipt_qty=4,fake_orders=3,duplicate=0))
     def test_kr_native_blocked_transport_account_writer(self):
