@@ -4641,18 +4641,49 @@ def update_us_soft_stop_risk_state_atomic(
     with engine.begin() as conn:
         _ensure_us_position_risk_state_table(conn)
         locked_scope = None
+        identity = None
         if hwm_position is not None and hwm_entry_price is not None:
-            from trader.us.atomic_hwm_noop import lock_current_epoch_for_noop
-            locked_scope = lock_current_epoch_for_noop(conn, hwm_position)
-        epoch = (locked_scope[0] if locked_scope is not None
-                 else _active_us_epoch(conn, required=True))
-        if not epoch:
-            raise RuntimeError("US_SOFT_STOP_DURABLE_EPOCH_UNVERIFIED")
-        result = conn.execute(text("""
-            INSERT INTO us_position_risk_state AS old
-                (trading_epoch_id, trade_date, symbol, soft_stop_breach_count,
-                 first_soft_stop_seen_at, last_soft_stop_seen_at,
-                 lowest_price_since_breach, last_price, last_pnl_pct, state, updated_at)
+            from trader.us.atomic_hwm_noop import canonical_hwm_identity
+            identity = canonical_hwm_identity(hwm_position)
+        params = {"td": trade_date, "symbol": sym, "breached": breached,
+                  "at": observed, "price": float(current_price),
+                  "pnl": float(pnl_pct), "revision": revision}
+        if identity is not None:
+            # Preserve the explicit schema error from the canonical path.
+            # The ACTIVE projection and UPSERT now share a single statement;
+            # row locks still survive through committed HWM witness creation.
+            if not sa.inspect(conn).has_table("trading_epochs"):
+                raise RuntimeError("US_ATOMIC_HWM_ACTIVE_EPOCH_TABLE_MISSING")
+            prefix = """
+                WITH active AS MATERIALIZED (
+                    SELECT trading_epoch_id FROM trading_epochs
+                     WHERE env=:env AND account_id=:account AND status='ACTIVE'
+                     ORDER BY started_at DESC, created_at DESC LIMIT 2 FOR SHARE
+                ), eligible_epoch AS (
+                    SELECT MIN(trading_epoch_id) AS epoch, COUNT(*) AS active_count
+                      FROM active
+                ), persisted AS (
+            """
+            value_clause = """
+            SELECT epoch, CAST(:td AS date), CAST(:symbol AS text), CASE WHEN :breached THEN 1 ELSE 0 END,
+                    CASE WHEN :breached THEN CAST(:at AS timestamptz) ELSE NULL END,
+                    CASE WHEN :breached THEN CAST(:at AS timestamptz) ELSE NULL END,
+                    CASE WHEN :breached THEN :price ELSE NULL END,
+                    :price, :pnl, CASE WHEN :revision <> '' THEN
+                      jsonb_build_object('soft_stop_policy_revision', CAST(:revision AS text))
+                      ELSE '{}'::jsonb END, NOW() FROM eligible_epoch WHERE active_count=1
+            """
+            suffix = """
+                ) SELECT persisted.*, eligible_epoch.active_count
+                    FROM eligible_epoch LEFT JOIN persisted ON TRUE
+            """
+            params.update({"env": "practice", "account": identity["account_id"]})
+        else:
+            epoch = _active_us_epoch(conn, required=True)
+            if not epoch:
+                raise RuntimeError("US_SOFT_STOP_DURABLE_EPOCH_UNVERIFIED")
+            prefix = suffix = ""
+            value_clause = """
             VALUES (:epoch, :td, :symbol, CASE WHEN :breached THEN 1 ELSE 0 END,
                     CASE WHEN :breached THEN CAST(:at AS timestamptz) ELSE NULL END,
                     CASE WHEN :breached THEN CAST(:at AS timestamptz) ELSE NULL END,
@@ -4660,6 +4691,15 @@ def update_us_soft_stop_risk_state_atomic(
                     :price, :pnl, CASE WHEN :revision <> '' THEN
                       jsonb_build_object('soft_stop_policy_revision', CAST(:revision AS text))
                       ELSE '{}'::jsonb END, NOW())
+            """
+            params["epoch"] = str(epoch)
+        result = conn.execute(text(prefix + """
+            INSERT INTO us_position_risk_state AS old
+                (trading_epoch_id, trade_date, symbol, soft_stop_breach_count,
+                 first_soft_stop_seen_at, last_soft_stop_seen_at,
+                 lowest_price_since_breach, last_price, last_pnl_pct, state, updated_at)
+        """ + value_clause + """
+
             ON CONFLICT (trading_epoch_id, trade_date, symbol) DO UPDATE SET
                 soft_stop_breach_count = CASE WHEN NOT :breached THEN 0
                     WHEN :revision <> '' AND COALESCE(old.state->>'soft_stop_policy_revision','') <> :revision THEN 1
@@ -4677,10 +4717,14 @@ def update_us_soft_stop_risk_state_atomic(
                     ELSE '{}'::jsonb END,
                 updated_at = NOW()
             RETURNING *
-        """), {"epoch": str(epoch), "td": trade_date, "symbol": sym,
-                 "breached": breached, "at": observed, "price": float(current_price),
-                 "pnl": float(pnl_pct), "revision": revision}).mappings().one()
+
+        """ + suffix), params).mappings().one()
         saved = dict(result)
+        if identity is not None:
+            if saved.pop("active_count") != 1 or not saved.get("trading_epoch_id"):
+                raise RuntimeError("US_ATOMIC_HWM_ACTIVE_EPOCH_UNVERIFIED")
+            epoch = str(saved["trading_epoch_id"])
+            locked_scope = (epoch, identity if epoch == identity["trading_epoch_id"] else None)
         committed = CommittedUSRiskState({
             **_normalize_risk_state(sym, trade_date, saved),
             "trading_epoch_id": str(epoch),
