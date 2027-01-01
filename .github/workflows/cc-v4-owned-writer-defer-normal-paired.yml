@@ -46,7 +46,7 @@ jobs:
           test "$(git rev-parse HEAD:trader/compact_core_v4/isolated_us_session_driver.py)" = 733b7e73039faab112396a8298754410488b61c7
           test "$(git rev-parse HEAD:trader/compact_core_v4/owned_writer_defer.py)" = f879863af53376e4486e87d365986c459707d23e
           test "$(git rev-parse HEAD:trader/compact_core_v4/decision_reservation_handoff.py)" = 72f2700428ba291886e440b04a1c392a33b3eead
-          test "$(git rev-parse HEAD:validation/cc_v4_owned_writer_defer_normal_pair.py)" = 30d23a0800ad469bd2406f20d0d516dcc1647b45
+          test "$(git rev-parse HEAD:validation/cc_v4_owned_writer_defer_normal_pair.py)" = 7fecb3462b0c3427696a00cf67eeda399424198d
           git worktree add --detach "$RUNNER_TEMP/stage-a-pair-old" "$OLD"
           git -C "$RUNNER_TEMP/stage-a-pair-old" diff --exit-code HEAD -- trader migrations tests
       - name: Actual original native HOLD/SELL/receipt and restart, five alternating pairs
@@ -84,9 +84,9 @@ jobs:
               return dict(mean=statistics.mean(xs),p50=statistics.median(xs),p95=xs[math.ceil(.95*len(xs))-1],max=xs[-1],samples=len(xs))
           for m in ("US","KR"):
               a=[r[m] for r in left];b=[r[m] for r in right]
-              for phase in ("hold","sell","hold_wall","sell_wall","hold_attempt","sell_attempt","all_execute_total","signal","elapsed"):
-                  x=stats([r[phase] for r in a] if phase in ("elapsed","all_execute_total") else [v for r in a for v in r[phase]])
-                  y=stats([r[phase] for r in b] if phase in ("elapsed","all_execute_total") else [v for r in b for v in r[phase]])
+              for phase in ("hold","sell","hold_wall","sell_wall","hold_attempt","sell_attempt","all_execute_inclusive_work_ms","signal","elapsed"):
+                  x=stats([r[phase] for r in a] if phase in ("elapsed","all_execute_inclusive_work_ms") else [v for r in a for v in r[phase]])
+                  y=stats([r[phase] for r in b] if phase in ("elapsed","all_execute_inclusive_work_ms") else [v for r in b for v in r[phase]])
                   assert x["samples"]==y["samples"]
                   ok=y["mean"]<=x["mean"] and y["p95"]<=x["p95"];passed=passed and ok
                   print("OWNED_STAGE_A_PAIRED_RESULT",dict(market=m,n=n,phase=phase,old=x,new=y,

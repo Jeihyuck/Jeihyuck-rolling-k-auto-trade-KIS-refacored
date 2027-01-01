@@ -30,12 +30,17 @@ for cls,name in ((OwnedDriverTest,"test_owned_native_workers_with_blocked_stage4
     case=cls(name);seen=[];guard=Lock()
     fn=driver._IsolatedOwnedProtectionDriver._execute
     def measured(owner,claim,*args,**kwargs):
-        start=perf_counter()
-        status=fn(owner,claim,*args,**kwargs)
-        ended=perf_counter()
-        if claim.lane is Lane.PB1_PROTECTION:
-            with guard:seen.append((claim.item.event.symbol,claim.identity,status,(ended-start)*1000,start,ended))
-        return status
+        start=perf_counter();status="UNRETURNED"
+        try:
+            status=fn(owner,claim,*args,**kwargs)
+            return status
+        except BaseException as exc:
+            status="EXCEPTION:"+type(exc).__name__
+            raise
+        finally:
+            ended=perf_counter()
+            if claim.lane is Lane.PB1_PROTECTION:
+                with guard:seen.append((claim.item.event.symbol,claim.identity,status,(ended-start)*1000,start,ended))
     start=perf_counter()
     with patch.object(driver._IsolatedOwnedProtectionDriver,"_execute",measured):
         r=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([case]))
@@ -62,6 +67,6 @@ for cls,name in ((OwnedDriverTest,"test_owned_native_workers_with_blocked_stage4
     print("OWNED_STAGE_A_NORMAL_PAIR",dict(market="US" if cls is OwnedDriverTest else "KR",n=n,
         hold=[x[3] for x in holds],sell=[x[3] for x in sells],elapsed=elapsed,signal=case.signal_ms,
         hold_wall=hold_wall,hold_attempt=hold_attempt,sell_wall=sell_wall,sell_attempt=sell_attempt,
-        all_execute_total=sum(x[3] for x in seen),all_attempts=[dict(symbol=x[0],event=x[1],status=x[2],ms=x[3]) for x in seen],
+        all_execute_inclusive_work_ms=sum(x[3] for x in seen),all_attempts=[dict(symbol=x[0],event=x[1],status=x[2],ms=x[3]) for x in seen],
         defer_status=[x[2] for x in seen if "WRITER_DEFER" in x[2]],orders=n,duplicate=0),flush=True)
 assert not failed
