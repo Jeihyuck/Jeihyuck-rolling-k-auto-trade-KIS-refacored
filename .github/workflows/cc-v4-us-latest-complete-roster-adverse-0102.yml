@@ -1,0 +1,91 @@
+name: US latest complete roster lower or omitted current-source baseline (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-us-latest-complete-roster-adverse-0102"]
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+        phase: [reserve,arm,send,after-handoff]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact approved original US source and order gate
+        run: |
+          set -euo pipefail
+          git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts
+          test "$(git hash-object validation/test_us_latest_complete_roster_adverse_0102.py)" = 7b569ab1fb0c4ccfa26b8a38fefc0d0397cc0a75
+          test "$(git hash-object trader/compact_core_v4/balance_poll.py)" = 5cdc29b2ba2c5efd1d5b04f010524c174c2e5138
+          test "$(git hash-object trader/compact_core_v4/balance_custody_evidence.py)" = e80df891861a8736694d08839093ad9cbed59114
+          test "$(git hash-object trader/compact_core_v4/custody_refresh.py)" = 49d976af35ea03e782f0eb2c49931e8597cf859f
+          test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = ef880405bdcae2e2d039238459074cd029978af9
+          test "$(git hash-object trader/compact_core_v4/preio_fence.py)" = c3e823a3049132eea54d71b46b63138cefff76b1
+          test "$(git hash-object trader/compact_core_v4/decision_reservation_handoff.py)" = d3eec09a685d3b22bf03e6dd334fb5f1c48b9b59
+          test "$(git hash-object trader/compact_core_v4/us_session_runtime.py)" = c24857f22415ee11fbaafdec79bb002fabdb6dd5
+          test "$(git hash-object trader/compact_core_v4/recovery_sources.py)" = 29ea0c9fb2c186e75fe160ce281a0f5c4c598871
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_protection_gate.py)" = 8e2f149358faeae720c2d72eed10f246d5f9df76
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_lifecycle.py)" = a61a5f48010c98e1485a021ae50fd119c27a7543
+          test "$(git hash-object tests/compact_core_v4_db/test_balance_poll.py)" = 709749436427070492dd9dc0b005e2663100e33f
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Actual native hard-stop boundaries with lower and omitted latest source
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/mutation-run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.IPv4Address(addr)
+                      assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          from test_us_latest_complete_roster_adverse_0102 import USLatestRosterBaseline
+          for mode in ("same","orderable-lower","holding-lower","omitted","unrelated-lower"):
+              os.environ["US_LATEST_ROSTER_MODE"]=mode
+              reset_disposable()
+              result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([USLatestRosterBaseline("test_original_complete_roster")]))
+              assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          PY
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/validation" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_SEND_BLOCK_LOAD="${{ matrix.load }}" US_LATEST_ROSTER_PHASE="${{ matrix.phase }}" python -B "$RUNNER_TEMP/mutation-run.py" | tee "$RUNNER_TEMP/roster.log"
+          python - "$RUNNER_TEMP/roster.log" "${{ matrix.load }}" "${{ matrix.phase }}" <<'PY'
+          import json,sys
+          rows=[json.loads(x.split("US_LATEST_ROSTER_BASELINE ",1)[1]) for x in open(sys.argv[1]) if "US_LATEST_ROSTER_BASELINE {" in x]
+          assert len(rows)==5
+          n=int(sys.argv[2]);phase=sys.argv[3]
+          assert all(r["n"]==n and r["phase"]==phase and r["candidates"]==8 and r["source_callbacks"]==1
+              and r["healthy_fake"]==1 and r["duplicate"]==r["ack"]==r["receipt"]==r["economic_applied"]==0
+              and r["cash_unchanged"] and r["reopen_exact"] and not r["auth"] for r in rows)
+          assert {r["mode"] for r in rows}=={"same","orderable-lower","holding-lower","omitted","unrelated-lower"}
+          print("US_LATEST_ROSTER_SUMMARY "+json.dumps(dict(n=n,phase=phase,rows=rows)),flush=True)
+          PY
