@@ -1,0 +1,124 @@
+name: KR KODEX native custody and lagging PB1 mirror baseline (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-kr-kodex-mirror-prefix-baseline-0102"]
+permissions:
+  contents: read
+jobs:
+  original-and-v4:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      original-postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: kr_custody_projection
+        ports: [55441:5432]
+        options: >-
+          --health-cmd "pg_isready -U fixture -d kr_custody_projection"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original and approved source, disposable PG
+        run: |
+          set -euo pipefail
+          test -z "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests)"
+          git worktree add --detach "$RUNNER_TEMP/da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git -C "$RUNNER_TEMP/da" hash-object tests/kr/test_kr_infinite_readonly_projection.py)" = ed48fe047b65b0e92f7578ffd2c7b22b77d02be4
+          test "$(git -C "$RUNNER_TEMP/da" hash-object tests/kr/test_kr_kodex_close_write_boundary.py)" = 60fa3e55ffa4f90b8dc59723086af0f10774c5ef
+          test "$(git -C "$RUNNER_TEMP/da" hash-object trader/kr/infinite/readonly_custody_projection.py)" = a3741d1044e15adbe413aaf847659acc25266671
+          test "$(git -C "$RUNNER_TEMP/da" hash-object trader/kr/infinite/pb1_write_boundary.py)" = a0df33a7d63310d821a7b6180d242249f41a711b
+          test "$(git -C "$RUNNER_TEMP/da" hash-object scripts/generate_portfolio_pnl_report.py)" = a58fb07073cbf28927bb18e4b2f3b481fd724406
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_infinite_add.py)" = 0a15a0226debb25f61ec5e778c02718dda8d38b4
+          test "$(git hash-object trader/compact_core_v4/holding_ownership.py)" = fc9b547b965a52d40567ba980c8d91f25e5b1b76
+          test "$(git hash-object trader/compact_core_v4/kr_infinite_unit_state.py)" = 1f1aff59fcb4e677fe914ed2923d21acd19b380b
+          python -m pip install -r "$RUNNER_TEMP/da/requirements.txt"
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 pytest
+          mkdir -p "$RUNNER_TEMP/timestamp-font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/timestamp-font" python -c 'import matplotlib.font_manager'
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          c=psycopg2.connect(host="127.0.0.1",port=55441,user="fixture",password="fixture",dbname="kr_custody_projection")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="kr_custody_projection" and user=="fixture" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname=\'public\'");assert cur.fetchall()==[]
+          c.close()
+          PY
+      - name: Original actual native-shaped KODEX projection and close writer controls
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/da"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" MPLCONFIGDIR="$RUNNER_TEMP/timestamp-font" PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 GITHUB_ACTIONS=true KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 KR_CUSTODY_PROJECTION_TEST_PG=1 python -B - <<'PY'
+          import sys,os,pytest,json
+          def guard(event,args):
+              if event in {"socket.connect","socket.connect_ex","socket.getaddrinfo"}:
+                  if not ((event=="socket.getaddrinfo" and args[0]=="127.0.0.1") or
+                          (event in {"socket.connect","socket.connect_ex"} and args[1]==("127.0.0.1",55441))):
+                      raise RuntimeError("External socket blocked")
+              if event in {"socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("NO_EXTERNAL_IO")
+          sys.addaudithook(guard)
+          rc=pytest.main(["-q","tests/kr/test_kr_infinite_readonly_projection.py","tests/kr/test_kr_kodex_close_write_boundary.py",
+              "--junitxml="+os.environ["HOME"]+"/kr779-original.xml"])
+          if rc:raise SystemExit(rc)
+          from tests.kr.test_kr_infinite_readonly_projection import fixture_db,seed,snapshot,project,ACCOUNT,EPOCH,CYCLE,NOW
+          with fixture_db() as e:
+              seed(e,6);before=project(e,6);seed(e,7);after=project(e,7)
+              assert after==project(e,7)
+              h=after["common_readonly_holding"]
+              assert before["common_readonly_holding"]["qty"]==79 and h["qty"]==92 and h["mirror_qty"]==79
+              assert h["mirror_is_lagging_prefix"] and h["physical_custody_count"]==1 and not h["order_authorization"] and not h["pb1_economic_write"]
+              assert after["status"]=="BLOCKED" and after["updated_rows"]==0
+              with open(os.environ["HOME"]+"/kr779-source.json","w") as fd:
+                  json.dump(dict(account=ACCOUNT,epoch=EPOCH,cycle=CYCLE,date=NOW.date().isoformat(),
+                      before_qty=before["common_readonly_holding"]["qty"],after_qty=h["qty"],mirror_qty=h["mirror_qty"],
+                      lagging_prefix=h["mirror_is_lagging_prefix"],physical_count=h["physical_custody_count"],
+                      status_reason=after["reason"],raw=snapshot(7)),fd,sort_keys=True)
+          PY
+          python - "$RUNNER_TEMP/kr779-original.xml" <<'PY'
+          import xml.etree.ElementTree as E,sys
+          c=E.parse(sys.argv[1]).findall(".//testcase")
+          assert len(c)==10 and all(not any(x.find(n) is not None for n in ("failure","error","skipped")) for x in c)
+          print("KR779_DA_ORIGINAL",10,"actual original synthetic 79→92 projection+scope and close writer controls")
+          PY
+          test -z "$(git diff HEAD -- trader migrations tests scripts)"
+      - name: Actual current native ADD lifecycle and read-only mirror comparison
+        run: |
+          set -euo pipefail
+          for pg in 0 1; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" MPLCONFIGDIR="$RUNNER_TEMP/timestamp-font" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG="$pg" KR779_SOURCE_FILE="$RUNNER_TEMP/kr779-source.json" python -B validation/cc_v4_kr_kodex_mirror_prefix_baseline.py Baseline.test_actual_native_original_and_stale_mirror | tee -a "$RUNNER_TEMP/kr779.log"
+          done
+          python - "$RUNNER_TEMP/kr779.log" <<'PY'
+          import json,sys
+          rows=[json.loads(l.split("KR779_V4_BASELINE ",1)[1]) for l in open(sys.argv[1]) if l.startswith("KR779_V4_BASELINE ")]
+          assert len(rows)==2 and {x["backend"] for x in rows}=={"sqlite","postgresql"}
+          assert all(x["da_same_input"]==[79,92] and x["da_stale_block"]=="UNPROVEN_OWNERSHIP_MIRROR" and x["v4_actual_first"]==[66,80] and x["v4_actual_second"]==85 and x["second_current_custody_unproven"] and x["prior_bootstrap_prefix_unproven"] and x["read_only"] and x["actual_orders"]==x["network"]==x["duplicate"]==0 and x["no_authority"] for x in rows)
+          print("KR779_ACTUAL",len(rows),"same original synthetic numeric comparison, separate actual native V4 66→80→85, conservative no authority")
+          PY
+          test -z "$(git diff HEAD -- trader migrations tests scripts)"
