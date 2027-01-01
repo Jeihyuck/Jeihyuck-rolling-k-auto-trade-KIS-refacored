@@ -1,0 +1,40 @@
+name: DA protective native delay consumer (validation only)
+on:
+  push:
+    branches: ["validation-da-us-protective-native-delay-consumer-0102"]
+permissions:
+  contents: read
+jobs:
+  native-consumer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original native and protective consumer paths
+        run: |
+          set -euo pipefail
+          test -z "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests scripts migrations)"
+          root="$RUNNER_TEMP/da"
+          git worktree add --detach "$root" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git hash-object "$root/trader/us/runner/protective_entry_interrupt.py")" = 54b4a23d321930a5c3023790847492154ff52971
+          test "$(git hash-object "$root/trader/us/runner/trade_tick_runner.py")" = 144afebb3e196ebcd783f40f251fe4cc3d183373
+          test "$(git hash-object "$root/trader/us/entry_exit_contract.py")" = d84e58e89c664e0176ad42c8dfa7757e8afb7fd7
+          test "$(git hash-object "$root/trader/us/execution/order_router.py")" = 05997f00292c978b0b4d6770c4ff1d068ea8f05d
+          test "$(git hash-object "$root/trader/us/pb1/us_exit_engine.py")" = 250ba4c1ae2e6dab5bcb4bef108dfb9127020236
+          test "$(git hash-object "$root/tests/us/test_us400_protective_entry_interrupt.py")" = 9d0602535faecae2a33ba318f5294ff6b9a1e3bb
+          test "$(git hash-object "$root/trader/marketdata/kis_ws_price.py")" = e838ccc72c158ba8cddf2b35cd01c91ed795d8c6
+          test "$(git hash-object "$root/trader/marketdata/us_ws_collector.py")" = c1cc484a67336080b6899a3d3300a9f5f41c09d6
+          test "$(git hash-object "$root/tests/us/test_us_20261229_ws_pair_miss_evidence.py")" = 2a0f1c9ff8c940c6cc2e1fbcbbcb4b1df324daf1
+          test "$(git hash-object "$root/tests/us/test_us_native_ws_source_clock_20261231.py")" = 2a5c3c70f281f0d0a7336ec93452c82e352852c9
+          python -m pip install -r "$root/requirements.txt"
+          python -m pip install pytest SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+          fixture="$PWD/validation/test_da_us_protective_native_delay_consumer_0102.py"
+          (cd "$root"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$root:$root/tests/us" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 PYTHON_DOTENV_DISABLED=1 US_SWING_EXIT_MODE=V3_ACTIVE_PRACTICE US_SWING_V3_DEPLOY_APPROVED=1 python -B "$fixture") | tee "$RUNNER_TEMP/consumer.log"
+          test "$(grep -c '^DA400_NATIVE_DELAY_CONSUMER ' "$RUNNER_TEMP/consumer.log")" = 10
+          (cd "$root"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$root:$root/tests/us" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 PYTHON_DOTENV_DISABLED=1 python -m pytest -q tests/us/test_us400_protective_entry_interrupt.py tests/us/test_us_native_ws_source_clock_20261231.py)
