@@ -23,7 +23,7 @@ Canonical exact run53199883815 completed FAILURE; source workload 5/10/15 held s
 |v4|10|coherent_overlap|250.206→231.905|406.246→329.448|213.299→214.815|216.615→225.759|FAIL|
 |v4|15|clean|227.676→278.569|234.449→745.158|222.568→224.328|229.260→248.978|FAIL|
 |v4|15|coherent_overlap|236.372→235.911|247.132→244.477|230.202→230.023|239.454→238.828|PASS|
-DA5 only full load PASS. DA10/15 and V4 all loads FAIL. Actual safety outcome material (prior real formula two-completed false→true under corrupted synthetic source); timing regression separately recorded, no speed claim or selective rerun. HOLD both exact product branches under current criteria, no PR. Full stock separate e68472bdb1dabb9d3665acd0f2f91c01a487452a /53199953094 pending at this observation. Prior actual old fake source and policy formulas remain unchanged in approved d232/206e.
+DA5 only full load PASS. DA10/15 and V4 all loads FAIL. Actual safety outcome material (prior real formula two-completed false→true under corrupted synthetic source); timing regression separately recorded, no speed claim or selective rerun. HOLD both exact product branches under current criteria, no PR. Full stock separate e68472bdb1dabb9d3665acd0f2f91c01a487452a /53199953094 completed SUCCESS, exact job164744580016: SQLite758 (730+28 original guarded skips) 123.676s, PG758 (739+19 original guarded skips) 248.009s, wire5 0.388s. Stock does not waive earlier strict source performance failures. Prior actual old fake source and policy formulas remain unchanged in approved d232/206e.
 
 ## Raw timing
 ```json
