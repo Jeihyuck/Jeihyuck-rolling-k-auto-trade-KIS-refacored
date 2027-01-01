@@ -46,6 +46,7 @@ jobs:
               assert subprocess.check_output(["git","hash-object",p["path"]],cwd=d,text=True).strip()==p["blob"],p
           PY
           python -m pip install -r "$RUNNER_TEMP/tqqq705-da/requirements.txt"
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
           mkdir -p "$RUNNER_TEMP/tqqq705-font"
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/tqqq705-font" python -c 'import matplotlib.font_manager'
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
