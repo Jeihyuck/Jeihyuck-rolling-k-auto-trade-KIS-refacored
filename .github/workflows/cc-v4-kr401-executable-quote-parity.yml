@@ -1,0 +1,52 @@
+name: KR401 actual isolated executable-quote availability parity baseline
+on:
+  push:
+    branches: ["validation-cc-v4-kr401-executable-quote-parity-0101"]
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original source and no product delta
+        run: |
+          set -euo pipefail
+          DA=206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          V4=d232515e7375610fc4e94e9bcbdd788dbb818827
+          test -z "$(git diff --name-only "$V4" HEAD -- trader migrations tests)"
+          git worktree add --detach "$RUNNER_TEMP/kr401-da" "$DA"
+          git worktree add --detach "$RUNNER_TEMP/kr401-v4" "$V4"
+          python - "$GITHUB_WORKSPACE/validation/cc_v4_kr401_executable_quote_parity.json" "$RUNNER_TEMP" <<'PY'
+          import json,subprocess,sys
+          from pathlib import Path
+          m=json.load(open(sys.argv[1]));root=Path(sys.argv[2])
+          assert m["synthetic"] and not m["order_authority"] and len(m["source_pins"])==19
+          for p in m["source_pins"]:
+              d=root/("kr401-"+p["tree"])
+              assert subprocess.check_output(["git","rev-parse","HEAD"],cwd=d,text=True).strip()==m[p["tree"]]
+              assert subprocess.check_output(["git","hash-object",p["path"]],cwd=d,text=True).strip()==p["blob"],p
+          PY
+          python -m pip install -r "$RUNNER_TEMP/kr401-da/requirements.txt"
+          mkdir -p "$RUNNER_TEMP/kr401-font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/kr401-font" python -c 'import matplotlib.font_manager'
+      - name: Actual original DA selected quote and native V4 read-only denial
+        run: |
+          set -euo pipefail
+          SCRIPT="$GITHUB_WORKSPACE/validation/cc_v4_kr401_executable_quote_parity.py"
+          OUT="$RUNNER_TEMP/kr401-observed.json"
+          cd "$RUNNER_TEMP/kr401-da"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" RUNNER_TEMP="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/kr401-font" TRADER_RUNTIME_DIR="$RUNNER_TEMP/kr401-da-runtime" PYTHONPATH="$PWD" GITHUB_ACTIONS=true PYTHON_DOTENV_DISABLED=1 KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 NO_TRADE=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 OFFLINE_MODE=1 python -B "$SCRIPT" da "$OUT" | tee "$RUNNER_TEMP/kr401-da.log"
+          grep '^KR401_DA ' "$RUNNER_TEMP/kr401-da.log"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          cd "$RUNNER_TEMP/kr401-v4"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" RUNNER_TEMP="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/kr401-font" PYTHONPATH="$PWD" GITHUB_ACTIONS=true PYTHON_DOTENV_DISABLED=1 KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 NO_TRADE=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 OFFLINE_MODE=1 python -B "$SCRIPT" v4 "$OUT" | tee "$RUNNER_TEMP/kr401-v4.log"
+          grep '^KR401_V4 ' "$RUNNER_TEMP/kr401-v4.log"
+          test -z "$(git status --porcelain --untracked-files=no)"
