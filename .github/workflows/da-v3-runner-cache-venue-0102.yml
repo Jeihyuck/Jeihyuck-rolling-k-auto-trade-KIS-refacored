@@ -1,0 +1,51 @@
+name: DA V3 Runner cache venue native consumer baseline (validation only)
+on:
+  push:
+    branches: ["validation-da-v3-runner-cache-venue-0102"]
+permissions:
+  contents: read
+jobs:
+  original-source-and-consumer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original source / consumer and current V4 cache feature
+        run: |
+          set -euo pipefail
+          test -z "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts)"
+          da="$RUNNER_TEMP/da"
+          v4="$PWD"
+          git worktree add --detach "$da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git hash-object validation/test_us_native_daily_pager_conflicts_0102.py)" = b28f014acaccafde3d018d1f022a68d52808895a
+          test "$(git hash-object "$da/trader/us/execution/kis_us_client.py")" = eb5e015fbeb40570a34afa7f9152f97280985a76
+          test "$(git hash-object "$da/trader/us/execution/kis_us_registry.py")" = 2cfa38b204e41c4ccdaba546c6a66a3b6af90486
+          test "$(git hash-object "$da/trader/us/pb1/v3_atr_readonly_cache.py")" = 321c84f4c08838bff9a033c5f1c268d8db357163
+          test "$(git hash-object "$da/trader/us/pb1/swing_runner_exit_v3.py")" = 7ea715c2efb8ec3cf7eb4d7ce921a43b9375d7f7
+          test "$(git hash-object "$da/scripts/us_prewarm_v3_atr_readonly.py")" = 83d9a0aa7ab97fc444e7af1146fdf49b8e8768a6
+          test "$(git hash-object "$da/trader/us/data_provider.py")" = ec198436df380983a2519def9ca1f1e05a800b4c
+          test "$(git hash-object "$da/tests/us/test_us_v3_atr_readonly_cache_20261105.py")" = b34c4af1703791403de793fa21d43f819970d4db
+          test "$(git hash-object "$da/tests/us/test_us_swing_runner_v3_20261105.py")" = f475f104f4009e359942efa50597b39426021ba0
+          test "$(git hash-object "$da/trader/us/entry_exit_contract.py")" = d84e58e89c664e0176ad42c8dfa7757e8afb7fd7
+          test "$(git hash-object "$da/trader/us/execution/v3_stage_truth.py")" = 3e90c53231a1f549cdc409eada555d1118dfd4aa
+          test "$(git hash-object "$da/tests/us/test_us_v3_stage_truth_20261105.py")" = 8b903b0043c9fe696cef93b12cb063d7e46bda09
+          test "$(git hash-object "$v4/trader/compact_core_v4/us_runner_daily.py")" = 0e8ac03cfca4a4e9b8dd1764b10cfa951f1a0720
+          test "$(git hash-object "$v4/trader/us/pb1/swing_runner_exit_v3.py")" = 7ea715c2efb8ec3cf7eb4d7ce921a43b9375d7f7
+          python -m pip install -r "$da/requirements.txt"
+          python -m pip install pytest SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+          root="$da"
+          (cd "$root"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$root:$root/tests/us" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 PYTHON_DOTENV_DISABLED=1 US_SWING_EXIT_MODE=V3_ACTIVE_PRACTICE US_SWING_V3_DEPLOY_APPROVED=1 python -B "$v4/validation/test_da_v3_runner_cache_venue_0102.py" "$RUNNER_TEMP/venue.json") | tee "$RUNNER_TEMP/da.log"
+          test "$(grep -c '^DA_RUNNER_CACHE_VENUE ' "$RUNNER_TEMP/da.log")" = 9
+          test "$(grep -c '^DA_RUNNER_ROSTER_VENUE ' "$RUNNER_TEMP/da.log")" = 2
+          root="$v4"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$root:$root/tests/us" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 PYTHON_DOTENV_DISABLED=1 US_SWING_EXIT_MODE=V3_ACTIVE_PRACTICE US_SWING_V3_DEPLOY_APPROVED=1 python -B "$v4/validation/test_v4_v3_runner_cache_venue_0102.py" "$RUNNER_TEMP/venue.json" | tee "$RUNNER_TEMP/v4.log"
+          test "$(grep -c '^V4_RUNNER_CACHE_VENUE ' "$RUNNER_TEMP/v4.log")" = 18
+          test "$(grep -c '^V4_RUNNER_UNTRUSTED_MATCH ' "$RUNNER_TEMP/v4.log")" = 1
+          root="$da"
+          (cd "$root"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$root:$root/tests/us" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 PYTHON_DOTENV_DISABLED=1 python -m pytest -q tests/us/test_us_v3_atr_readonly_cache_20261105.py tests/us/test_us_swing_runner_v3_20261105.py tests/us/test_us_v3_stage_truth_20261105.py)
