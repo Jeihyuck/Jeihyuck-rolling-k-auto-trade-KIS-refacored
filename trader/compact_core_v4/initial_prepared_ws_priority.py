@@ -94,7 +94,14 @@ def _read_current(runtime,supervisor):
             # Optional startup read must not wait indefinitely on a SQL
             # statement/DDL; no account writer lock, never change global policy.
             db.exec_driver_sql("SET TRANSACTION READ ONLY")
-            db.exec_driver_sql("SELECT set_config('statement_timeout','75ms',true),set_config('lock_timeout','25ms',true)")
+            # Preserve any already configured tighter connection cap.
+            db.exec_driver_sql("""SELECT
+                set_config('statement_timeout', (SELECT
+                    CASE WHEN setting::int>0 THEN LEAST(setting::int,75) ELSE 75 END
+                    FROM pg_settings WHERE name='statement_timeout')::text || 'ms', true),
+                set_config('lock_timeout', (SELECT
+                    CASE WHEN setting::int>0 THEN LEAST(setting::int,25) ELSE 25 END
+                    FROM pg_settings WHERE name='lock_timeout')::text || 'ms', true)""")
             rows=db.execute(stmt).mappings().all()
         now=clock();end_mono=monotonic()
         if (end_mono<start_mono or not _aware(now) or now<started or now.astimezone(NY).date()!=scope.trading_date

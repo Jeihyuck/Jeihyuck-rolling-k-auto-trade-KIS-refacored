@@ -113,7 +113,7 @@ def run(name):
         original_hint=NativeSubscriptionPump.prioritize_holdings
         original_start=IsolatedNativeSocketSupervisor.start
         original_apply=priority.apply_first_prepared_priority
-        hits=[];current_source=[]
+        hits=[];current_source=[];source_settings=[];source_errors=[]
         def read(rt,s):
             result=original_read(rt,s);counts.append(result is not None)
             if name=="final-expiry" and len(counts)==2:c.now+=timedelta(seconds=31)
@@ -147,17 +147,33 @@ def run(name):
                 s.transport.incoming.append(wire.ack(key))
                 assert b.receive_step(received_at=c.now,now_mono=.1).ingress_status=="ACK"
             return original_apply(rt,s,b,**kw)
+        def configure_tighter_source(conn,cursor,sql,params,context,many):
+            if name in ("source-tight-statement","source-tight-lock") and sql.strip()=="SET TRANSACTION READ ONLY":
+                conn.exec_driver_sql("SET LOCAL statement_timeout='40ms'")
+                conn.exec_driver_sql("SET LOCAL lock_timeout='10ms'")
         def fail_stmt(conn,cursor,sql,params,context,many):
             if name=="db-fault" and "set_config('statement_timeout'" in sql:raise RuntimeError("isolated optional source unavailable")
+            if name in ("source-tight-statement","source-tight-lock") and "SELECT cc_v4_iso_writer.epoch" in sql:
+                source_settings.append((conn.exec_driver_sql("SHOW statement_timeout").scalar_one(),
+                    conn.exec_driver_sql("SHOW lock_timeout").scalar_one()))
+                if name=="source-tight-statement":conn.exec_driver_sql("SELECT pg_sleep(.2)")
+        def source_error(context):
+            if name in ("source-tight-statement","source-tight-lock"):
+                source_errors.append(getattr(context.original_exception,"pgcode",None))
         with ExitStack() as stack:
             stack.enter_context(patch.object(priority,"_read_current",read))
             stack.enter_context(patch.object(NativeSubscriptionPump,"prioritize_holdings",hint))
             stack.enter_context(patch.object(IsolatedNativeSocketSupervisor,"start",start_socket))
             stack.enter_context(patch.object(priority,"apply_first_prepared_priority",apply))
-            if name=="db-fault":
+            if name in ("db-fault","source-tight-statement","source-tight-lock"):
                 sa.event.listen(c.engine,"before_cursor_execute",fail_stmt)
                 stack.callback(sa.event.remove,c.engine,"before_cursor_execute",fail_stmt)
-            if name=="db-lock":
+            if name in ("source-tight-statement","source-tight-lock"):
+                sa.event.listen(c.engine,"after_cursor_execute",configure_tighter_source)
+                stack.callback(sa.event.remove,c.engine,"after_cursor_execute",configure_tighter_source)
+                sa.event.listen(c.engine,"handle_error",source_error)
+                stack.callback(sa.event.remove,c.engine,"handle_error",source_error)
+            if name in ("db-lock","source-tight-lock"):
                 holder=stack.enter_context(c.engine.connect());tx=holder.begin()
                 stack.callback(tx.rollback)
                 holder.exec_driver_sql("LOCK TABLE cc_v4_iso_balance_poll IN ACCESS EXCLUSIVE MODE")
@@ -177,6 +193,9 @@ def run(name):
             assert result.status=="HOLDINGS_SOURCE_UNPROVEN" and s.pump.keys==original_keys and not s.pump.excess
             if name in ("replacement","expiry-post","backward","final-expiry","owner-lost","owner-lock-post","credential-lock-post"):
                 assert hits==["PRIORITY_APPLIED"] and len(counts)==2
+        if name in ("source-tight-statement","source-tight-lock"):
+            assert source_settings==[("40ms","10ms")] and source_errors==(["57014"] if name=="source-tight-statement" else ["55P03"])
+            assert counts==[False] and hits==[]
         assert len(s.transport.submitted)==int(name=="pinned")
         assert c.count(c.g.reservations)==0 and c.count(c.buy.reserved)==0 and c.count(c.g.dispatch_journal)==0
         if name=="owner-lost":
@@ -190,6 +209,6 @@ def run(name):
             assert new.transport.submitted==[] and not registry.is_current(owner,credential_fingerprint=coord.fingerprint)
         print("US704_INITIAL_ADVERSE "+json.dumps(dict(case=name,status=result.status,read_count=len(counts),reads=counts,
             explicit_calls=hits,source_calls=len(calls),startup_ms=startup,initial_term=1,preserved_slots=True,
-            injected_source_replacement=len(current_source)==2,orders=0,auth=False)),flush=True)
+            injected_source_replacement=len(current_source)==2,source_settings=source_settings,source_errors=source_errors,orders=0,auth=False)),flush=True)
     finally:p.doCleanups()
 if __name__=="__main__":run(sys.argv[1])

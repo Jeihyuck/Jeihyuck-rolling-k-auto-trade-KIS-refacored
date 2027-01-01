@@ -35,7 +35,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts | sort)" = "$(printf '%s\n' trader/compact_core_v4/durable_ws_owner.py trader/compact_core_v4/initial_prepared_ws_priority.py trader/compact_core_v4/isolated_ws_supervisor.py trader/compact_core_v4/ws_reconnect_coordinator.py)"
-          test "$(git hash-object trader/compact_core_v4/initial_prepared_ws_priority.py)" = abf6dc81a684bfe95eba5d658e4ff85f0f0cd854
+          test "$(git hash-object trader/compact_core_v4/initial_prepared_ws_priority.py)" = db4e987e5641dc09da95e0e39028362a0c02639c
           test "$(git hash-object trader/compact_core_v4/durable_ws_owner.py)" = 13338041bd2ceffda26efece08c1c33782d161bf
           test "$(git hash-object trader/compact_core_v4/native_quote_runtime_bridge.py)" = 9ca7209f31a518cf94dd58cb7b9de155ece0d383
           test "$(git hash-object trader/compact_core_v4/ws_owner.py)" = 34f93f10f7c820aec91a3a50b32fcd90ca64c097
@@ -65,7 +65,7 @@ jobs:
           case "${{ matrix.group }}" in
             source) modes="valid no-source failed expired active malformed foreign-source raw-cap lease-residual"; expected=9;;
             physical) modes="duplicate custody writer foreign-rows legacy dedicated dedicated-unknown unrostered custody-sha custody-bool-revision custody-bool-term"; expected=11;;
-            race) modes="replacement expiry-post backward final-expiry owner-lost pinned db-fault db-lock already reconnect owner-lock-pre credential-lock-pre owner-lock-post credential-lock-post"; expected=14;;
+            race) modes="replacement expiry-post backward final-expiry owner-lost pinned db-fault db-lock already reconnect owner-lock-pre credential-lock-pre owner-lock-post credential-lock-post source-tight-statement source-tight-lock"; expected=16;;
           esac
           for mode in $modes; do
             env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 python -B validation/test_us_initial_prepared_priority_adverse.py "$mode" | tee -a "$RUNNER_TEMP/focus.log"
@@ -101,7 +101,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts | sort)" = "$(printf '%s\n' trader/compact_core_v4/durable_ws_owner.py trader/compact_core_v4/initial_prepared_ws_priority.py trader/compact_core_v4/isolated_ws_supervisor.py trader/compact_core_v4/ws_reconnect_coordinator.py)"
-          test "$(git hash-object trader/compact_core_v4/initial_prepared_ws_priority.py)" = abf6dc81a684bfe95eba5d658e4ff85f0f0cd854
+          test "$(git hash-object trader/compact_core_v4/initial_prepared_ws_priority.py)" = db4e987e5641dc09da95e0e39028362a0c02639c
           test "$(git hash-object trader/compact_core_v4/durable_ws_owner.py)" = 13338041bd2ceffda26efece08c1c33782d161bf
           test "$(git hash-object trader/compact_core_v4/native_quote_runtime_bridge.py)" = 9ca7209f31a518cf94dd58cb7b9de155ece0d383
           test "$(git hash-object trader/compact_core_v4/ws_owner.py)" = 34f93f10f7c820aec91a3a50b32fcd90ca64c097
@@ -167,7 +167,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts | sort)" = "$(printf '%s\n' trader/compact_core_v4/durable_ws_owner.py trader/compact_core_v4/initial_prepared_ws_priority.py trader/compact_core_v4/isolated_ws_supervisor.py trader/compact_core_v4/ws_reconnect_coordinator.py)"
-          test "$(git hash-object trader/compact_core_v4/initial_prepared_ws_priority.py)" = abf6dc81a684bfe95eba5d658e4ff85f0f0cd854
+          test "$(git hash-object trader/compact_core_v4/initial_prepared_ws_priority.py)" = db4e987e5641dc09da95e0e39028362a0c02639c
           test "$(git hash-object trader/compact_core_v4/durable_ws_owner.py)" = 13338041bd2ceffda26efece08c1c33782d161bf
           test "$(git hash-object trader/compact_core_v4/native_quote_runtime_bridge.py)" = 9ca7209f31a518cf94dd58cb7b9de155ece0d383
           test "$(git hash-object trader/compact_core_v4/ws_owner.py)" = 34f93f10f7c820aec91a3a50b32fcd90ca64c097
@@ -247,7 +247,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts | sort)" = "$(printf '%s\n' trader/compact_core_v4/durable_ws_owner.py trader/compact_core_v4/initial_prepared_ws_priority.py trader/compact_core_v4/isolated_ws_supervisor.py trader/compact_core_v4/ws_reconnect_coordinator.py)"
-          test "$(git hash-object trader/compact_core_v4/initial_prepared_ws_priority.py)" = abf6dc81a684bfe95eba5d658e4ff85f0f0cd854
+          test "$(git hash-object trader/compact_core_v4/initial_prepared_ws_priority.py)" = db4e987e5641dc09da95e0e39028362a0c02639c
           test "$(git hash-object trader/compact_core_v4/durable_ws_owner.py)" = 13338041bd2ceffda26efece08c1c33782d161bf
           test "$(git hash-object trader/compact_core_v4/native_quote_runtime_bridge.py)" = 9ca7209f31a518cf94dd58cb7b9de155ece0d383
           test "$(git hash-object trader/compact_core_v4/ws_owner.py)" = 34f93f10f7c820aec91a3a50b32fcd90ca64c097
