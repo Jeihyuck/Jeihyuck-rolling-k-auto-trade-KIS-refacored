@@ -216,7 +216,7 @@ class IsolatedReservationGateway:
     def reserve_sell(self, *, scope: Scope, identity: SemanticActionIdentity,
                      symbol: str, attempt_id: str, client_order_key: str, qty: int,
                      writer_term: int, custody_snapshot_id: str,
-                     verified_fresh_custody: bool, _conn=None, _prior_soft_fill=None, _prior_no_send=None, _no_send_fresh_decision=False, _kr_expected_custody=None,_kr_stage_guard=None,_kr_infinite_proof=None,_kr_infinite_stage_tables=None,_tqqq_exit_proof=None,_tqqq_stage_tables=None,_us_runner_proof=None,_us_runner_stage_tables=None,_account_balance_clock=None,_balance_denial_rearm=None) -> ReservationResult:
+                     verified_fresh_custody: bool, _conn=None, _prior_soft_fill=None, _prior_no_send=None, _no_send_fresh_decision=False, _kr_expected_custody=None,_kr_stage_guard=None,_kr_infinite_proof=None,_kr_infinite_stage_tables=None,_tqqq_exit_proof=None,_tqqq_stage_tables=None,_us_runner_proof=None,_us_runner_stage_tables=None,_account_balance_clock=None,_balance_denial_rearm=None,_us_native_hard_stop_roster=False) -> ReservationResult:
         """Reserve an initial native claim; uncertain/prior orders never retried.
 
         All IDs are explicit assertions sourced by the isolated fixture. Native
@@ -289,12 +289,20 @@ class IsolatedReservationGateway:
             writer=self._locked(conn,self.writer,key,"term")
             if writer is None or writer["epoch"] != scope.epoch or writer["term"] != writer_term:
                 return blocked("WRITER_NOT_CURRENT")
-            inventory=self._locked(conn,self.custody,physical,"holding")
+            from .us_latest_roster_quantity import us_hard_stop_account_snapshot,locked_custody_with_latest_roster,verified_latest_quantity_lower
+            latest_roster=(_us_native_hard_stop_roster is True and us_hard_stop_account_snapshot(scope,identity,symbol,custody_snapshot_id))
+            inventory=(locked_custody_with_latest_roster(conn,self,physical) if latest_roster else
+                self._locked(conn,self.custody,physical,"holding"))
             if inventory is None or inventory["uncertain"] or inventory["snapshot_id"] != custody_snapshot_id:
                 return blocked("CUSTODY_UNPROVEN")
             from .balance_custody_evidence import account_balance_current
             if not account_balance_current(inventory,scope,identity,writer_term,_account_balance_clock,conn=conn,gateway=self):
                 return blocked("CUSTODY_UNPROVEN")
+            if latest_roster:
+                if verified_latest_quantity_lower(inventory,scope,writer_term,qty,_account_balance_clock):
+                    return blocked("US_LATEST_ROSTER_INSUFFICIENT_QTY")
+                if not account_balance_current(inventory,scope,identity,writer_term,_account_balance_clock,conn=conn,gateway=self):
+                    return blocked("CUSTODY_UNPROVEN")
             if _kr_expected_custody is not None:
                 if (scope.market!="KR" or not ((identity.strategy_owner=="PB1" and symbol!="122630")
                         or (identity.strategy_owner=="KR_INFINITE" and symbol=="122630"

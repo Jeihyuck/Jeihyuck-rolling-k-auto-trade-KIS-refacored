@@ -1,0 +1,375 @@
+name: US latest complete roster explicit quantity fence (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-us-latest-roster-quantity-fence-0102"]
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+        phase: [reserve,arm,send,after-handoff]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact isolated product diff and fixture dependencies
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts | sort)" = "$(printf '%s\n' trader/compact_core_v4/decision_reservation_handoff.py trader/compact_core_v4/preio_fence.py trader/compact_core_v4/reservation_gateway.py trader/compact_core_v4/us_latest_roster_quantity.py)"
+          test "$(git hash-object trader/compact_core_v4/us_latest_roster_quantity.py)" = 0952237ffcd897460798096f0ab6df5a6fa4f631
+          test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = 29556680f6475ad7f9233c5f8631f3a40a015567
+          test "$(git hash-object trader/compact_core_v4/decision_reservation_handoff.py)" = 99334b75dec1a33fdee14731262a81ac2949da30
+          test "$(git hash-object trader/compact_core_v4/preio_fence.py)" = db33d6e3bc79e986975038625453af1b20fd7fde
+          test "$(git hash-object validation/test_us_latest_complete_roster_fence_0102.py)" = beab2b8f4f660ff3e8b34f01196e1af71305eb33
+          test "$(git hash-object validation/test_account_custody_generation_handoff_0102.py)" = f5ee8b63061a74b6b821bc5fe354bb18ce3bb24d
+          test "$(git hash-object validation/test_native_final_send_profile.py)" = 90aa7331a578ca20dbea62876c0f1ec60f3ffc3f
+          test "$(git hash-object validation/validation_native_writer_blocked_transport.py)" = 021a0b8e5e41aa085eea0c52ef83d91765f04f87
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Exact approved detached baseline and isolated native fake
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/old" d232515e7375610fc4e94e9bcbdd788dbb818827
+          test "$(git rev-parse HEAD)" != "$(git -C "$RUNNER_TEMP/old" rev-parse HEAD)"
+          cat > "$RUNNER_TEMP/mutation-run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.IPv4Address(addr)
+                      assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          from test_us_latest_complete_roster_fence_0102 import USLatestRosterFence,USLatestRosterFaults,USLatestRosterCost
+          kind=os.environ["US_LATEST_ROSTER_TEST"]
+          def case(cls,name):
+              reset_disposable()
+              result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([cls(name)]))
+              assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          if kind=="actual":
+              for mode in ("same","orderable-lower","holding-lower","zero","omitted","unrelated-lower","within-bound"):
+                  os.environ["US_LATEST_ROSTER_MODE"]=mode
+                  case(USLatestRosterFence,"test_original_complete_roster")
+          elif kind=="states":
+              for mode in ("failed-lower","active-lower","restored","omitted-replacement","bad-digest","foreign-digest","future-clock","older-clock",
+                  "duplicate-row","bool-qty","same-token-conflict","missing-poll","alias-omitted","within-six"):
+                  os.environ["US_LATEST_ROSTER_MODE"]=mode
+                  case(USLatestRosterFaults,"test_retained_source_states")
+              case(USLatestRosterFaults,"test_writer_race")
+          elif kind=="cost":case(USLatestRosterCost,"test_cost")
+          else:raise AssertionError(kind)
+          PY
+          candidate="$PWD"
+          for arm in old candidate; do
+            root="$candidate"; if [ "$arm" = old ]; then root="$RUNNER_TEMP/old"; fi
+            (cd "$root"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 PYTHONPATH="$root:$root/tests/compact_core_v4_db:$candidate/validation" CC_V4_SEND_BLOCK_LOAD="${{ matrix.load }}" US_LATEST_ROSTER_ARM="$arm" US_LATEST_ROSTER_TEST=actual US_LATEST_ROSTER_PHASE="${{ matrix.phase }}" python -B "$RUNNER_TEMP/mutation-run.py")
+          done | tee "$RUNNER_TEMP/actual.log"
+          python - "$RUNNER_TEMP/actual.log" "${{ matrix.load }}" "${{ matrix.phase }}" <<'PY'
+          import json,sys
+          rows=[json.loads(x.split("US_LATEST_ROSTER_FENCE ",1)[1]) for x in open(sys.argv[1]) if "US_LATEST_ROSTER_FENCE {" in x]
+          assert len(rows)==14 and {r["test_arm"] for r in rows}=={"old","candidate"}
+          n=int(sys.argv[2]);phase=sys.argv[3]
+          assert all(r["n"]==n and r["phase"]==phase and r["candidates"]==8 and r["source_callbacks"]==1 and r["healthy_fake"]==1
+              and r["duplicate"]==r["ack"]==r["receipt"]==r["economic_applied"]==0 and r["cash_unchanged"] and r["reopen_exact"] and not r["auth"] for r in rows)
+          assert all(len({r["mode"] for r in rows if r["test_arm"]==arm})==7 for arm in ("old","candidate"))
+          print("US_LATEST_ROSTER_FENCE_SUMMARY "+json.dumps(dict(n=n,phase=phase,rows=rows)),flush=True)
+          PY
+  states:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact isolated product diff and fixture dependencies
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts | sort)" = "$(printf '%s\n' trader/compact_core_v4/decision_reservation_handoff.py trader/compact_core_v4/preio_fence.py trader/compact_core_v4/reservation_gateway.py trader/compact_core_v4/us_latest_roster_quantity.py)"
+          test "$(git hash-object trader/compact_core_v4/us_latest_roster_quantity.py)" = 0952237ffcd897460798096f0ab6df5a6fa4f631
+          test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = 29556680f6475ad7f9233c5f8631f3a40a015567
+          test "$(git hash-object trader/compact_core_v4/decision_reservation_handoff.py)" = 99334b75dec1a33fdee14731262a81ac2949da30
+          test "$(git hash-object trader/compact_core_v4/preio_fence.py)" = db33d6e3bc79e986975038625453af1b20fd7fde
+          test "$(git hash-object validation/test_us_latest_complete_roster_fence_0102.py)" = beab2b8f4f660ff3e8b34f01196e1af71305eb33
+          test "$(git hash-object validation/test_account_custody_generation_handoff_0102.py)" = f5ee8b63061a74b6b821bc5fe354bb18ce3bb24d
+          test "$(git hash-object validation/test_native_final_send_profile.py)" = 90aa7331a578ca20dbea62876c0f1ec60f3ffc3f
+          test "$(git hash-object validation/validation_native_writer_blocked_transport.py)" = 021a0b8e5e41aa085eea0c52ef83d91765f04f87
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Exact approved detached baseline and isolated native fake
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/old" d232515e7375610fc4e94e9bcbdd788dbb818827
+          test "$(git rev-parse HEAD)" != "$(git -C "$RUNNER_TEMP/old" rev-parse HEAD)"
+          cat > "$RUNNER_TEMP/mutation-run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.IPv4Address(addr)
+                      assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          from test_us_latest_complete_roster_fence_0102 import USLatestRosterFence,USLatestRosterFaults,USLatestRosterCost
+          kind=os.environ["US_LATEST_ROSTER_TEST"]
+          def case(cls,name):
+              reset_disposable()
+              result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([cls(name)]))
+              assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          if kind=="actual":
+              for mode in ("same","orderable-lower","holding-lower","zero","omitted","unrelated-lower","within-bound"):
+                  os.environ["US_LATEST_ROSTER_MODE"]=mode
+                  case(USLatestRosterFence,"test_original_complete_roster")
+          elif kind=="states":
+              for mode in ("failed-lower","active-lower","restored","omitted-replacement","bad-digest","foreign-digest","future-clock","older-clock",
+                  "duplicate-row","bool-qty","same-token-conflict","missing-poll","alias-omitted","within-six"):
+                  os.environ["US_LATEST_ROSTER_MODE"]=mode
+                  case(USLatestRosterFaults,"test_retained_source_states")
+              case(USLatestRosterFaults,"test_writer_race")
+          elif kind=="cost":case(USLatestRosterCost,"test_cost")
+          else:raise AssertionError(kind)
+          PY
+          candidate="$PWD"
+          for arm in old candidate; do
+            root="$candidate"; if [ "$arm" = old ]; then root="$RUNNER_TEMP/old"; fi
+            (cd "$root"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 PYTHONPATH="$root:$root/tests/compact_core_v4_db:$candidate/validation" CC_V4_SEND_BLOCK_LOAD="${{ matrix.load }}" US_LATEST_ROSTER_ARM="$arm" US_LATEST_ROSTER_TEST=states python -B "$RUNNER_TEMP/mutation-run.py")
+          done | tee "$RUNNER_TEMP/state.log"
+          python - "$RUNNER_TEMP/state.log" "${{ matrix.load }}" <<'PY'
+          import json,sys
+          rows=[json.loads(x.split("US_LATEST_ROSTER_STATE ",1)[1]) for x in open(sys.argv[1]) if "US_LATEST_ROSTER_STATE {" in x]
+          races=[json.loads(x.split("US_LATEST_ROSTER_WRITER_RACE ",1)[1]) for x in open(sys.argv[1]) if "US_LATEST_ROSTER_WRITER_RACE {" in x]
+          n=int(sys.argv[2]);assert len(rows)==28 and len(races)==2
+          assert all(r["n"]==n and r["healthy"]["fake"] and r["ack"]==r["receipt"]==r["econ"]==r["duplicate"]==0 and not r["auth"] for r in rows)
+          assert all(r["n"]==n and r["pg_writer_edge"] and r["old_callback_before_new_source"] and r["fake"]==1 and not r["auth"] for r in races)
+          print("US_LATEST_ROSTER_STATE_SUMMARY "+json.dumps(dict(n=n,rows=rows,races=races)),flush=True)
+          PY
+  paired:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact isolated product diff and fixture dependencies
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts | sort)" = "$(printf '%s\n' trader/compact_core_v4/decision_reservation_handoff.py trader/compact_core_v4/preio_fence.py trader/compact_core_v4/reservation_gateway.py trader/compact_core_v4/us_latest_roster_quantity.py)"
+          test "$(git hash-object trader/compact_core_v4/us_latest_roster_quantity.py)" = 0952237ffcd897460798096f0ab6df5a6fa4f631
+          test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = 29556680f6475ad7f9233c5f8631f3a40a015567
+          test "$(git hash-object trader/compact_core_v4/decision_reservation_handoff.py)" = 99334b75dec1a33fdee14731262a81ac2949da30
+          test "$(git hash-object trader/compact_core_v4/preio_fence.py)" = db33d6e3bc79e986975038625453af1b20fd7fde
+          test "$(git hash-object validation/test_us_latest_complete_roster_fence_0102.py)" = beab2b8f4f660ff3e8b34f01196e1af71305eb33
+          test "$(git hash-object validation/test_account_custody_generation_handoff_0102.py)" = f5ee8b63061a74b6b821bc5fe354bb18ce3bb24d
+          test "$(git hash-object validation/test_native_final_send_profile.py)" = 90aa7331a578ca20dbea62876c0f1ec60f3ffc3f
+          test "$(git hash-object validation/validation_native_writer_blocked_transport.py)" = 021a0b8e5e41aa085eea0c52ef83d91765f04f87
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Exact approved detached baseline and isolated native fake
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/old" d232515e7375610fc4e94e9bcbdd788dbb818827
+          test "$(git rev-parse HEAD)" != "$(git -C "$RUNNER_TEMP/old" rev-parse HEAD)"
+          cat > "$RUNNER_TEMP/mutation-run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.IPv4Address(addr)
+                      assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          from test_us_latest_complete_roster_fence_0102 import USLatestRosterFence,USLatestRosterFaults,USLatestRosterCost
+          kind=os.environ["US_LATEST_ROSTER_TEST"]
+          def case(cls,name):
+              reset_disposable()
+              result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([cls(name)]))
+              assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          if kind=="actual":
+              for mode in ("same","orderable-lower","holding-lower","zero","omitted","unrelated-lower","within-bound"):
+                  os.environ["US_LATEST_ROSTER_MODE"]=mode
+                  case(USLatestRosterFence,"test_original_complete_roster")
+          elif kind=="states":
+              for mode in ("failed-lower","active-lower","restored","omitted-replacement","bad-digest","foreign-digest","future-clock","older-clock",
+                  "duplicate-row","bool-qty","same-token-conflict","missing-poll","alias-omitted","within-six"):
+                  os.environ["US_LATEST_ROSTER_MODE"]=mode
+                  case(USLatestRosterFaults,"test_retained_source_states")
+              case(USLatestRosterFaults,"test_writer_race")
+          elif kind=="cost":case(USLatestRosterCost,"test_cost")
+          else:raise AssertionError(kind)
+          PY
+          candidate="$PWD"
+          for slot in 0 1 2 3 4; do
+            if [ $((slot % 2)) = 0 ]; then arms="old candidate"; modes="natural controlled-stale-sell"; else arms="candidate old"; modes="controlled-stale-sell natural"; fi
+            for mode in $modes; do
+              for arm in $arms; do
+                root="$candidate"; if [ "$arm" = old ]; then root="$RUNNER_TEMP/old"; fi
+                (cd "$root"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 PYTHONPATH="$root:$root/tests/compact_core_v4_db:$candidate/validation" CC_V4_SEND_BLOCK_LOAD="${{ matrix.load }}" US_LATEST_ROSTER_ARM="$arm" US_LATEST_ROSTER_TEST=cost KRUS_BALANCE_HANDOFF_MODE="$mode" KRUS_BALANCE_HANDOFF_SLOT="$slot" python -B "$RUNNER_TEMP/mutation-run.py")
+              done
+            done
+          done | tee "$RUNNER_TEMP/cost.log"
+          python - "$RUNNER_TEMP/cost.log" "${{ matrix.load }}" <<'PY'
+          import json,sys,statistics
+          lines=open(sys.argv[1]).read().splitlines()
+          rows=[json.loads(x.split("US_BALANCE_GENERATION_BASELINE ",1)[1]) for x in lines if "US_BALANCE_GENERATION_BASELINE {" in x]
+          cost=[json.loads(x.split("US_LATEST_ROSTER_COST ",1)[1]) for x in lines if "US_LATEST_ROSTER_COST {" in x]
+          n=int(sys.argv[2]);assert len(rows)==len(cost)==20
+          paired=[]
+          for r,c in zip(rows,cost):
+              assert (r["n"],r["mode"],r["slot"])==(c["n"],c["mode"],c["slot"])
+              assert r["n"]==n and r["candidates"]==8 and r["actual_source_callbacks"]==1 and r["duplicate"]==0 and r["economics_verified"] and not r["real_auth"]
+              paired.append((r,c))
+          result={};checks={}
+          def dist(a):return dict(mean=statistics.mean(a),p95=max(a),raw=a)
+          for mode in ("natural","controlled-stale-sell"):
+              g={a:[(r,c) for r,c in paired if r["mode"]==mode and c["arm"]==a] for a in ("old","candidate")}
+              assert all(len(v)==5 and {r["slot"] for r,c in v}==set(range(5)) for v in g.values())
+              oldr,oldc=g["old"][0]
+              keys=("buy_fake","sell_fake","ack_count","receipts","duplicate","economics_verified","sql")
+              assert all(all(r[k]==oldr[k] for k in keys) and c["sql"]==oldc["sql"] for v in g.values() for r,c in v)
+              metrics={"whole_ms":lambda r,c:r["whole_ms"],
+                  "sell_claim_to_fake_ms":lambda r,c:r["timings"]["sell_claim_to_fake_ms"],
+                  "sell_claim_to_full_ms":lambda r,c:r["timings"]["sell_claim_to_full_ms"]}
+              for op in ("reserve_hard_stop","arm_sell","dispatch_sell_fake"):
+                  for k in ("wall","cpu"):
+                      metrics[op+"_"+k]=lambda r,c,op=op,k=k:sum(x[k] for x in c["samples"][op])
+              res={a:{k:dist([fn(r,c) for r,c in v]) for k,fn in metrics.items()} for a,v in g.items()}
+              test={k:all(res["candidate"][k][z]<=res["old"][k][z] for z in ("mean","p95")) for k in metrics if not k.endswith("_cpu")}
+              result[mode]=dict(stats=res,checks=test,sql=oldc["sql"])
+              checks.update({mode+":"+k:v for k,v in test.items()})
+          print("US_LATEST_ROSTER_COST_SUMMARY "+json.dumps(dict(n=n,result=result,checks=checks)),flush=True)
+          assert all(checks.values()),checks
+          PY
+  stock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact isolated product diff and fixture dependencies
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts | sort)" = "$(printf '%s\n' trader/compact_core_v4/decision_reservation_handoff.py trader/compact_core_v4/preio_fence.py trader/compact_core_v4/reservation_gateway.py trader/compact_core_v4/us_latest_roster_quantity.py)"
+          test "$(git hash-object trader/compact_core_v4/us_latest_roster_quantity.py)" = 0952237ffcd897460798096f0ab6df5a6fa4f631
+          test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = 29556680f6475ad7f9233c5f8631f3a40a015567
+          test "$(git hash-object trader/compact_core_v4/decision_reservation_handoff.py)" = 99334b75dec1a33fdee14731262a81ac2949da30
+          test "$(git hash-object trader/compact_core_v4/preio_fence.py)" = db33d6e3bc79e986975038625453af1b20fd7fde
+          test "$(git hash-object validation/test_us_latest_complete_roster_fence_0102.py)" = beab2b8f4f660ff3e8b34f01196e1af71305eb33
+          test "$(git hash-object validation/test_account_custody_generation_handoff_0102.py)" = f5ee8b63061a74b6b821bc5fe354bb18ce3bb24d
+          test "$(git hash-object validation/test_native_final_send_profile.py)" = 90aa7331a578ca20dbea62876c0f1ec60f3ffc3f
+          test "$(git hash-object validation/validation_native_writer_blocked_transport.py)" = 021a0b8e5e41aa085eea0c52ef83d91765f04f87
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Exact stock SQLite PostgreSQL and wire
+        run: |
+          set -euo pipefail
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone();assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+          for pg in 0 1; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG="$pg" python tests/compact_core_v4_db/run_isolated.py 2>&1 | tee "$RUNNER_TEMP/stock-$pg.log"
+            grep -E '^Ran 758 tests' "$RUNNER_TEMP/stock-$pg.log"
+            grep -E '^OK \(skipped=' "$RUNNER_TEMP/stock-$pg.log"
+          done
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 python tests/compact_core_v4_ws_wire/run_wire_isolated.py

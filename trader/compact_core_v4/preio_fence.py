@@ -70,7 +70,10 @@ class IsolatedPreIOFence:
             return None
         writer=self.g._locked(conn,self.g.writer,{k:v for k,v in physical.items() if k!="symbol"},"term")
         if writer is None or writer["epoch"]!=scope.epoch or writer["term"]!=term:return None
-        custody=self.g._locked(conn,self.g.custody,physical,"holding")
+        from .us_latest_roster_quantity import us_hard_stop_account_snapshot,locked_custody_with_latest_roster
+        latest_roster=us_hard_stop_account_snapshot(scope,identity,symbol,snapshot) and self._native is not None
+        custody=(locked_custody_with_latest_roster(conn,self.g,physical) if latest_roster else
+            self.g._locked(conn,self.g.custody,physical,"holding"))
         if custody is None or custody["uncertain"] or custody["snapshot_id"]!=snapshot:return None
         if kr_expected_custody is not None:
             if (custody["holding"],custody["orderable"]) != kr_expected_custody:return None
@@ -100,6 +103,9 @@ class IsolatedPreIOFence:
             actions.c.action_key==identity.action_key,actions.c.active_attempt_id==attempt,
             attempts.c.attempt_id==attempt).with_for_update(of=(actions,attempts))).mappings().one_or_none()
         if t is None:return None
+        if latest_roster:
+            from .us_latest_roster_quantity import _REQUESTED
+            custody=dict(custody);custody[_REQUESTED]=r["requested"]
         if identity.strategy_owner=="KR_INFINITE" and identity.action=="SELL:KR_INFINITE:FINAL_EXIT":
             if kr_infinite_stage is None:return None
             from .kr_infinite_exit_ledger import read_kr_infinite_first_exit
@@ -168,6 +174,11 @@ class IsolatedPreIOFence:
             if self._native is not None:
                 linked=runner_link if runner_link is not None else self._native.linked_item(conn,self._native_outcomes,self._native_events,identity=identity,attempt_id=attempt_id,symbol=symbol)
                 if not self._native.linked_current(linked,self._session.clock()):return None
+            from .us_latest_roster_quantity import _REQUESTED,verified_latest_quantity_lower
+            if (_REQUESTED in custody and linked is not None and linked[0].event.source_id=="US_WS_COLLECTOR"
+                    and self._native.applies(linked[0].event)):
+                if custody[_REQUESTED]!=t["requested_qty"] or verified_latest_quantity_lower(
+                        custody,scope,writer_term,custody[_REQUESTED],self._session.clock):return None
             from .balance_custody_evidence import account_balance_current
             if not account_balance_current(custody,scope,identity,writer_term,self._session.clock if self._session is not None else None,conn=conn,gateway=self.g):
                 return None
@@ -225,6 +236,14 @@ class IsolatedPreIOFence:
             if self._native is not None:
                 linked=runner_link if runner_link is not None else self._native.linked_item(conn,self._native_outcomes,self._native_events,identity=permit.identity,attempt_id=permit.attempt_id,symbol=permit.symbol)
                 if not self._native.linked_current(linked,self._session.clock()):return "FINAL_NATIVE_QUOTE_FENCED"
+            from .us_latest_roster_quantity import _REQUESTED,verified_latest_quantity_lower
+            if (_REQUESTED in custody and linked is not None and linked[0].event.source_id=="US_WS_COLLECTOR"
+                    and self._native.applies(linked[0].event)):
+                if custody[_REQUESTED]!=t["requested_qty"]:return "FINAL_PREIO_FENCED"
+                if verified_latest_quantity_lower(custody,permit.scope,permit.writer_term,custody[_REQUESTED],clock):
+                    # Exact old consumed permit stays uncertain. This new
+                    # contradiction is not a retirement/no-transport certificate.
+                    return "FINAL_US_LATEST_ROSTER_INSUFFICIENT_QTY"
             if not account_balance_current(custody,permit.scope,permit.identity,permit.writer_term,clock,conn=conn,gateway=self.g):
                 return self._record_balance_no_transport(conn,permit,t,custody)
             result=transport._send(permit.attempt_id)
