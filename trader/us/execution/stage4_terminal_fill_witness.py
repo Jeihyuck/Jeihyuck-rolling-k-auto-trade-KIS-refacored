@@ -228,6 +228,30 @@ SELECT k.client_order_key,
         OR (k.stage='' AND client_order_key=k.client_order_key)
       ORDER BY id
  ) f) AS fills,
+ ARRAY(SELECT row_to_json(b)::text FROM (
+     SELECT o.trade_date AS source_buy_trade_date, o.symbol, o.trading_epoch_id, o.account_id,
+            o.portfolio_epoch_id, o.position_cycle_id, o.order_no, o.client_order_key,
+            o.qty_requested AS order_qty, o.qty_filled AS order_filled, o.status AS order_status,
+            i.qty AS intent_qty, f.qty AS fill_qty, f.filled_at,
+            o.meta AS order_meta, i.meta AS intent_meta, f.meta AS fill_meta
+       FROM us_orders o
+       JOIN us_order_intents i
+         ON i.trade_date=o.trade_date AND i.symbol=o.symbol AND i.client_order_key=o.client_order_key
+        AND i.trading_epoch_id=o.trading_epoch_id AND i.account_id=o.account_id
+        AND i.portfolio_epoch_id=o.portfolio_epoch_id AND i.position_cycle_id=o.position_cycle_id
+       JOIN us_fills f
+         ON f.trade_date=o.trade_date AND f.symbol=o.symbol AND f.side='BUY'
+        AND f.order_no=o.order_no AND f.client_order_key=o.client_order_key
+        AND f.trading_epoch_id=o.trading_epoch_id AND f.account_id=o.account_id
+        AND f.portfolio_epoch_id=o.portfolio_epoch_id AND f.position_cycle_id=o.position_cycle_id
+      WHERE k.stage='' AND o.trade_date<=CAST(k.trade_date AS date) AND o.symbol=k.symbol
+        AND o.side='BUY' AND o.status IN ('FILLED','PARTIALLY_FILLED','CANCELLED')
+        AND o.trading_epoch_id=k.trading_epoch_id AND o.account_id=k.account_id
+        AND o.portfolio_epoch_id=k.portfolio_epoch_id AND o.position_cycle_id=k.position_cycle_id
+        AND o.dry_run IS FALSE
+      ORDER BY o.trade_date,o.id,f.id,i.id
+      LIMIT 51
+ ) b) AS original_buys,
  ARRAY(SELECT row_to_json(c)::text FROM (
      SELECT * FROM us_execution_claims WHERE action_key=k.action_key
  ) c) AS claims,
@@ -272,15 +296,22 @@ def _read(conn, items, *, include_rows=True):
     account = hashlib.sha256(account_key.encode()).hexdigest()
     if env != "practice" or any(scope.account_id != account for scope, _, _ in items):
         return {}
-    keys = [dict(asdict(scope), action_key=action) for scope, action, _ in items]
-    query = _NON_TP_SNAPSHOT if any(isinstance(scope, NonTpTerminalScope) for scope, _, _ in items) else _SNAPSHOT
-    rows = conn.execute(query, {"keys": json.dumps(keys), "account_key": account_key,
+    # Never change TP proof bytes/row shape due to mixed non-TP receipts.
+    result = {}
+    for generic, query in ((False, _SNAPSHOT), (True, _NON_TP_SNAPSHOT)):
+        selected = [(scope, action, px) for scope, action, px in items
+                    if isinstance(scope, NonTpTerminalScope) == generic]
+        if not selected:
+            continue
+        keys = [dict(asdict(scope), action_key=action) for scope, action, _ in selected]
+        rows = conn.execute(query, {"keys": json.dumps(keys), "account_key": account_key,
                                     "include_rows": include_rows}).mappings().all()
-    result = {str(row["client_order_key"]): {
-        "digest": row["digest"], "proof": json.loads(row["proof"]) if row["proof"] is not None else None,
-    } for row in rows}
-    if len(rows) != len(keys) or len(result) != len(keys):
-        return {}
+        projected = {str(row["client_order_key"]): {
+            "digest":row["digest"], "proof":json.loads(row["proof"]) if row["proof"] is not None else None,
+        } for row in rows}
+        if len(rows) != len(keys) or len(projected) != len(keys) or set(result).intersection(projected):
+            return {}
+        result.update(projected)
     return result
 
 

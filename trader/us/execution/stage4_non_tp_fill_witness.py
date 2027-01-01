@@ -62,7 +62,7 @@ def classify_order(order, meta):
             or meta.get("us_v2_v3_forward_handoff")):
         return ""
     types = {str(v).strip().upper() for v in
-             (order.get("exit_type"), meta.get("exit_type")) if v not in (None, "")}
+             (order.get("exit_type"), meta.get("exit_type"), order.get("stop_type"), meta.get("stop_type")) if v not in (None, "")}
     if len(types) != 1:
         return ""
     kind = _TYPES.get(next(iter(types)), "")
@@ -108,7 +108,7 @@ def source_compatible(scope, record):
     if families and families != {scope.kind}:
         return False
     types = {str(v).strip().upper() for v in
-             (record.get("exit_type"), meta.get("exit_type")) if v not in (None, "")}
+             (record.get("exit_type"), meta.get("exit_type"), record.get("stop_type"), meta.get("stop_type")) if v not in (None, "")}
     if types and (len(types) != 1 or _TYPES.get(next(iter(types))) != scope.kind):
         return False
     if scope.kind != "SOFT_STOP":
@@ -150,7 +150,7 @@ def _contract_symbol_consistent(contract, symbol, cycle):
 
 
 
-def _original_router_identity(order, meta, scope):
+def _original_router_identity(order, meta, scope, original):
     """Reconstruct the preclaim router identity, not the claim's self-report."""
     from trader.us.entry_exit_contract import US_SWING_V3_CONTRACT_VERSION, verify_us_entry_exit_contract
     from trader.us.execution.order_router import _semantic_action_identity
@@ -163,7 +163,6 @@ def _original_router_identity(order, meta, scope):
             or meta.get("us_v2_v3_forward_handoff") or meta.get("us_legacy_forward_management_version")
             or meta.get("forward_management_not_original_buy") is True):
         return None
-    original = meta.get("entry_exit_contract")
     if not _contract_symbol_consistent(original, scope.symbol, scope.position_cycle_id):
         return None
     if scope.kind == "PROFIT_DEFENSE_PARTIAL":
@@ -172,7 +171,7 @@ def _original_router_identity(order, meta, scope):
         if (meta.get("source_entry_contract_version") != US_SWING_V3_CONTRACT_VERSION
                 or not isinstance(signed, dict) or not verify_us_entry_exit_contract(signed)
                 or signed.get("version") != US_SWING_V3_CONTRACT_VERSION
-                or signed.get("sha256") != source_sha or original.get("sha256") != source_sha
+                or signed.get("sha256") != source_sha or original.get("sha256") != source_sha or signed != original
                 or not _contract_symbol_consistent(signed, scope.symbol, scope.position_cycle_id)):
             return None
     # Mandatory original epoch above prevents any active-epoch fallback.
@@ -187,8 +186,27 @@ def _original_router_identity(order, meta, scope):
     if (identity.env != "practice" or identity.market != "US"
             or identity.account_id != scope.account_id or identity.trading_epoch_id != scope.trading_epoch_id
             or identity.strategy_owner != "US_STANDARD" or identity.lifecycle_id != scope.position_cycle_id
-            or identity.trade_date != date.fromisoformat(scope.trade_date)
-            or identity.action.strip().upper() != {"SOFT_STOP":"US_LEGACY_SOFT_STOP_FIRST_PARTIAL", "HARD_STOP":"HARD_STOP", "PROFIT_DEFENSE_PARTIAL":"PROFIT_DEFENSE_PARTIAL"}[scope.kind]):
+            or identity.trade_date != date.fromisoformat(scope.trade_date)):
+        return None
+    action = identity.action.strip().upper()
+    if scope.kind == "PROFIT_DEFENSE_PARTIAL":
+        if action != "PROFIT_DEFENSE_PARTIAL" or meta.get("semantic_action") != "PROFIT_DEFENSE_PARTIAL":
+            return None
+    else:
+        # Original canonical STANDARD native loss exits may use exact
+        # original reason when no semantic_action is recorded. The router
+        # identity recomputes the same key from that original reason, never
+        # from a new reason or inferred action. Explicit stable legacy labels
+        # remain separate and are never invented for an ordinary position.
+        explicit = meta.get("semantic_action")
+        allowed = {"SOFT_STOP":{"US_LEGACY_SOFT_STOP_FIRST_PARTIAL","SOFT_STOP"},
+                   "HARD_STOP":{"HARD_STOP","US_LEGACY_PERSISTENT_SOFT_STOP_FINAL","US_LEGACY_HARD_STOP_FINAL"}}[scope.kind]
+        if explicit not in (None, ""):
+            if action not in allowed:
+                return None
+        elif not isinstance(meta.get("reason"),str) or not meta["reason"].strip() or identity.action != meta["reason"]:
+            return None
+    if not identity.action:
         return None
     return identity
 
@@ -240,6 +258,69 @@ def _current_event_consistent(event, scope):
     return True
 
 
+def _native_original_buy_contract(proof_rows, meta, scope):
+    """Exact historic canonical BUY lineage even after the holding closed.
+
+    The existing router's original SST receipt supplies the native original
+    trade day/key and contracted SHA. A fresh SQL digest binds the full BUY
+    intent/order/KIS fill rows, not current position or a copied SELL policy.
+    """
+    from trader.account_state import get_account_key
+    from trader.us.original_buy_lineage import select_verified_us_original_buy_scope
+    if not proof_rows or len(proof_rows) >= 51 or not isinstance(meta,dict):
+        return None
+    receipt = meta.get("us_original_buy_sst_v1")
+    if not isinstance(receipt,dict):
+        return None
+    account = get_account_key(env="practice")
+    if not isinstance(account,str) or hashlib.sha256(account.encode()).hexdigest()!=scope.account_id:
+        return None
+    rows = [json.loads(value) for value in proof_rows]
+    source_day, source_key = receipt.get("source_buy_trade_date"), receipt.get("source_buy_client_order_key")
+    if not isinstance(source_day,str) or not isinstance(source_key,str) or not source_key:
+        return None
+    if source_day > scope.trade_date:
+        return None
+    if len([r for r in rows if r.get("client_order_key")==source_key]) != 1:
+        return None
+    identity = {"env":"practice","account_id":account,"trading_epoch_id":scope.trading_epoch_id,
+                "portfolio_epoch_id":scope.portfolio_epoch_id,"position_cycle_id":scope.position_cycle_id,
+                "position_lifecycle_id":scope.position_cycle_id,"strategy_owner":"US_STANDARD"}
+    proved = select_verified_us_original_buy_scope(rows,symbol=scope.symbol,qty=None,identity=identity)
+    if not proved or proved.get("client_order_key") != source_key:
+        return None
+    matched = next(r for r in rows if r.get("client_order_key")==source_key)
+    if matched.get("source_buy_trade_date") != source_day:
+        return None
+    contract = proved["meta"]["entry_exit_contract"]
+    sha, version = contract["sha256"], contract["version"]
+    if (receipt != {"source_buy_trade_date":source_day,"source_buy_client_order_key":source_key,
+                    "source_entry_contract_sha256":sha,"position_cycle_id":scope.position_cycle_id,
+                    "portfolio_epoch_id":scope.portfolio_epoch_id}
+            or meta.get("source_entry_contract_sha256") != sha or meta.get("source_entry_contract_version") != version
+            or meta.get("entry_exit_contract") not in (None,contract)
+            or meta.get("entry_exit_contract_sha256") not in (None,"",sha)
+            or meta.get("entry_exit_contract_version") not in (None,"",version)):
+        return None
+    # Original SELL decision binding, when present, must equal the same
+    # independently verified original BUY chain. Missing historic diagnostic
+    # data can never be fabricated by this no-op proof.
+    binding = meta.get("us_original_buy_decision_binding_v1")
+    if binding is not None and binding != proved.get("original_buy_decision_binding"):
+        return None
+    exit_ev = meta.get("exit_decision_evidence_5w1h")
+    if exit_ev is not None:
+        from trader.us.decision_evidence_5w1h import verify_exit_entry_link
+        entry = (contract.get("entry_provenance") or {}).get("entry_decision_evidence_5w1h")
+        if (not isinstance(exit_ev,dict) or not isinstance(entry,dict) or not binding
+                or not verify_exit_entry_link(exit_ev,entry,original_buy_binding=binding)
+                or exit_ev.get("what",{}).get("symbol") != scope.symbol
+                or exit_ev.get("what",{}).get("side") != "SELL"
+                or exit_ev.get("what",{}).get("position_lifecycle_id") != scope.position_cycle_id):
+            return None
+    return contract
+
+
 def valid_economic_snapshot(row, scope, action, price):
     """Validate complete canonical atomic economics, not soft-stop stage state.
 
@@ -279,10 +360,8 @@ def valid_economic_snapshot(row, scope, action, price):
             or _price(order.get("avg_price_usd")) != price
             or classify_order(order, meta) != scope.kind):
         return False
-    contract = raw_meta.get("entry_exit_contract")
+    contract = _native_original_buy_contract(row.get("original_buys",[]), raw_meta, scope)
     if (not isinstance(contract, dict) or not verify_us_entry_exit_contract(contract)
-            or contract.get("sha256") != meta.get("entry_exit_contract_sha256")
-            or contract.get("version") != meta.get("entry_exit_contract_version")
             or meta.get("execution_action_key") != action
             or meta.get("submit_attempt_id") != scope.attempt_id
             or meta.get("position_lifecycle_id") != scope.position_cycle_id
@@ -313,7 +392,7 @@ def valid_economic_snapshot(row, scope, action, price):
             or _qty(fm.get("requested_qty")) != scope.quantity
             or _qty(fm.get("remaining_qty")) != 0):
         return False
-    identity = _original_router_identity(raw_order, raw_meta, scope)
+    identity = _original_router_identity(raw_order, raw_meta, scope, contract)
     claims, attempts = row["claims"], row["attempts"]
     if (len(claims) != 1 or not attempts
             or not _claim_matches(claims[0], scope, action, identity)

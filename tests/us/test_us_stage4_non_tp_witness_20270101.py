@@ -42,7 +42,7 @@ def seed_non_tp(e, holdings, *, closed=True, defect=None):
     with e.begin() as c:
         repos._ensure_us_position_risk_state_table(c)
         for table in ("us_execution_attempts","us_execution_claims","us_order_events",
-                      "us_fills","us_orders","us_profit_capture_lifecycle",
+                      "us_fills","us_orders","us_order_intents","us_profit_capture_lifecycle",
                       "us_positions","us_position_risk_state"):
             c.exec_driver_sql("DELETE FROM "+table)
         for s in [x for x in (["SYNAAA","SYNBBB","SYNCCC"]+[x for x in HOLDINGS if x not in {"LSCC","ZS"}]) if not (closed and x=="SYNAAA")][:holdings]:
@@ -60,43 +60,83 @@ def seed_non_tp(e, holdings, *, closed=True, defect=None):
             INSERT INTO us_position_risk_state(trading_epoch_id,trade_date,symbol,state)
             VALUES (:e,:td,'SYNAAA',CAST(:state AS jsonb))
         """),{"e":EPOCH,"td":TD,"state":repos._json_param({"lifecycle":life})})
-        for n,(sym,exit_type,family,action_label,qty) in enumerate(GROUPS):
-            auth = {"US_SWING_EXIT_MODE":"V3_ACTIVE_PRACTICE","US_SWING_V3_DEPLOY_APPROVED":"1"} if family=="PROFIT_DEFENSE_PARTIAL" else {"US_SWING_EXIT_MODE":"LEGACY_V2"}
-            from trader.us.decision_evidence_5w1h import build_decision_evidence
-            entry={}
-            # Native V3 original signed BUY decision including actual 5W1H.
-            # Older V2 receipts retain explicit typed order scope without an
-            # invented historical BUY decision.
-            if family=="PROFIT_DEFENSE_PARTIAL":
-                evidence_symbol="SYNWRONG" if defect=="wrong_5w1h_symbol" and n==2 else sym
-                evidence=build_decision_evidence(decision_id=f"synthetic-entry-{sym}",side="BUY",
-                    strategy_owner="US_STANDARD",symbol=evidence_symbol,
-                    decision_at=TD+"T14:30:00+00:00",policy_version="fixture-v3",
-                    code_sha="f"*40,position_lifecycle_id="ENTRY:US_STANDARD:"+evidence_symbol,
-                    decision_reason="synthetic confirmed entry",facts={},thresholds={},
-                    market_context={},sizing={})
-                entry={"entry_decision_evidence_5w1h":evidence,"entry_decision_evidence_sha256":evidence["sha256"]}
-            with patch.dict(os.environ, auth):
-                contract = build_us_entry_exit_contract({"symbol":sym,"strategy_owner":"US_STANDARD",
-                    "position_action":"NEW_POSITION_BUY","book":"SWING_BOOK",
-                    "horizon":"SWING_CARRY","exit_policy":"US_SWING_DEFAULT",**entry})
-            if defect=="wrong_signed_symbol" and n==2:
+        # Original native BUY lineage remains present after all current
+        # SELL receipts, same scope and contract across one position cycle.
+        originals={}
+        from trader.us.decision_evidence_5w1h import (build_decision_evidence,
+            verified_original_buy_decision_binding,attach_original_buy_bound_sell_audit)
+        for bn,sym in enumerate(CYCLE):
+            buy_day="2026-12-29";key="SYNTH-ORIG-BUY-"+sym;no=str(69900+bn)
+            esym="SYNWRONG" if defect=="wrong_5w1h_symbol" and sym=="SYNBBB" else sym
+            evidence=build_decision_evidence(decision_id=f"synthetic-entry-{sym}",side="BUY",
+                strategy_owner="US_STANDARD",symbol=esym,decision_at=buy_day+"T14:30:00+00:00",
+                policy_version="fixture-v3",code_sha="f"*40,position_lifecycle_id="ENTRY:US_STANDARD:"+esym,
+                decision_reason="synthetic confirmed entry",facts={},thresholds={},market_context={},sizing={"qty":25})
+            with patch.dict(os.environ,{"US_SWING_EXIT_MODE":"V3_ACTIVE_PRACTICE","US_SWING_V3_DEPLOY_APPROVED":"1"}):
+                contract=build_us_entry_exit_contract({"symbol":sym,"strategy_owner":"US_STANDARD",
+                    "position_action":"NEW_POSITION_BUY","book":"SWING_BOOK","horizon":"SWING_CARRY",
+                    "exit_policy":"US_SWING_DEFAULT","entry_decision_evidence_5w1h":evidence,
+                    "entry_decision_evidence_sha256":evidence["sha256"]})
+            if defect=="wrong_signed_symbol" and sym=="SYNBBB":
                 from trader.us.entry_exit_contract import _sha, verify_us_entry_exit_contract
-                contract=deepcopy(contract)
                 contract["symbol"]="SYNWRONG"
                 contract.pop("sha256")
                 contract["sha256"]=_sha(contract)
                 assert verify_us_entry_exit_contract(contract)
+            original_meta={"position_action":"NEW_POSITION_BUY","env":"practice","strategy_owner":"US_STANDARD",
+                "broker_account_hash":FP,"trading_epoch_id":EPOCH,"portfolio_epoch_id":PORT,
+                "position_cycle_id":CYCLE[sym],"position_lifecycle_id":CYCLE[sym],
+                "entry_exit_contract":contract,"entry_exit_contract_sha256":contract["sha256"],
+                "entry_exit_contract_version":contract["version"],"pre_order_holding_qty":0,
+                "entry_decision_evidence_5w1h":evidence,"entry_decision_evidence_sha256":evidence["sha256"]}
+            fill_meta={**original_meta,"fill_evidence_type":"KIS_ORDER_CUMULATIVE_ACTUAL",
+                       "source_endpoint":"KIS_INQUIRE_CCNL","cumulative_filled_qty":25,"is_synthetic":False}
+            params={"day":buy_day,"key":key,"no":no,"sym":sym,"e":EPOCH,"a":FP,"p":PORT,
+                    "cycle":CYCLE[sym],"meta":repos._json_param(original_meta),"fill_meta":repos._json_param(fill_meta)}
+            c.execute(sa.text("""
+              INSERT INTO us_order_intents(trade_date,client_order_key,symbol,exchange,side,qty,strategy,status,
+                           trading_epoch_id,account_id,portfolio_epoch_id,position_cycle_id,meta)
+              VALUES (:day,:key,:sym,'NASDAQ','BUY',25,'us_pb1','SENT',:e,:a,:p,:cycle,CAST(:meta AS jsonb))
+            """),params)
+            c.execute(sa.text("""
+              INSERT INTO us_orders(trade_date,client_order_key,symbol,exchange,side,qty_requested,qty_filled,
+                           avg_price_usd,order_no,status,trading_epoch_id,account_id,portfolio_epoch_id,position_cycle_id,meta,dry_run)
+              VALUES (:day,:key,:sym,'NASDAQ','BUY',25,25,100,:no,'FILLED',:e,:a,:p,:cycle,CAST(:meta AS jsonb),FALSE)
+            """),params)
+            c.execute(sa.text("""
+              INSERT INTO us_fills(trade_date,client_order_key,symbol,exchange,side,qty,price_usd,order_no,
+                           filled_at,meta,fill_idempotency_key,trading_epoch_id,account_id,portfolio_epoch_id,position_cycle_id)
+              VALUES (:day,:key,:sym,'NASDAQ','BUY',25,100,:no,'2026-12-29T14:35:00+00:00',
+                        CAST(:fill_meta AS jsonb),:key,:e,:a,:p,:cycle)
+            """),params)
+            receipt={"source_buy_trade_date":buy_day,"source_buy_client_order_key":key,
+                     "source_entry_contract_sha256":contract["sha256"],"position_cycle_id":CYCLE[sym],
+                     "portfolio_epoch_id":PORT}
+            binding=verified_original_buy_decision_binding(symbol=sym,cycle=CYCLE[sym],contract=contract,
+                intent_meta=original_meta,order_meta=original_meta,fill_meta=fill_meta,original_order_key=key,
+                account_hash=FP,trading_epoch_id=EPOCH,portfolio_epoch_id=PORT)
+            if esym==sym: assert binding
+            originals[sym]=(contract,receipt,binding)
+        for n,(sym,exit_type,family,action_label,qty) in enumerate(GROUPS):
+            original,receipt,binding=originals[sym]
+            contract=deepcopy(original)
             meta={"strategy_owner":"US_STANDARD","broker_account_hash":FP,"trading_epoch_id":EPOCH,
                   "portfolio_epoch_id":PORT,"position_cycle_id":CYCLE[sym],"position_lifecycle_id":CYCLE[sym],
-                  "entry_exit_contract":contract,"entry_exit_contract_sha256":contract["sha256"],
-                  "entry_exit_contract_version":contract["version"],"broker_avg_price":100.0,
-                  "exit_type":exit_type,"exit_family":family,"semantic_action":action_label,
-                  "reason":"synthetic strategy result"}
+                  "broker_avg_price":100.0,"stop_type":exit_type,"exit_family":family,
+                  "source_entry_contract_version":original["version"],"source_entry_contract_sha256":original["sha256"],
+                  "us_original_buy_sst_v1":receipt,
+                  "reason":f"synthetic original {exit_type} observed signal"}
             if family=="PROFIT_DEFENSE_PARTIAL":
-                meta.update(source_entry_contract_version=contract["version"],
-                            source_entry_contract_sha256=contract["sha256"],
+                meta.update(semantic_action=action_label,exit_stage=action_label,
                             v3_signed_entry_contract=deepcopy(contract))
+            if binding:
+                audit={"symbol":sym,"side":"SELL","qty":qty,"strategy_owner":"US_STANDARD",
+                       "position_lifecycle_id":CYCLE[sym],"client_order_key":f"SYNTH-NONTP-{n}",
+                       "exit_type":exit_type,"meta":meta}
+                assert attach_original_buy_bound_sell_audit(audit,contract=original,binding=binding,
+                    decision_at=TD+"T15:10:00+00:00",code_sha="f"*40)=="VERIFIED"
+            if defect=="wrong_soft_instance" and n==0:
+                meta["semantic_action"]="US_LEGACY_SOFT_STOP_FIRST_PARTIAL"
             from trader.us.execution.order_router import _semantic_action_identity
             identity=_semantic_action_identity({"symbol":sym,"side":"SELL","trade_date":TD,"qty":qty,
                     "strategy_owner":"US_STANDARD","position_lifecycle_id":CYCLE[sym],"meta":meta},
@@ -110,7 +150,7 @@ def seed_non_tp(e, holdings, *, closed=True, defect=None):
             key=f"SYNTH-NONTP-{n}";attempt=f"SYNTH-ATTEMPT-{n}";no=str(70100+n)
             meta.update(execution_action_key=action,submit_attempt_id=attempt)
             p={"e":EPOCH,"a":FP,"p":PORT,"cycle":CYCLE[sym],"td":TD,"action":action,
-                "label":action_label,"instance":instance,"qty":qty,"attempt":attempt,
+                "label":identity.action,"instance":instance,"qty":qty,"attempt":attempt,
                 "key":key,"sym":sym,"no":no}
             c.execute(sa.text("""
                 INSERT INTO us_execution_claims(action_key,env,account_id,market,trading_epoch_id,
@@ -191,7 +231,7 @@ def assert_four_witnesses(e):
         # No account, broker order numbers or proprietary payload: typed
         # eligibility evidence for synthetic fixture diagnosis only.
         with e.connect() as c:
-            orders=c.execute(sa.text("SELECT meta->>'exit_type' AS kind,meta->>'strategy_owner' AS owner,meta->>'source_endpoint' AS source,status,qty_requested,qty_filled FROM us_orders ORDER BY id")).mappings().all()
+            orders=c.execute(sa.text("SELECT COALESCE(meta->>'stop_type',meta->>'exit_type') AS kind,meta->>'strategy_owner' AS owner,meta->>'source_endpoint' AS source,status,qty_requested,qty_filled FROM us_orders WHERE side='SELL' ORDER BY id")).mappings().all()
             fills=c.execute(sa.text("SELECT meta->>'fill_evidence_type' AS kind,meta->>'source_endpoint' AS source,meta->>'remaining_qty' AS remaining FROM us_fills ORDER BY id")).mappings().all()
             claims=c.execute(sa.text("SELECT action,action_state,target_qty,cumulative_filled_qty,remaining_target_qty,action_instance IS NOT NULL AS instance_present FROM us_execution_claims ORDER BY action")).mappings().all()
         pytest.fail(f"expected four exact canonical generic receipts: captured={len(ws)}, orders={list(orders)}, fills={list(fills)}, claims={list(claims)}")
@@ -376,6 +416,14 @@ def test_non_tp_typed_source_alias_and_closed_clock(pg_engine,monkeypatch,tmp_pa
     assert set(verify_current_receipts(ws,rows,trade_date=TD,scope=scope))=={2}
     with pg_engine.begin() as c:
         c.execute(sa.text("DELETE FROM us_order_events WHERE event_id=:id"),{"id":event_id})
+    assert set(verify_current_receipts(ws,rows,trade_date=TD,scope=scope))==set(range(4))
+    # An exact original BUY source removal/change revokes all receipts
+    # for that lifecycle even when native current SELL economics unchanged.
+    with pg_engine.begin() as c:
+        c.execute(sa.text("UPDATE us_order_intents SET meta=jsonb_set(meta,'{entry_exit_contract_sha256}',to_jsonb(CAST('wrong-original-sha' AS text))) WHERE client_order_key='SYNTH-ORIG-BUY-SYNAAA'"))
+    assert set(verify_current_receipts(ws,rows,trade_date=TD,scope=scope))=={2}
+    with pg_engine.begin() as c:
+        c.execute(sa.text("UPDATE us_order_intents i SET meta=o.meta FROM us_orders o WHERE i.client_order_key=o.client_order_key AND i.client_order_key='SYNTH-ORIG-BUY-SYNAAA'"))
     assert set(verify_current_receipts(ws,rows,trade_date=TD,scope=scope))==set(range(4))
     # Actual extra inactive numeric alias with a distinct client is not an
     # exact original fill even if quantities and prices are otherwise valid.
