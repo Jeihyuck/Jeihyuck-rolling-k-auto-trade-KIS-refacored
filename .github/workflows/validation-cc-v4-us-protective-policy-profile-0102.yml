@@ -1,0 +1,187 @@
+name: US native quote protective decision policy phase baseline (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-us-protective-policy-profile-0102"]
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact approved #527 risk proof and native lifecycle fixture
+        run: |
+          set -euo pipefail
+          git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts
+          test "$(git hash-object validation/test_buy_risk_native_profile_0102.py)" = d2db4b34135f17ff336d7e15eb6ca773584e6ff0
+          test "$(git hash-object trader/compact_core_v4/buy_risk_preio.py)" = c73759e5a96ae3839468cab3839ff439c3a4619b
+          test "$(git hash-object trader/compact_core_v4/buy_preio_fence.py)" = 937696dbf38d22ba01d6dea87c733e49b762bcec
+          test "$(git hash-object trader/compact_core_v4/buy_cash_gate.py)" = f1a7b53a0889cb5e9564c8fee24b0cc92a613deb
+          test "$(git hash-object trader/compact_core_v4/us_prepared_protection.py)" = 091b343f927d75e74cdbc83b97722a5d7a26f4b1
+          test "$(git hash-object tests/compact_core_v4_db/test_buy_risk_preio.py)" = 8f27bd124e13a516e03668377eaddb165a31a3db
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_protection_gate.py)" = 8e2f149358faeae720c2d72eed10f246d5f9df76
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_lifecycle.py)" = a61a5f48010c98e1485a021ae50fd119c27a7543
+          test "$(git hash-object tests/compact_core_v4_db/test_us_verified_entry_policy.py)" = 1ce20f6dfe9814ac727ec515f16082d0c0a25e0e
+          test "$(git hash-object validation/test_protective_policy_profile_0102.py)" = 1fbe4da82b6853bd20df0a8561eff847558bd612
+          test "$(git hash-object trader/compact_core_v4/us_hard_stop_protection.py)" = 5f9cb6ecfcb1b35ffc6d97ccaa74d17db95c6281
+          test "$(git hash-object trader/compact_core_v4/us_soft_stop_protection.py)" = ee8ee1f65d0b7bfe443fa504ac515196c522a298
+          test "$(git hash-object trader/compact_core_v4/us_runner_protection.py)" = af143b41d7befcb4255d8a53c9907f979f25ae6c
+          test "$(git hash-object trader/us/entry_exit_contract.py)" = d84e58e89c664e0176ad42c8dfa7757e8afb7fd7
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Actual managed BUY arm/final risk phases with native receipts
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/mutation-run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.IPv4Address(addr)
+                      assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          from test_protective_policy_profile_0102 import NativeProtectivePolicyProfile
+          for mode in ("empty","peer"):
+              for slot in range(4):
+                  os.environ["CC_V4_BUY_RISK_MODE"]=mode;os.environ["CC_V4_BUY_RISK_SLOT"]=str(slot)
+                  os.environ["CC_V4_POLICY_PROFILE"]="1" if slot==3 else "0"
+                  reset_disposable()
+                  result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([NativeProtectivePolicyProfile("test_native_risk_path")]))
+                  assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          PY
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/validation" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_SEND_BLOCK_LOAD="${{ matrix.load }}" python -B "$RUNNER_TEMP/mutation-run.py" | tee "$RUNNER_TEMP/risk.log"
+          python - "$RUNNER_TEMP/risk.log" "${{ matrix.load }}" <<'PY'
+          import json,statistics,sys
+          rows=[json.loads(x.split("PROTECTIVE_POLICY_BASELINE ",1)[1]) for x in open(sys.argv[1]) if "PROTECTIVE_POLICY_BASELINE {" in x]
+          old=[json.loads(x.split("BUY_RISK_NATIVE_BASELINE ",1)[1]) for x in open(sys.argv[1]) if "BUY_RISK_NATIVE_BASELINE {" in x]
+          n=int(sys.argv[2]);assert len(rows)==len(old)==8 and all(r["n"]==n and r["actual_hold_count"]==n and not r["auth"] for r in rows)
+          result={}
+          def dist(a):
+              a=list(a);return dict(mean=statistics.mean(a),p95=max(a),sum=sum(a),raw=a)
+          for mode in ("empty","peer"):
+              g=[r for r in rows if r["mode"]==mode];p=next(r for r in g if r["profile"]);plain=[r for r in g if not r["profile"]];assert len(plain)==3
+              orig=[r for r in old if r["mode"]==mode and r["slot"]<3];assert len(orig)==3 and all(r["economics_verified"] and r["candidates"]==8 and r["duplicate"]==0 for r in orig)
+              rec=p["records"];h=[r for r in rec if r["kind"]=="hold" and r["status"]=="US_NATIVE_PROTECTION_HOLD_RECORDED"];assert len(h)==n
+              def helper(r,name):return sum(x["wall"] for x in r["calls"].get(name,[]))
+              # hard.direct + soft (includes hard.from_soft) + runner are non-overlapping top-level evals.
+              out=dict(plain_wave=dist(r["wave"]["wall"] for r in plain),plain_whole=dist(r["whole_ms"] for r in orig),
+                    profile_wave=p["wave"],hold_wall=dist(r["wall"] for r in h),hold_sql_time=dist(r["sql_total_ms"] for r in h),
+                    pure_eval=dist(helper(r,"hard.direct")+helper(r,"soft")+helper(r,"runner") for r in h),
+                    validations={name:dict(count=sum(len(r["calls"].get(name,[])) for r in h),ms=dist(helper(r,name) for r in h)) for name in
+                      ("hard.direct","hard.from_soft","soft","runner","contract.hard","contract.runner","contract.integrity","contract.integrity_state","contract.hash","runner.deepcopy")},
+                    hold_sql=[r["count"] for r in h],
+                    hard_signal=next(r for r in rec if r["kind"]=="hold" and r["status"]=="US_HARD_STOP_REQUIRES_ORDER"),
+                    hard_reserve=next(r for r in rec if r["kind"]=="reserve"),
+                    candidate=next(r for r in rec if r["kind"]=="candidates"))
+              result[mode]=out
+          print("PROTECTIVE_POLICY_BASELINE_SUMMARY "+json.dumps(dict(n=n,result=result)),flush=True)
+          PY
+  original-controls:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact approved #527 risk proof and native lifecycle fixture
+        run: |
+          set -euo pipefail
+          git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts
+          test "$(git hash-object validation/test_buy_risk_native_profile_0102.py)" = d2db4b34135f17ff336d7e15eb6ca773584e6ff0
+          test "$(git hash-object trader/compact_core_v4/buy_risk_preio.py)" = c73759e5a96ae3839468cab3839ff439c3a4619b
+          test "$(git hash-object trader/compact_core_v4/buy_preio_fence.py)" = 937696dbf38d22ba01d6dea87c733e49b762bcec
+          test "$(git hash-object trader/compact_core_v4/buy_cash_gate.py)" = f1a7b53a0889cb5e9564c8fee24b0cc92a613deb
+          test "$(git hash-object trader/compact_core_v4/us_prepared_protection.py)" = 091b343f927d75e74cdbc83b97722a5d7a26f4b1
+          test "$(git hash-object tests/compact_core_v4_db/test_buy_risk_preio.py)" = 8f27bd124e13a516e03668377eaddb165a31a3db
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_protection_gate.py)" = 8e2f149358faeae720c2d72eed10f246d5f9df76
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_lifecycle.py)" = a61a5f48010c98e1485a021ae50fd119c27a7543
+          test "$(git hash-object tests/compact_core_v4_db/test_us_verified_entry_policy.py)" = 1ce20f6dfe9814ac727ec515f16082d0c0a25e0e
+          test "$(git hash-object validation/test_protective_policy_profile_0102.py)" = 1fbe4da82b6853bd20df0a8561eff847558bd612
+          test "$(git hash-object trader/compact_core_v4/us_hard_stop_protection.py)" = 5f9cb6ecfcb1b35ffc6d97ccaa74d17db95c6281
+          test "$(git hash-object trader/compact_core_v4/us_soft_stop_protection.py)" = ee8ee1f65d0b7bfe443fa504ac515196c522a298
+          test "$(git hash-object trader/compact_core_v4/us_runner_protection.py)" = af143b41d7befcb4255d8a53c9907f979f25ae6c
+          test "$(git hash-object trader/us/entry_exit_contract.py)" = d84e58e89c664e0176ad42c8dfa7757e8afb7fd7
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Original exact eight risk controls and missing/grouped sentinel
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/mutation-run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.IPv4Address(addr)
+                      assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          from test_us_pb1_hold_runtime import USPB1HoldRuntime
+          from test_us_soft_stop_handoff import SoftStopHandoff
+          from test_us_revised_soft_stop_handoff import RevisedSoftHandoff
+          from test_us_runner_quote_refresh import RunnerRefresh
+          total=0
+          for cls,expected in ((USPB1HoldRuntime,2),(SoftStopHandoff,2),(RevisedSoftHandoff,3),(RunnerRefresh,6)):
+              names=unittest.defaultTestLoader.getTestCaseNames(cls);assert len(names)==expected,(cls,names)
+              for name in names:
+                  reset_disposable()
+                  result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([cls(name)]))
+                  assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+                  total+=1
+          print("PROTECTIVE_POLICY_ORIGINAL_CONTROLS",total)
+          PY
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/validation" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 python -B "$RUNNER_TEMP/mutation-run.py" | tee "$RUNNER_TEMP/controls.log"
+          grep -E '^PROTECTIVE_POLICY_ORIGINAL_CONTROLS 13$' "$RUNNER_TEMP/controls.log"
