@@ -1,0 +1,132 @@
+name: TQQQ705 held history exact writer and SQL attribution
+on:
+  push:
+    branches: ["validation-cc-v4-tqqq705-history-profile-0101"]
+permissions:
+  contents: read
+jobs:
+  actual-history-profile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: us_tqqq_idle_ci
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d us_tqqq_idle_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact approved and original DA source; disposable databases
+        run: |
+          set -euo pipefail
+          DA=206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          V4=d232515e7375610fc4e94e9bcbdd788dbb818827
+          test "$(git diff --name-only "$V4" HEAD -- trader migrations tests)" = "$(printf '%s\n' trader/compact_core_v4/tqqq_hold_completion.py trader/compact_core_v4/tqqq_risk_off_history.py)"
+          git worktree add --detach "$RUNNER_TEMP/tqqq705-da" "$DA"
+          git worktree add --detach "$RUNNER_TEMP/tqqq705-v4" "$V4"
+          python - "$GITHUB_WORKSPACE/validation/cc_v4_tqqq705_risk_off_baseline.json" "$RUNNER_TEMP" <<'PY'
+          import json,sys,subprocess
+          from pathlib import Path
+          m=json.load(open(sys.argv[1]));root=Path(sys.argv[2])
+          assert m["synthetic"] and not m["order_authority"] and len(m["source_pins"])==21
+          for p in m["source_pins"]:
+              d=root/("tqqq705-"+p["tree"])
+              assert subprocess.check_output(["git","rev-parse","HEAD"],cwd=d,text=True).strip()==m[p["tree"]]
+              assert subprocess.check_output(["git","hash-object",p["path"]],cwd=d,text=True).strip()==p["blob"],p
+          PY
+          test "$(git hash-object validation/test_tqqq705_v4_baseline.py)" = "$(git rev-parse 47e42e2244a32195a8239b2e215de22687a7c296:validation/test_tqqq705_v4_baseline.py)"
+          test "$(git hash-object validation/test_tqqq705_da_baseline.py)" = "$(git rev-parse 47e42e2244a32195a8239b2e215de22687a7c296:validation/test_tqqq705_da_baseline.py)"
+          python -m pip install -r "$RUNNER_TEMP/tqqq705-da/requirements.txt"
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+          mkdir -p "$RUNNER_TEMP/tqqq705-font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/tqqq705-font" python -c 'import matplotlib.font_manager'
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import os,ipaddress,psycopg2
+          assert os.environ["GITHUB_ACTIONS"]=="true"
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="us_tqqq_idle_ci")
+          c.autocommit=True
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="us_tqqq_idle_ci" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT datname FROM pg_database WHERE datname='cc_v4_isolated'");assert cur.fetchone() is None
+              cur.execute("CREATE DATABASE cc_v4_isolated")
+          c.close()
+          PY
+      - name: Actual original DA repository and native decision inputs
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/tqqq705-da"
+          cp "$GITHUB_WORKSPACE/validation/test_tqqq705_da_baseline.py" "$RUNNER_TEMP/test_tqqq705_da_baseline.py"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" RUNNER_TEMP="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/tqqq705-font" TRADER_RUNTIME_DIR="$RUNNER_TEMP/tqqq705-da-runtime" PYTHONPATH="$PWD:$PWD/tests/us" GITHUB_ACTIONS=true GITHUB_SHA="206e2604104f1d5dd9d1e824fb200cf9ad9238f2" PYTHON_DOTENV_DISABLED=1 KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 NO_TRADE=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 OFFLINE_MODE=1 PBCORE_TEST_POSTGRES_URL="postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/us_tqqq_idle_ci" TQQQ_SCOPE_VECTOR_PATH="$RUNNER_TEMP/tqqq705-original.json" python -B -m pytest -q -s "$RUNNER_TEMP/test_tqqq705_da_baseline.py" tests/us/test_us_tqqq_idle_io_20261229.py::test_298_exact_idle_ticks_save_and_pending_sum_eliminated tests/us/test_us_tqqq_idle_io_20261229.py::test_price_trigger_still_sends_protected_tp_and_version_cas --junitxml="$RUNNER_TEMP/tqqq705-da.xml" | tee "$RUNNER_TEMP/tqqq705-da.log"
+          python - "$RUNNER_TEMP/tqqq705-da.xml" <<'PY'
+          import sys,xml.etree.ElementTree as ET
+          root=ET.parse(sys.argv[1]);tests=root.findall(".//testcase")
+          assert len(tests)==3 and not root.findall(".//skipped") and not root.findall(".//failure") and not root.findall(".//error")
+          PY
+          grep '^TQQQ705_DA ' "$RUNNER_TEMP/tqqq705-da.log"
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Exact previous source and fixture; isolated writer/SQL profile
+        run: |
+          set -euo pipefail
+          CHECKED=256c94473beab14a796a72239b77a4ce05f2ca31
+          test -z "$(git diff --name-only "$CHECKED" HEAD -- trader migrations tests validation/test_tqqq705_v4_candidate.py validation/cc_v4_tqqq705_native_load.py)"
+          test "$(git hash-object trader/compact_core_v4/tqqq_hold_completion.py)" = "a22ecc2130b8a02a77dab868dad673bb66cce643"
+          test "$(git hash-object validation/test_tqqq705_v4_candidate.py)" = "bddad37e7f798ab464fb384dc6e705aff937ce85"
+          cd "$GITHUB_WORKSPACE"
+          for pair in 0 1 2 3 4 5; do
+            modes="plain instrumented"
+            if [ "$((pair % 2))" = 1 ]; then modes="instrumented plain"; fi
+            for mode in $modes; do
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" RUNNER_TEMP="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/tqqq705-font" TRADER_RUNTIME_DIR="$RUNNER_TEMP/tqqq705-candidate-runtime" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true PYTHON_DOTENV_DISABLED=1 KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 NO_TRADE=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 OFFLINE_MODE=1 CC_V4_ISOLATED_PG=1 TQQQ_SCOPE_VECTOR_PATH="$RUNNER_TEMP/tqqq705-original.json" TQQQ705_HISTORY_LOAD=1 TQQQ_ARM=candidate TQQQ_PAIR="$pair" TQQQ_PROFILE_MODE="$mode" python -B validation/cc_v4_tqqq705_history_profile.py | tee -a "$RUNNER_TEMP/tqqq705-profile-$mode.log"
+            done
+          done
+          for pair in 0 1 2; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" RUNNER_TEMP="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/tqqq705-font" TRADER_RUNTIME_DIR="$RUNNER_TEMP/tqqq705-candidate-runtime" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true PYTHON_DOTENV_DISABLED=1 KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 NO_TRADE=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 OFFLINE_MODE=1 CC_V4_ISOLATED_PG=1 TQQQ_SCOPE_VECTOR_PATH="$RUNNER_TEMP/tqqq705-original.json" TQQQ705_HISTORY_LOAD=1 TQQQ_ARM=candidate TQQQ_PAIR="$pair" TQQQ_PROFILE_MODE=overlap python -B validation/cc_v4_tqqq705_history_profile.py | tee -a "$RUNNER_TEMP/tqqq705-profile-overlap.log"
+          done
+          python - "$RUNNER_TEMP" <<'PY'
+          import json,sys,math,statistics
+          from pathlib import Path
+          root=Path(sys.argv[1])
+          def read(mode,marker):
+              return [json.loads(x.split(marker,1)[1]) for x in (root/f"tqqq705-profile-{mode}.log").read_text().splitlines() if marker in x]
+          def stat(xs):
+              assert xs and all(math.isfinite(x) and x>=0 for x in xs)
+              return [statistics.mean(xs),statistics.median(xs),max(xs)]
+          for mode,total in (("plain",6),("instrumented",6),("overlap",3)):
+              rows=read(mode,"TQQQ705_HISTORY_LOAD ")
+              assert len(rows)==total and {r["pair"] for r in rows}==set(range(total))
+              assert all(r["status"]=="TQQQ_NATIVE_JOINT_HOLD_RECORDED" and r["economics_unchanged"] and r["new_orders"]==0 and r["prior_receipts"]==2 for r in rows)
+              retained=[r for r in rows if r["pair"] or mode=="overlap"]
+              result={"whole_attempt_ms":stat([r["elapsed_ms"] for r in retained]),"whole_sql":[r["sql"] for r in retained],"mode":mode}
+              if mode!="plain":
+                  profiles=read(mode,"TQQQ705_PROFILE ")
+                  assert len(profiles)==total and {r["pair"] for r in profiles}==set(range(total))
+                  profiles=[r for r in profiles if r["pair"] or mode=="overlap"]
+                  for key in ("writer_acquire_sql_ms","writer_held_to_commit_event_ms","writer_held_to_hold_return_upper_ms","sql_ms"):
+                      result[key]=stat([r[key] for r in profiles])
+                  result["scope_sql"]=[r["sql_count"] for r in profiles]
+                  result["inclusive_phases"]={}
+                  for phase in ("hold","unresolved_build","history","original_proof","bound_event"):
+                      items=[x for r in profiles for x in r["phases"] if x["phase"]==phase]
+                      assert len(items)==len(profiles)
+                      result["inclusive_phases"][phase]={key:stat([x[key] for x in items]) for key in ("wall_ms","cpu_ms","inclusive_sql")}
+                  if mode=="overlap":
+                      assert all(r["overlap"]["actual_pg_blocker"] and r["subsequent_native_sell"]==dict(fake=1,duplicate=0,qty=10,gross="930",custody=0,receipts=2) for r in profiles)
+                      result["sibling_quote_claim_ms"]=stat([r["overlap"]["claim_ms"] for r in profiles])
+                      result["sibling_writer_acquire_sql_ms"]=stat([r["overlap"]["sibling_writer_acquire_sql_ms"] for r in profiles])
+                      result["sibling_hold_wall_ms"]=stat([r["overlap"]["hold_wall_ms"] for r in profiles])
+              print("TQQQ705_PROFILE_SUMMARY",json.dumps(result,sort_keys=True),flush=True)
+          PY
+          test -z "$(git diff HEAD -- trader migrations tests)"
