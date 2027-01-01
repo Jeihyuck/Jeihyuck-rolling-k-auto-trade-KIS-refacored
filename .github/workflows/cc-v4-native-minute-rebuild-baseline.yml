@@ -1,0 +1,109 @@
+name: Original native minute source gap and correction rebuild baseline
+on:
+  push:
+    branches: ["validation-cc-v4-native-minute-authoritative-rebuild-0101"]
+permissions:
+  contents: read
+jobs:
+  baseline:
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Exact approved current V4 and original DA source
+        run: |
+          set -euo pipefail
+          git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests
+          test "$(git rev-parse HEAD:trader/compact_core_v4/completed_bars.py)" = 24151aeab4d9db7a9727de079fca877c6113d127
+          test "$(git rev-parse HEAD:trader/compact_core_v4/native_bar_adapter.py)" = 93701878f353221d1e130efe897bbe4a8c0a916d
+          test "$(git rev-parse HEAD:trader/compact_core_v4/us_entry_advisory.py)" = 39d614be123875c7e088986aaa54ead1b185e75d
+          test "$(git rev-parse HEAD:trader/compact_core_v4/kr_entry_advisory.py)" = ab4dbb35204facf746061d99afeff3ad8271e055
+          test "$(git rev-parse HEAD:trader/compact_core_v4/durable_decision_inbox.py)" = 9c96a67a5226ec8332101a3c9ae560a70eaf8311
+          test "$(git rev-parse HEAD:trader/compact_core_v4/decision_inputs.py)" = bfcc6703e6aa8912ea28927e426d22e36557e48f
+          test "$(git rev-parse HEAD:trader/compact_core_v4/prep_workset.py)" = 550f2dc34dc2841cced8bd1ccc5ce7ba9bb216b9
+          git worktree add --detach "$RUNNER_TEMP/da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git -C "$RUNNER_TEMP/da" rev-parse HEAD)" = 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git -C "$RUNNER_TEMP/da" rev-parse HEAD:trader/us/entry_timing/opening_observer.py)" = 2bfe8c8d33ee3e3627cf4314e3199a2b990d5137
+          test "$(git -C "$RUNNER_TEMP/da" rev-parse HEAD:trader/us/entry_timing/opportunity.py)" = c3ed8b699641274ab6d9c95cff1cadcd4ce4a0b2
+          test "$(git -C "$RUNNER_TEMP/da" rev-parse HEAD:trader/kr/opening_bar_contract.py)" = 2552bb70dec99c203e52a7469bc4f2287254c447
+          # Held producer #851 and retirement #834 are provenance only; no merge or execution.
+          git cat-file -e 23f069b9394dca2d09f2a7a877154c0269263fd4^{commit}
+          git cat-file -e 42f58bcfd65f8c5131b9700e57825d79c53a863a^{commit}
+      - name: Actual original DA native-shaped source store and read-only V4 baseline
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          mkdir -p "$RUNNER_TEMP/minute-fixture"
+          cat > "$RUNNER_TEMP/guarded-da.py" <<'PY'
+          import sys,runpy,os
+          from pathlib import Path
+          ns={};exec(compile(Path(os.environ["GUARD_PATH"]).read_text().split("sys.addaudithook(guard)")[0],"<existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          assert os.environ["CC_V4_ISOLATED_PG"]=="0"
+          runpy.run_path(os.environ["DA_SCRIPT"],run_name="__main__")
+          PY
+          (cd "$RUNNER_TEMP/da" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" RUNNER_TEMP="$RUNNER_TEMP" PYTHONPATH="$RUNNER_TEMP/da" DA_TREE="$RUNNER_TEMP/da" TRADER_RUNTIME_DIR="$RUNNER_TEMP/minute-fixture/da-runtime" CC_V4_MINUTE_WITNESS="$RUNNER_TEMP/minute-fixture/source.json" CC_V4_MINUTE_LOAD="${{ matrix.load }}" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=0 GUARD_PATH="$root/tests/compact_core_v4_db/run_isolated.py" DA_SCRIPT="$root/validation/cc_v4_da_minute_rebuild_source.py" python -B "$RUNNER_TEMP/guarded-da.py") | tee "$RUNNER_TEMP/source.log"
+          git -C "$RUNNER_TEMP/da" diff --exit-code -- trader tests
+          cat > "$RUNNER_TEMP/guarded-v4.py" <<'PY'
+          import sys,os,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.IPv4Address(addr)
+                      assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          from test_native_minute_rebuild_baseline import NativeRebuildBaseline
+          for name in ("test_kr_normal","test_us_normal","test_kr_delayed"):
+              reset_disposable()
+              result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([NativeRebuildBaseline(name)]))
+              assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          PY
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/validation" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_MINUTE_LOAD="${{ matrix.load }}" CC_V4_MINUTE_WITNESS="$RUNNER_TEMP/minute-fixture/source.json" python -B "$RUNNER_TEMP/guarded-v4.py" | tee "$RUNNER_TEMP/v4.log"
+          python - "$RUNNER_TEMP/minute-fixture/source.json" "$RUNNER_TEMP/source.log" "$RUNNER_TEMP/v4.log" "${{ matrix.load }}" <<'PY'
+          import ast,sys,json,hashlib
+          from pathlib import Path
+          file,source,v4,n=sys.argv[1:];n=int(n);p=Path(file)
+          row=[ast.literal_eval(s.split("DA_NATIVE_MINUTE_REBUILD_SOURCE ",1)[1]) for s in Path(source).read_text().splitlines() if s.startswith("DA_NATIVE_MINUTE_REBUILD_SOURCE ")]
+          assert len(row)==1 and row[0]["n"]==n and row[0]["items"]==2*n+1 and row[0]["witness_sha256"]==hashlib.sha256(p.read_bytes()).hexdigest()
+          results=[ast.literal_eval(s.split("V4_NATIVE_MINUTE_REBUILD_BASELINE ",1)[1]) for s in Path(v4).read_text().splitlines() if s.startswith("V4_NATIVE_MINUTE_REBUILD_BASELINE ")]
+          assert len(results)==2*n+1 and all(r["original_geometry_equal"] and not r["exposure_or_order_authority"] for r in results)
+          debt=[r for r in results if r["kind"]!="healthy"];assert len(debt)==5
+          assert all(r["same_event_conflict"] and r["restart_naive_rejected"]>0 for r in debt)
+          assert sum(r["kind"]=="gap" and r["old_gap"] and r["old_count"]==r["full_count"]-2 for r in debt)==3
+          assert sum(r["kind"]=="correction" and r["old_count"]==r["full_count"] for r in debt)==2
+          print("NATIVE_MINUTE_REBUILD_PROVEN_GAP",dict(n=n,source_symbols=len(results),old_nonrepairable=len(debt),
+              record_clock_sequence_available=False,held_owned_producer="23f069",held_expiry="42f58",order_authority=False))
+          PY
