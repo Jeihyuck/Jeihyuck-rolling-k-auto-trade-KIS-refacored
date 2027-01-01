@@ -7101,3 +7101,5 @@ Actual paired timing distributions (exact five pairs per mode and load, nearest 
   }
 ]
 ```
+## Final exact stock
+Run53188671572 job164708714980 SUCCESS: SQLite758 (730+28 skips)208.303s, PG758 (739+19)380.490s, native wire5 .642s. All six strict timing failures remain HOLD; no promotion.
