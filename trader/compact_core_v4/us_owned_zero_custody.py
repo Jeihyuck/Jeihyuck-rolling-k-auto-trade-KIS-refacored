@@ -212,7 +212,7 @@ class _OwnedZeroProof:
             # either wins the shared per-symbol try-lock and installs first
             # (zero proof then remains unproven), or defers its exact FIFO
             # head until the zero transaction is committed.
-            if not symbol_guard(db,scope,before.symbol):return None
+            if db.dialect.name=="postgresql" and not symbol_guard(db,scope,before.symbol):return None
             if not _lineage(db,rt,row,before,marker,book) or not self.current():return None
             return marker
         except (_Unproven,SettlementConflict,ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):return None

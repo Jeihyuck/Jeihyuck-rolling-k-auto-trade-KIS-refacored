@@ -75,15 +75,16 @@ class ClosedMemberBaseline(ComposedZeroTombstone):
         prior_events=events();prior_callbacks=len(callbacks());prior_econ=economic()
         self.assertEqual(1,len(h.fake.requests));self.assertIsNone(self.cadence.snapshot_hint(closed))
         sibling_before=self.driver.health()["protection"][sibling]["count"]
-        wave_results=[]
+        wave_results=[];wave_ms=[]
         for idx in range(3):
             self.advance(1)
-            prev=events()
+            prev=events();started=monotonic()
             h.push(closed,100)
             # Actual receiver/dispatch inserts a new event for the closed
             # symbol even though verified positive roster has excluded it.
             self.until(lambda:len(events())>len(prev))
-            self.hold_wave((sibling,))
+            self.hold_wave(tuple(s for s in h.symbols if s!=closed))
+            wave_ms.append((monotonic()-started)*1000)
             # Holder lane remains healthy while closed old member can become
             # CLAIMED/unproven and later fresh events wait in PENDING.
             wave_results.append(dict(wave=idx+1,event_count=len(events()),new_states=Counter(events()[k] for k in set(events())-set(prev)),callbacks=len(callbacks())-prior_callbacks))
@@ -109,7 +110,7 @@ class ClosedMemberBaseline(ComposedZeroTombstone):
         self.assertTrue(self.cash_state()[0]["uncertain"]);self.assertEqual(0,self.cash_state()[1])
         self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
         print("V4_CLOSED_MEMBER_DISPATCH_BASELINE",dict(load=self.n,native_terminal_zero=True,exact_tombstone_before=True,tombstone_blocked_by_new_active_events=True,old_frozen_member=True,
-            positive_durable_roster_excludes_closed=True,protection_required_after_zero=True,closed_fresh_events=len(new_events),
+            all_positive_wave_ms=wave_ms,positive_durable_roster_excludes_closed=True,protection_required_after_zero=True,closed_fresh_events=len(new_events),
             closed_event_states=dict(Counter(new_events.values())),closed_callback_status=callbacks()[prior_callbacks:],
             closed_health=final_health["protection_status"].get(closed),healthy_sibling_HOLDs=final_health["protection"][sibling]["count"]-sibling_before,
             wave_results=wave_results,physical_orders=1,new_buy_orders=0,extra_sell_orders=0,duplicate=0,economic_change=False,

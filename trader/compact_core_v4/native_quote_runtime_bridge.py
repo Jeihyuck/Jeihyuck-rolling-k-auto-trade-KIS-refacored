@@ -100,12 +100,15 @@ class IsolatedNativeQuoteRuntimeBridge:
             with self._lock:
                 self._queues[symbol].popleft()
                 self._blocked.pop(symbol,None)
-                if result==("EXACT_CLOSED_MEMBER_NOT_ROUTED",):
-                    self._closed_member_not_routed[symbol]=self._closed_member_not_routed.get(symbol,0)+1
             # A disconnect may have happened during I/O. Claim guard below
             # independently fences any just-journaled old generation.
-            return result[0] if self._current(q.event) else ("CLOSED_MEMBER_SOURCE_FENCED"
-                if result==("EXACT_CLOSED_MEMBER_NOT_ROUTED",) else "JOURNALED_BUT_FENCED")
+            current=self._current(q.event)
+            if result==("EXACT_CLOSED_MEMBER_NOT_ROUTED",):
+                with self._lock:
+                    if current:self._closed_member_not_routed[symbol]=self._closed_member_not_routed.get(symbol,0)+1
+                    else:self._fenced[symbol]=self._fenced.get(symbol,0)+1
+                return result[0] if current else "CLOSED_MEMBER_SOURCE_FENCED"
+            return result[0] if current else "JOURNALED_BUT_FENCED"
         except Exception:
             with self._lock:self._blocked[symbol]="DB_OFFER_UNCERTAIN"
             return "DB_OFFER_UNCERTAIN"

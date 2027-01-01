@@ -87,12 +87,44 @@ class ClosedMemberCandidate(ComposedZeroTombstone):
             self.assertEqual(prior_events,events())
         self.until(lambda:self.bridge.health()[closed]["closed_member_not_routed"]==1)
         self.assertEqual(prior_events,events());self.assertTrue(exact_zero_current())
+        # Pause the exact closed-marker verifier inside the writer-locked
+        # diagnostic. It must not hold the global inbox lane: a genuine
+        # sibling event is durably admitted while old proof is blocked.
+        # A healthy HOLD can still wait for the common account writer.
+        from threading import Event
+        from unittest.mock import patch
+        import trader.compact_core_v4.us_closed_member_native_route as route
+        original_verify=route.verify_closed_member;entered=Event();release=Event();paused=[False]
+        self.addCleanup(release.set)
+        def slow(*args,**kwargs):
+            if args[2].symbol==closed and not paused[0]:
+                paused[0]=True;entered.set()
+                self.assertTrue(release.wait(5))
+            return original_verify(*args,**kwargs)
+        def sib_events():
+            key=rt._inbox.key(c.us,Lane.PB1_PROTECTION)
+            with self.engine.connect() as db:return db.execute(sa.select(sa.func.count()).select_from(e).where(
+                e.c.lane_key==key,e.c.symbol==sibling)).scalar_one()
+        self.advance(1);old_count=sib_events()
+        previous=self.driver.health()["protection"][sibling]["count"]
+        with patch.object(route,"verify_closed_member",slow):
+            h.push(closed,100);self.assertTrue(entered.wait(5))
+            try:
+                h.push(sibling,100);self.until(lambda:sib_events()>old_count)
+                self.assertEqual(prior_events,events())
+            finally:release.set()
+            self.until(lambda:self.bridge.health()[closed]["closed_member_not_routed"]==2)
+            self.until(lambda:self.driver.health()["protection"][sibling]["count"]>previous
+                and self.driver.health()["protection"][sibling]["last_status"]=="CANONICAL_HOLD_RECORDED")
+        self.assertTrue(exact_zero_current())
+        wave_ms=[]
         for idx in range(3):
             self.advance(1)
-            prev=events()
+            prev=events();started=monotonic()
             h.push(closed,100)
-            self.until(lambda:self.bridge.health()[closed]["closed_member_not_routed"]==idx+2)
-            self.hold_wave((sibling,))
+            self.until(lambda:self.bridge.health()[closed]["closed_member_not_routed"]==idx+3)
+            self.hold_wave(tuple(s for s in h.symbols if s!=closed))
+            wave_ms.append((monotonic()-started)*1000)
             self.assertEqual(prev,events())
             wave_results.append(dict(wave=idx+1,event_count=len(events()),new_states={},callbacks=len(callbacks())-prior_callbacks))
         new_events={k:v for k,v in events().items() if k not in prior_events}
@@ -107,7 +139,7 @@ class ClosedMemberCandidate(ComposedZeroTombstone):
         self.assertEqual(1,len(h.fake.requests));self.assertEqual(0,c.count(c.buy.reserved))
         final_health=self.driver.health()
         self.assertIn(closed,final_health["required_symbols"]);self.assertNotIn(closed,final_health["durable_held"])
-        self.assertGreaterEqual(final_health["protection"][sibling]["count"]-sibling_before,4)
+        self.assertGreaterEqual(final_health["protection"][sibling]["count"]-sibling_before,5)
         self.assertEqual("CANONICAL_HOLD_RECORDED",final_health["protection"][sibling]["last_status"])
         self.assertTrue(self.cash_state()[0]["uncertain"]);self.assertEqual(0,self.cash_state()[1])
         # Corrupt retained marker: preserve the normal native route.
@@ -116,18 +148,24 @@ class ClosedMemberCandidate(ComposedZeroTombstone):
         with self.engine.begin() as db:
             proof=db.execute(sa.select(g.custody.c.account_source_proof).where(where)).scalar_one()
             db.execute(g.custody.update().where(where).values(account_source_proof=dict(proof,closed_member_digest="bad")))
-        try:
-            self.advance(1);h.push(closed,100)
-            self.until(lambda:len(events())>len(prior_events))
-            self.assertEqual(4,self.bridge.health()[closed]["closed_member_not_routed"])
-        finally:
-            with self.engine.begin() as db:db.execute(g.custody.update().where(where).values(account_source_proof=proof))
-        self.assertFalse(exact_zero_current())
-        self.assertTrue(any(v in ("PENDING","CLAIMED") for k,v in events().items() if k not in prior_events))
+        # Pause claim only for this adversarial state so the actual new
+        # event cannot legitimately complete before our restoration check.
+        # Earlier df5e run reproduced precisely that completion race.
+        with patch.object(self.driver,"_claim",return_value="FIXTURE_PAUSED_CLAIM"):
+            try:
+                self.advance(1);h.push(closed,100)
+                self.until(lambda:len(events())>len(prior_events))
+                self.assertEqual(5,self.bridge.health()[closed]["closed_member_not_routed"])
+                self.assertFalse(exact_zero_current())
+            finally:
+                with self.engine.begin() as db:db.execute(g.custody.update().where(where).values(account_source_proof=proof))
+            self.assertFalse(exact_zero_current())
+            self.assertTrue(any(v in ("PENDING","CLAIMED") for k,v in events().items() if k not in prior_events))
         self.assertEqual(1,len(h.fake.requests));self.assertEqual(0,c.count(c.buy.reserved))
         self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
         print("V4_CLOSED_MEMBER_DISPATCH_CANDIDATE",dict(load=self.n,native_terminal_zero=True,exact_tombstone_before=True,tombstone_preserved=True,
-            guard_busy_deferred=True,corrupt_marker_routes=True,closed_exact_suppressions=4,old_frozen_member=True,
+            guard_busy_deferred=True,slow_proof_sibling_durable_admitted=True,slow_proof_sibling_HOLD_after_writer_release=True,
+            corrupt_marker_routes=True,closed_exact_suppressions=5,old_frozen_member=True,all_positive_wave_ms=wave_ms,
             positive_durable_roster_excludes_closed=True,protection_required_after_zero=True,closed_fresh_events=len(new_events),
             closed_event_states=dict(Counter(new_events.values())),closed_callback_status=callbacks()[prior_callbacks:],
             closed_health=final_health["protection_status"].get(closed),healthy_sibling_HOLDs=final_health["protection"][sibling]["count"]-sibling_before,
