@@ -13,10 +13,10 @@ from trader.execution_state import SemanticActionIdentity
 from trader.settlement.core import SettlementConflict
 from .decision_events import Lane
 from .settlement_inbox import IsolatedSettlementInbox,_digest
-from .kr_sell_native_amount import NativeKRSellBook,receive_native_kr_sell,_order_no,verify_native_kr_book_proof
+from .kr_sell_native_amount import NativeKRSellBook,_capture_native_book,_receive_native_kr_sell_record,verify_native_kr_book_proof
 from .kr_ack_evidence import KRSubmitIntent,_qty,freeze_buy_intent,_digest as kr_buy_digest
 from .buy_settlement_inbox import IsolatedBuySettlementInbox
-from .kr_buy_native_amount import native_kr_buy_observation, linked_native_buy_book_proof
+from .kr_buy_native_amount import _native_kr_buy_observation_and_proof
 from .kr_pb1_native_proposal import kr_proof_digest
 
 KST=ZoneInfo("Asia/Seoul")
@@ -150,9 +150,8 @@ class IsolatedKRReceiptRuntime:
 
     def receive_buy(self,*,identity,symbol,attempt_id,client_key,broker_order_no,book):
         row=self._linked_buy(identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key)
-        obs=native_kr_buy_observation(identity=identity,symbol=symbol,attempt_id=attempt_id,
+        obs,proof=_native_kr_buy_observation_and_proof(identity=identity,symbol=symbol,attempt_id=attempt_id,
             client_key=client_key,broker_order_no=broker_order_no,requested_qty=row["qty"],book=book)
-        proof=linked_native_buy_book_proof(identity=identity,symbol=symbol,obs=obs,book=book)
         return self.buy.receive(identity=identity,symbol=symbol,attempt_id=attempt_id,observation=obs,
             authoritative_fill=True,_native_kr_book_proof=proof)
 
@@ -191,9 +190,16 @@ class IsolatedKRReceiptRuntime:
                 raise ValueError("unproven original ACK")
             received=datetime.fromisoformat(row["native_received_at"])
             intent=row["kr_native_intent"];submitted=datetime.fromisoformat(intent["submitted_at"])
-            rows=[r for r in book.rows if _order_no(r.get("odno"))==broker_order_no]
-            if len(rows)!=1:raise ValueError("original order unique")
-            raw=rows[0];day=identity.trade_date.strftime("%Y%m%d")
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError) as exc:
+            raise SettlementConflict("KR_RECEIPT_ORIGINAL_BOOK_IDENTITY_UNPROVEN") from exc
+        # Capture source bytes once, before any row identity/economics check.
+        # The lower source guard owns the same typed whole-book rejection.
+        try:captured=_capture_native_book(book,NativeKRSellBook)
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError) as exc:
+            raise SettlementConflict("ISOLATED_KR_NATIVE_ORIGINAL_UNPROVEN") from exc
+        try:
+            record=captured.select(broker_order_no)
+            raw=record.raw();day=identity.trade_date.strftime("%Y%m%d")
             native_time=datetime.strptime(day+raw["ord_tmd"],"%Y%m%d%H%M%S").replace(tzinfo=KST)
             qty=_qty(raw["ord_qty"]);filled=_qty(raw["tot_ccld_qty"])
             remain=_qty(raw["rmn_qty"]);cancelled=_qty(raw["cncl_cfrm_qty"]);rejected=_qty(raw["rjct_qty"])
@@ -206,8 +212,8 @@ class IsolatedKRReceiptRuntime:
             raise SettlementConflict("KR_RECEIPT_ORIGINAL_BOOK_IDENTITY_UNPROVEN") from exc
         # Positive cumulative fill alone changes economics. A cancelled
         # remainder may be priced here but release still needs separate proof.
-        return receive_native_kr_sell(self.sell,identity=identity,symbol=symbol,attempt_id=attempt_id,
-                      client_key=client_key,broker_order_no=broker_order_no,requested_qty=row["qty"],book=book)
+        return _receive_native_kr_sell_record(self.sell,identity=identity,symbol=symbol,attempt_id=attempt_id,
+                      client_key=client_key,broker_order_no=broker_order_no,requested_qty=row["qty"],record=record)
 
     def _build_sell_receipt_projection(self):
         """Fresh exact receipt and linked proof in a single DB statement.

@@ -5,7 +5,7 @@ from trader.settlement.core import SettlementConflict
 from decimal import Decimal
 
 from .close_review import FinalBrokerSnapshot,_proof_valid
-from .kr_buy_native_amount import NativeKRBuyBook,native_kr_buy_observation,linked_native_buy_book_proof,verify_linked_native_buy_book
+from .kr_buy_native_amount import NativeKRBuyBook,_native_kr_buy_observation_and_proof,verify_linked_native_buy_book
 from .kr_sell_native_amount import raw_rows_digest
 from .settlement_inbox import _digest
 from .kr_ack_evidence import _qty
@@ -49,9 +49,8 @@ def verify_kr_terminal_cash_source(source,*,identity,symbol,attempt_id,proof,sco
                 or source.broker.observed_at<datetime.fromisoformat(ack["native_received_at"])
                 or source.broker.spendable!=proof.spendable or proof.source_digest!=kr_buy_cash_source_digest(source)):
             return False
-        obs=native_kr_buy_observation(identity=identity,symbol=symbol,attempt_id=attempt_id,
+        obs,native=_native_kr_buy_observation_and_proof(identity=identity,symbol=symbol,attempt_id=attempt_id,
             client_key=intent["client_key"],broker_order_no=ack["broker_order_no"],requested_qty=intent["requested_qty"],book=source.book)
-        native=linked_native_buy_book_proof(identity=identity,symbol=symbol,obs=obs,book=source.book)
         raw=native["data"]["row"]
         if (not verify_linked_native_buy_book(native,identity=identity,symbol=symbol,obs=obs,ack=ack,intent=intent)
                 or obs.cumulative_qty!=obs.requested_qty or obs.cumulative_notional!=proof.debit

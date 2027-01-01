@@ -507,13 +507,13 @@ class KRReceiptRuntimeTest(unittest.TestCase):
         def capture(conn,cursor,statement,params,context,executemany):
             if statement.lstrip().upper().startswith("SELECT"):
                 reads.append(statement)
-        original=native.receive_native_kr_sell
+        original=native._receive_native_kr_sell_record
         def forward(*args,**kwargs):
             boundaries.append(len(reads))
             return original(*args,**kwargs)
         sa.event.listen(self.engine,"before_cursor_execute",capture)
         try:
-            with patch.object(native,"receive_native_kr_sell",side_effect=forward):
+            with patch.object(native,"_receive_native_kr_sell_record",side_effect=forward):
                 partial=self.receive()
         finally:sa.event.remove(self.engine,"before_cursor_execute",capture)
         print(f"KR_NATIVE_SELL_PRE_INBOX_READS={boundaries}")

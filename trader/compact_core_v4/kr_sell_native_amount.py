@@ -16,8 +16,84 @@ from trader.settlement.core import ExactKRCumulativeSellObservation, SettlementC
 from .settlement_inbox import IsolatedSettlementInbox
 
 
+def _canonical_native_bytes(rows):
+    return json.dumps(rows,sort_keys=True,separators=(",",":"),allow_nan=False).encode()
+
+
 def raw_rows_digest(rows):
-    return sha256(json.dumps(rows,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
+    return sha256(_canonical_native_bytes(rows)).hexdigest()
+
+
+_NATIVE_JSON_SCALARS=(str,int,float,bool,type(None))
+
+
+def _native_json_shape(value):
+    """Only native JSON values: do not coerce a custom Python number or key."""
+    t=type(value)
+    if t in _NATIVE_JSON_SCALARS:return True
+    if t is list:return all(type(v) in _NATIVE_JSON_SCALARS or _native_json_shape(v) for v in value)
+    if t is dict:
+        return all(type(k) is str and (type(v) in _NATIVE_JSON_SCALARS or _native_json_shape(v)) for k,v in value.items())
+    return False
+
+
+@dataclass(frozen=True)
+class _CapturedNativeBook:
+    account_scope: str
+    trading_epoch_id: str
+    original_date: date
+    source: str
+    verified: bool
+    complete: bool
+    query_id: str
+    pages: int
+    rows_sha256: str
+    canonical: bytes
+
+    def select(self,broker_order_no):
+        # Decode only the exact captured bytes. Every unrelated raw order
+        # number still passes the original canonical-number validation.
+        try:
+            rows=json.loads(self.canonical)
+            if type(rows) is not list or not all(type(r) is dict for r in rows):
+                raise ValueError("native book canonical rows")
+            matched=[r for r in rows if _order_no(r.get("odno"))==broker_order_no]
+            if len(matched)!=1:raise ValueError("original order uniqueness")
+            return _CapturedNativeRow(self,_canonical_native_bytes(matched[0]))
+        except (RuntimeError,TypeError,ValueError,KeyError,AttributeError,OverflowError) as exc:
+            raise ValueError("native book canonical record unproven") from exc
+
+
+@dataclass(frozen=True)
+class _CapturedNativeRow:
+    source: _CapturedNativeBook
+    canonical: bytes
+
+    def raw(self):
+        # Each consumer receives a private decode of the same immutable row.
+        return json.loads(self.canonical)
+
+
+def _capture_native_book(book,expected_type):
+    """One exact whole-book SHA over immutable bytes. No caller-row reuse."""
+    if not isinstance(book,expected_type):raise ValueError("native book type")
+    try:
+        # Metadata is captured before the serialization; no later raw-source
+        # reference is retained or consulted. Native JSON exact values only.
+        meta=(book.account_scope,book.trading_epoch_id,book.original_date,book.source,
+              book.verified,book.complete,book.query_id,book.pages,book.rows_sha256)
+        rows=book.rows
+        if (type(rows) is not tuple or not all(type(r) is dict and _native_json_shape(r) for r in rows)
+                or any(type(meta[i]) is not str for i in (0,1,3,6,8))
+                or type(meta[2]) is not date or type(meta[4]) is not bool or type(meta[5]) is not bool
+                or type(meta[7]) is not int):
+            raise ValueError("native book JSON shape")
+        canonical=_canonical_native_bytes(rows)
+        if sha256(canonical).hexdigest()!=meta[-1]:raise ValueError("native book SHA")
+        return _CapturedNativeBook(*meta,canonical)
+    except (RuntimeError,TypeError,ValueError,OverflowError,AttributeError) as exc:
+        raise ValueError("native book capture unproven") from exc
+
 
 
 def _order_no(value):
@@ -117,33 +193,38 @@ def verify_kodex_original_sell(proof,*,body,ack,intent,obs):
 
 def receive_native_kr_sell(inbox, *, identity, symbol, attempt_id, client_key,
                            broker_order_no, requested_qty, book):
-    """Validate original source and receive exact amount through native inbox.
-
-    Existing inbox requires a durable matching original ACK, reservation,
-    account/epoch/owner/cycle and exact client key. No original ACK discovery,
-    cancellation, position correction, KIS call, or real order authority.
-    """
+    """Validate original source and receive exact amount through native inbox."""
     try:
+        record=_capture_native_book(book,NativeKRSellBook).select(broker_order_no)
+    except (ValueError,TypeError,KeyError,OverflowError,AttributeError) as exc:
+        raise SettlementConflict("ISOLATED_KR_NATIVE_ORIGINAL_UNPROVEN") from exc
+    return _receive_native_kr_sell_record(inbox,identity=identity,symbol=symbol,attempt_id=attempt_id,
+        client_key=client_key,broker_order_no=broker_order_no,requested_qty=requested_qty,record=record)
+
+
+def _receive_native_kr_sell_record(inbox, *, identity, symbol, attempt_id, client_key,
+                                   broker_order_no, requested_qty, record):
+    """Private in-call record; wrapper and lower consume same immutable bytes."""
+    try:
+        if type(record) is not _CapturedNativeRow:raise ValueError("private native book record")
+        book=record.source
         if (not isinstance(inbox,IsolatedSettlementInbox) or not isinstance(identity,SemanticActionIdentity)
                 or identity.env!="practice" or identity.market!="KR"
                 or not ((identity.strategy_owner=="PB1" and symbol!="122630") or
                     (identity.strategy_owner=="KR_INFINITE" and symbol=="122630" and identity.action in ("SELL:KR_INFINITE:INITIAL_EXIT","SELL:KR_INFINITE:FINAL_EXIT")))
                 or not isinstance(symbol,str) or len(symbol)!=6 or not symbol.isascii() or not symbol.isdecimal()
                 or any(not isinstance(x,str) or not x for x in (attempt_id,client_key))
-                or not isinstance(book,NativeKRSellBook) or book.account_scope!=identity.account_id
+                or not isinstance(book,_CapturedNativeBook) or book.account_scope!=identity.account_id
                 or book.trading_epoch_id!=identity.trading_epoch_id or type(identity.trade_date) is not date
                 or book.original_date!=identity.trade_date or type(book.original_date) is not date
                 or book.source!="kis_authenticated_order_book" or book.verified is not True or book.complete is not True
                 or not isinstance(book.query_id,str) or not book.query_id or type(book.pages) is not int or book.pages<1
-                or not isinstance(book.rows,tuple) or not all(isinstance(r,dict) for r in book.rows)
-                or book.rows_sha256!=raw_rows_digest(book.rows)
                 or type(requested_qty) is not int or not 0<requested_qty<=2**31-1):
             raise ValueError("scope/source")
         odno=_order_no(broker_order_no)
         if odno!=broker_order_no:raise ValueError("canonical ACK number required")
-        matches=[r for r in book.rows if _order_no(r.get("odno"))==odno]
-        if len(matches)!=1:raise ValueError("original order uniqueness")
-        raw=matches[0]
+        raw=record.raw()
+        if _order_no(raw.get("odno"))!=odno:raise ValueError("original order identity")
         day=identity.trade_date.strftime("%Y%m%d")
         native_time=raw["ord_tmd"]
         if (raw.get("pdno")!=symbol or raw.get("ord_dt")!=day or raw.get("sll_buy_dvsn_cd")!="01"
