@@ -1,0 +1,83 @@
+name: "DA actual native receipt source and V4 prerequisite (validation only)"
+on:
+  push:
+    branches: ["validation-da-v4-native-receipt-alias-source-0102"]
+permissions:
+  contents: read
+jobs:
+  receipt-source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact current original source, collector loop and SQLite proof
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests scripts migrations)" = ""
+          test "$(git hash-object validation/test_da_us_native_receipt_alias_0102.py)" = 455ff20b3dc081f015daaa9d242a7c8398e40a3e
+          test "$(git hash-object trader/compact_core_v4/us_receipt_runtime.py)" = 766cfc4aa5aa5e3c0de89dabb4acdfa8588be66b
+          test "$(git hash-object trader/compact_core_v4/kr_receipt_runtime.py)" = fadbf107e8a5cffeff230a01e9f10c737a34b37a
+          test "$(git hash-object trader/compact_core_v4/recovery_cadence.py)" = 64a0e2c4a17f9f333021f4c124741a21b4d6f077
+          test "$(git hash-object trader/compact_core_v4/recovery_sources.py)" = 29ea0c9fb2c186e75fe160ce281a0f5c4c598871
+          test "$(git show 4639dd2256f3eab7c129513039969d2385c2f2df:trader/compact_core_v4/isolated_us_session_driver.py | git hash-object --stdin)" = 57c7498e7c50e61ca67384a044cada48bb1d8444
+          old="$RUNNER_TEMP/old"
+          git worktree add --detach "$old" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git hash-object "$old/trader/us/execution/kis_us_client.py")" = eb5e015fbeb40570a34afa7f9152f97280985a76
+          test "$(git hash-object "$old/trader/us/data_provider.py")" = ec198436df380983a2519def9ca1f1e05a800b4c
+          test "$(git hash-object "$old/trader/us/execution/fills.py")" = 0cded6e6532ba5818ee56457234c321d2656fde9
+          test "$(git hash-object "$old/trader/us/execution/independent_fill_collector.py")" = 2bb37946bb517ce1e521d5d61d805e68089f83c4
+          test "$(git hash-object "$old/trader/us/execution/fill_evidence_inbox.py")" = 3fb2eca1c731cf892dffb77a4ae08d38e6b5f27f
+          test "$(git hash-object "$old/trader/us/execution/authoritative_reconcile_worker.py")" = 9cc77a4b6928eda8f048833219666330d9de1c81
+          test "$(git hash-object "$old/tests/us/test_us421_fill_evidence_inbox.py")" = 1f6efc382e9f364c5766007906e9f674e8f75da6
+          cp validation/test_da_us_native_receipt_alias_0102.py "$old/tests/us/"
+          test "$(git hash-object "$old/tests/us/test_da_us_native_receipt_alias_0102.py)" = 455ff20b3dc081f015daaa9d242a7c8398e40a3e
+          python -m pip install -r "$old/requirements.txt" SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 pytest
+          cat > "$RUNNER_TEMP/guard.py" <<'PY'
+          import sys,os
+          def guard(event,args):
+              if event.startswith("socket."):raise AssertionError("network denied")
+              if event=="subprocess.Popen":
+                  argv=args[1]
+                  if isinstance(argv,(list,tuple)) and argv and str(argv[0]).split("/")[-1]=="fc-list" and len(argv)>1 and (argv[1]=="--help" or str(argv[1]).startswith("--format")):
+                      return
+                  raise AssertionError("process denied")
+              if event in ("os.system","os.posix_spawn","os.exec","os.fork","os.forkpty"):raise AssertionError("process denied")
+          sys.addaudithook(guard)
+          from pathlib import Path
+          import pytest
+          from trader.us.execution import kis_us_client,independent_fill_collector,fill_evidence_inbox
+          from trader.us import data_provider
+          from tests.us import test_da_us_native_receipt_alias_0102 as fixture
+          assert all(os.environ.get(k)==v for k,v in dict(KIS_ENV="practice",KIS_HTTP_BLOCK="1",DRY_RUN="1",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0",PYTHON_DOTENV_DISABLED="1").items())
+          for mod in (kis_us_client,independent_fill_collector,fill_evidence_inbox,data_provider,fixture):
+              assert Path(mod.__file__).resolve().is_relative_to(Path.cwd())
+          def after_import(event,args):
+              if event=="subprocess.Popen":raise AssertionError("post-import subprocess denied")
+          sys.addaudithook(after_import)
+          names=["test_scope_is_day_account_epoch_bound","test_durable_evidence_survives_process_restart_before_settlement",
+             "test_duplicate_receipts_and_http_order_do_not_double_settle","test_partial_fill_cumulative_qty_change_creates_new_proof",
+             "test_pg_failure_or_non_ok_result_never_commits_evidence","test_wrong_scope_or_mutated_evidence_is_never_settled",
+             "test_no_synthetic_or_unverified_proof_may_enter_durable_inbox","test_no_proof_is_created_from_empty_broker_snapshot",
+             "test_reader_lifetime_respects_actual_nyse_date_and_close","test_close_readonly_health_distinguishes_missing_pending_and_committed",
+             "test_close_health_rejects_foreign_scope_record"]
+          raise SystemExit(pytest.main(["-q","-s","tests/us/test_da_us_native_receipt_alias_0102.py",
+              *["tests/us/test_us421_fill_evidence_inbox.py::"+n for n in names]]))
+          PY
+          (cd "$old"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$old" KIS_ENV=practice KIS_HTTP_BLOCK=1 DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -B "$RUNNER_TEMP/guard.py") 2>&1 | tee "$RUNNER_TEMP/alias.log"
+          test "$(grep -c 'US_RECEIPT_ALIAS_BASELINE {' "$RUNNER_TEMP/alias.log")" = 10
+          grep -E '26 passed' "$RUNNER_TEMP/alias.log"
+          python - "$RUNNER_TEMP/alias.log" <<'PY'
+          import json,sys
+          m="US_RECEIPT_ALIAS_BASELINE "
+          rows=[json.loads(l.split(m,1)[1]) for l in open(sys.argv[1]) if m+"{" in l]
+          assert len(rows)==10 and sum(bool(x["disagreement"]) for x in rows)==9
+          assert all(x["actual_collector_runs"]==3 and x["pending_after_reopen"]==1 and not x["economic_callback_success"] and not x["order_authority"] for x in rows)
+          assert sum(x["full_fake_gets"] for x in rows)==80
+          print("US_RECEIPT_ALIAS_TOTAL 10 coherent=1 disagreement=9 collector_runs=30 fake_gets=80")
+          PY
