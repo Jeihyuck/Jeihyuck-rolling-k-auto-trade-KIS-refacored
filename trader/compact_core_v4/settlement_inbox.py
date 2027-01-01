@@ -299,7 +299,6 @@ class IsolatedSettlementInbox:
         if kr:
             from .kr_current_receive_claim import eligible,claim_for_observation,parameters
             if not eligible(identity,obs,True):return False
-            where.append(claim_for_observation(g))
             claim_params=parameters(identity,physical["symbol"],attempt_id,obs)
         if not kr:
             from .original_ack_identity import original_ack_aliases
@@ -313,7 +312,14 @@ class IsolatedSettlementInbox:
             where.extend([evidence.c.evidence_digest==obs.evidence_digest,
                 evidence.c.execution_price==obs.execution_price,evidence.c.execution_qty.is_(None)])
         with self.engine.connect() as conn:
-            row=conn.execute(sa.select(rr.c.body,rr.c.native_kr_book_proof).select_from(src).where(*where),claim_params).mappings().one_or_none()
+            stmt=sa.select(rr.c.body,rr.c.native_kr_book_proof).select_from(src).where(*where)
+            if kr:
+                # The common exact single attempt has no other action attempt
+                # at all. The full rare retry proof reads fresh on a miss.
+                row=conn.execute(stmt.where(claim_for_observation(g,single_only=True)),claim_params).mappings().one_or_none()
+                if row is None:
+                    row=conn.execute(stmt.where(claim_for_observation(g)),claim_params).mappings().one_or_none()
+            else:row=conn.execute(stmt).mappings().one_or_none()
         if row is None:return False
         if row["body"]!=body:
             raise SettlementConflict("ISOLATED_RECEIPT_DIGEST_CONFLICT")

@@ -39,14 +39,15 @@ def parameters(identity,symbol,attempt_id,obs):
         kr_claim_symbol=symbol,kr_claim_attempt=attempt_id,kr_claim_client=obs.client_order_key,kr_claim_exchange=obs.exchange,
         kr_claim_order=obs.broker_order_no,kr_claim_qty=obs.cumulative_qty,kr_claim_requested=obs.requested_qty)
 
-def claim_for_observation(g):
+def claim_for_observation(g,*,single_only=False):
     """Cache immutable SQL syntax only; caller binds fresh values and executes every read."""
-    cached=getattr(g,"_kr_current_receipt_claim_sql",None)
+    attr="_kr_current_receipt_single_sql" if single_only else "_kr_current_receipt_claim_sql"
+    cached=getattr(g,attr,None)
     if cached is None:
-        cached=_build_claim(g);g._kr_current_receipt_claim_sql=cached
+        cached=_build_claim(g,single_only=single_only);setattr(g,attr,cached)
     return cached
 
-def _build_claim(g):
+def _build_claim(g,*,single_only=False):
     """Current single/never-armed retry only; unsupported positive prior history is not a current certificate."""
     a=g.actions.alias("kr_receive_a");t=g.attempts.alias("kr_receive_t");r=g.reservations.alias("kr_receive_r")
     p=g.attempts.alias("kr_receive_prior");l=g.attempts.alias("kr_receive_later")
@@ -98,7 +99,10 @@ def _build_claim(g):
         sa.and_(t.c.attempt_state=="CANCELLED_PARTIAL_FILL",qty<requested,r.c.terminal.is_(True),cancel))
     has_prior=sa.exists(sa.select(1).select_from(p).where(older).correlate(a,t))
     prior_ok=sa.case((t.c.attempt_no==1,~has_prior),else_=sa.and_(count==t.c.attempt_no-1,~invalid))
-    latest=sa.and_(~newer,prior_ok,a.c.claim_conflicts==0,a.c.trade_date==day,
+    any_other=sa.exists(sa.select(1).select_from(p).where(p.c.action_key==a.c.action_key,
+        p.c.attempt_id!=t.c.attempt_id).correlate(a,t))
+    history_ok=(sa.and_(t.c.attempt_no==1,~any_other) if single_only else sa.and_(~newer,prior_ok))
+    latest=sa.and_(history_ok,a.c.claim_conflicts==0,a.c.trade_date==day,
         a.c.target_qty==requested,a.c.filled_qty_before_attempt==0,a.c.cumulative_filled_qty==qty,
         a.c.remaining_target_qty==requested-qty,sa.or_(
         sa.and_(active,a.c.active_attempt_id==t.c.attempt_id,a.c.action_state=="PARTIALLY_SATISFIED"),

@@ -183,6 +183,15 @@ class KRCurrentReceiveLineage(unittest.TestCase):
             with self.engine.begin() as db:
                 db.execute(g.reservations.delete().where(g.reservations.c.attempt_id=="orphan-later"))
                 db.execute(t.delete().where(t.c.attempt_id=="orphan-later"))
+        # The simple single probe must prove absence of every other
+        # ordinal, even an adversarial older ordinal zero.
+        with self.engine.begin() as db:
+            db.execute(t.insert().values(**dict(row,attempt_id="orphan-older",attempt_no=0,client_order_key="older")))
+        try:
+            with self.assertRaisesRegex(SettlementConflict,"KR_CURRENT_NATIVE_RECEIVE_CLAIM_UNPROVEN"):self.receive(final)
+            self.assertEqual("APPLIED",self.rt.receipts.drain_sell(d))
+        finally:
+            with self.engine.begin() as db:db.execute(t.delete().where(t.c.attempt_id=="orphan-older"))
         self.assertEqual(d,self.receive(final));self.assertEqual(["tp"],self.t.requests)
         print("V4_KR_CURRENT_NATIVE_SEMANTIC_NEGATIVES",dict(partial=22,full=22,orphan_later=True,
             historical_partial=True,restored=True,duplicate=0),flush=True)
