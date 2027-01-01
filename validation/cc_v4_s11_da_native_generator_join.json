@@ -1,0 +1,71 @@
+{
+  "source_head": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+  "source_blobs": [
+    {
+      "path": "trader/us/four_family_arbitration.py",
+      "blob": "a70624588192a4dbb77a39a9941323c26a0c71db"
+    },
+    {
+      "path": "trader/us/watchlist_builder.py",
+      "blob": "a54375a1a844151238d762ac4a9c62bbc7adc11b"
+    },
+    {
+      "path": "trader/us/pb1/us_entry_engine.py",
+      "blob": "44b895ad52d1ccb94e6ee065588cec9879ee43e9"
+    },
+    {
+      "path": "trader/us/pb1/entry_identity_proof.py",
+      "blob": "46c5437fa8419371a7b2054453a03cc0017c5228"
+    },
+    {
+      "path": "trader/us/entry_timing/opportunity.py",
+      "blob": "c3ed8b699641274ab6d9c95cff1cadcd4ce4a0b2"
+    },
+    {
+      "path": "trader/us/decision_evidence_5w1h.py",
+      "blob": "3aaff374097d053f3279db7271141f7a5cbcf48f"
+    },
+    {
+      "path": "trader/us/entry_exit_contract.py",
+      "blob": "d84e58e89c664e0176ad42c8dfa7757e8afb7fd7"
+    },
+    {
+      "path": "trader/us/execution/order_router.py",
+      "blob": "05997f00292c978b0b4d6770c4ff1d068ea8f05d"
+    },
+    {
+      "path": "trader/us/db/repos.py",
+      "blob": "85217a0a20e2efb9cbf6e85817ef9e464428b490"
+    },
+    {
+      "path": "tests/us/test_us_four_family_buy_contract_chain_20261010.py",
+      "blob": "4dba379eeccf2be919b4b0ed83371c1a8321b33e"
+    },
+    {
+      "path": "tests/us/test_us_independent_signal_arbitration_20261010.py",
+      "blob": "2abc3358e3fc8eb84f9fa2b859748bd0d608ada5"
+    },
+    {
+      "path": "tests/us/test_us_price_aware_opening_entry_20261029.py",
+      "blob": "dc12958fe54a98cdb82aab97c0988bf9d79a5d97"
+    },
+    {
+      "path": "trader/us/entry_timing/opening_observer.py",
+      "blob": "2bfe8c8d33ee3e3627cf4314e3199a2b990d5137"
+    },
+    {
+      "path": "tests/us/test_us_20261203_prep_real_readback.py",
+      "blob": "f82623b1b41e3ca627098ff51c5ea715d7a9cc40"
+    },
+    {
+      "path": "tests/us/test_us_prep_contract.py",
+      "blob": "500a22ec7a3016a50283755d13629c75977dde60"
+    },
+    {
+      "path": "trader/us/path_contract.py",
+      "blob": "708df59056e865d1948d54f7819896785cc7fa35"
+    }
+  ],
+  "common_full_native_fixture_proven": false,
+  "operating_action": false
+}
