@@ -346,6 +346,26 @@ class SettledNativeRiskOff(source.BridgeFixture,unittest.TestCase):
         def denied():
             self.assertNotEqual("TQQQ_NATIVE_JOINT_HOLD_RECORDED",attempt())
             self.assertEqual(old_event,dict(self.event(c)))
+        if os.getenv("TQQQ705_HISTORY_LOAD")=="1":
+            import time
+            calls=[]
+            def track(conn,cursor,sql,params,context,executemany):calls.append(sql.strip().split(None,1)[0].upper())
+            sa.event.listen(self.engine,"before_cursor_execute",track)
+            started=time.perf_counter_ns()
+            try:result=attempt()
+            finally:
+                duration=(time.perf_counter_ns()-started)/1e6
+                sa.event.remove(self.engine,"before_cursor_execute",track)
+            arm=os.environ["TQQQ_ARM"];self.assertIn(arm,("old","candidate"))
+            self.assertEqual("TQQQ_NATIVE_JOINT_HOLD_RECORDED" if arm=="candidate" else "TQQQ_PROTECTION_NOT_TRIGGERED",result)
+            self.assertEqual("NO_ORDER" if arm=="candidate" else "CLAIMED",self.event(c)["state"])
+            if arm=="old":self.assertEqual(old_event,dict(self.event(c)))
+            else:self.assertIsNone(self.event(c)["coverage_proof"])
+            self.assertEqual(before,snapshot())
+            self.assertEqual((1,2,2),(self.count(self.buy.reserved),self.count(self.g.receipts),self.count(evidence)))
+            print("TQQQ705_HISTORY_LOAD "+canonical(dict(arm=arm,pair=int(os.environ["TQQQ_PAIR"]),prior_buy=4,prior_receipts=2,
+                holding=33,elapsed_ms=duration,sql=len(calls),status=result,new_orders=0,economics_unchanged=True)),flush=True)
+            return
         g=self.g;rec=g.receipts
         extra=dict(market="US",account=self.account,symbol="TQQQ",attempt_id="tq",digest="e"*64,body={},state="APPLIED")
         with self.engine.begin() as db:db.execute(rec.insert().values(**extra))

@@ -21,8 +21,20 @@ class Load(f.RiskOff705Candidate):
         # Actual original setup owns A. Other test-only physical rows enter the
         # same current immutable workset before the new runtime is constructed.
         with self.engine.begin() as db:
-            db.execute(self.g.binding.update().where(self.g.binding.c.market=="US",self.g.binding.c.account==self.account,
-                self.g.binding.c.symbol=="A",self.g.binding.c.owner=="US_STANDARD").values(lifecycle="cycle-A"))
+            # Generic gateway fixture seeds intentionally ambiguous A
+            # ownership for unrelated KR/US competition tests. In this new
+            # pre-admission US native fixture, assert its exact identities
+            # and absence of all authority/economic rows; retain one actual
+            # intended current binding. No live lifecycle is removed.
+            b=self.g.binding;scope=sa.and_(b.c.market=="US",b.c.account==self.account,b.c.symbol=="A",b.c.epoch==self.us.epoch)
+            self.assertCountEqual([("PB1","life1"),("KR_INFINITE","life2"),("TQQQ_INFINITE","life4"),("US_STANDARD","newA"),("US_STANDARD","cycle")],
+                [tuple(row) for row in db.execute(sa.select(b.c.owner,b.c.lifecycle).where(scope))])
+            for table in (self.g.actions,self.g.attempts,self.g.reservations,self.buy.reserved,self.g.ack_bindings,self.g.receipts,self.g.dispatch_journal,f.applications,f.evidence):
+                self.assertEqual(0,db.execute(sa.select(sa.func.count()).select_from(table)).scalar_one())
+            for owner,life in (("PB1","life1"),("KR_INFINITE","life2"),("TQQQ_INFINITE","life4"),("US_STANDARD","newA")):
+                self.assertEqual(1,db.execute(b.delete().where(scope,b.c.owner==owner,b.c.lifecycle==life)).rowcount)
+            self.assertEqual(1,db.execute(b.update().where(scope,b.c.owner=="US_STANDARD",b.c.lifecycle=="cycle").values(lifecycle="cycle-A")).rowcount)
+            self.assertEqual([("US_STANDARD","cycle-A")],[tuple(x) for x in db.execute(sa.select(b.c.owner,b.c.lifecycle).where(scope))])
             for sym in self.symbols[1:]:
                 db.execute(self.g.custody.insert().values(market="US",account=self.account,symbol=sym,snapshot_id="snap",holding=10,orderable=10,uncertain=False))
                 db.execute(self.g.binding.insert().values(market="US",account=self.account,epoch=self.us.epoch,owner="US_STANDARD",lifecycle="cycle-"+sym,symbol=sym))

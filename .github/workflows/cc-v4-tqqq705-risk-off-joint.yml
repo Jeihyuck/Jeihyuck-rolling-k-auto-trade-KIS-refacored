@@ -114,6 +114,31 @@ jobs:
             grep '^TQQQ705_VALID_HISTORY ' "$RUNNER_TEMP/tqqq705-candidate-$arm.log"
           done
           test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Separate paired prior genuine BUY history validation cost
+        run: |
+          set -euo pipefail
+          for pair in 0 1 2 3 4 5; do
+            arms="old candidate"
+            if [ "$((pair % 2))" = 1 ]; then arms="candidate old"; fi
+            for side in $arms; do
+              cd "$GITHUB_WORKSPACE"
+              if [ "$side" = old ]; then cd "$RUNNER_TEMP/tqqq705-v4"; fi
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" RUNNER_TEMP="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/tqqq705-font" TRADER_RUNTIME_DIR="$RUNNER_TEMP/tqqq705-candidate-runtime" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true PYTHON_DOTENV_DISABLED=1 KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 NO_TRADE=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 OFFLINE_MODE=1 CC_V4_ISOLATED_PG=1 TQQQ_SCOPE_VECTOR_PATH="$RUNNER_TEMP/tqqq705-original.json" TQQQ705_HISTORY_LOAD=1 TQQQ_ARM="$side" TQQQ_PAIR="$pair" python -B "$GITHUB_WORKSPACE/validation/test_tqqq705_v4_candidate.py" SettledNativeRiskOff.test_real_previous_native_buy_full_cash_and_balance_history_not_blocked 2>&1 | tee -a "$RUNNER_TEMP/tqqq705-history-load.log"
+            done
+          done
+          python - "$RUNNER_TEMP/tqqq705-history-load.log" <<'PY'
+          import json,sys,math,statistics
+          rows=[json.loads(x.split(" ",1)[1]) for x in open(sys.argv[1]) if x.startswith("TQQQ705_HISTORY_LOAD ")]
+          assert len(rows)==12
+          summaries={}
+          for arm in ("old","candidate"):
+              rr=[r for r in rows if r["arm"]==arm]
+              assert len(rr)==6 and {r["pair"] for r in rr}==set(range(6))
+              assert all(r["prior_buy"]==4 and r["prior_receipts"]==2 and r["holding"]==33 and r["new_orders"]==0 and r["economics_unchanged"] for r in rr)
+              xs=[r["elapsed_ms"] for r in rr if r["pair"]];assert all(math.isfinite(x) and x>=0 for x in xs)
+              summaries[arm]=dict(mean_p50_p95_max=[statistics.mean(xs),statistics.median(xs),max(xs),max(xs)],sql=[r["sql"] for r in rr if r["pair"]])
+          print("TQQQ705_HISTORY_LOAD_SUMMARY",json.dumps(summaries,sort_keys=True),flush=True)
+          PY
       - name: Strict paired old and candidate native loads; disclose functional delta
         run: |
           set -euo pipefail
@@ -190,7 +215,7 @@ jobs:
         run: |
           test -z "$(git diff HEAD -- trader migrations tests)"
           test "$(git hash-object trader/compact_core_v4/tqqq_hold_completion.py)" = "a22ecc2130b8a02a77dab868dad673bb66cce643"
-          test "$(git hash-object validation/test_tqqq705_v4_candidate.py)" = "58aaae017d062f5846bb6c0897252e0409064147"
+          test "$(git hash-object validation/test_tqqq705_v4_candidate.py)" = "bddad37e7f798ab464fb384dc6e705aff937ce85"
           test "$(git hash-object trader/compact_core_v4/tqqq_risk_off_history.py)" = "c6ecc5082d4d2d7c83e7cbb708039c833d91098b"
       - name: Test temporary SQLite and dedicated loopback PostgreSQL
         run: |
