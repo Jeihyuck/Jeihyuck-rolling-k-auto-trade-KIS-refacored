@@ -1,0 +1,89 @@
+name: KR native receipt continuity through original balance circuit (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-kr-circuit-receipt-continuity-baseline-0102"]
+permissions:
+  contents: read
+jobs:
+  original-and-v4:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original and approved source, disposable PG
+        run: |
+          set -euo pipefail
+          test -z "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests)"
+          git worktree add --detach "$RUNNER_TEMP/da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git -C "$RUNNER_TEMP/da" hash-object tests/kr/test_balance_deferred_receipts.py)" = 1f2d31544480004c1e70af0b3f7765750a2751f8
+          test "$(git -C "$RUNNER_TEMP/da" hash-object tests/kr/test_balance_unknown_retry_pacing.py)" = 4e23b032ae65bd16b00c1bc5be72f626b2eb7f51
+          test "$(git -C "$RUNNER_TEMP/da" hash-object trader/kr/balance_deferred_receipts.py)" = 1cf07de84679ee7a015da054d007e7bebfae25f3
+          test "$(git hash-object tests/compact_core_v4_db/test_balance_poll.py)" = 709749436427070492dd9dc0b005e2663100e33f
+          test "$(git hash-object tests/compact_core_v4_db/test_receipt_recovery_lanes.py)" = baaac9242c2546f9dac13330926f899fbe4f0136
+          test "$(git hash-object trader/compact_core_v4/balance_poll.py)" = 5cdc29b2ba2c5efd1d5b04f010524c174c2e5138
+          test "$(git hash-object trader/compact_core_v4/receipt_recovery_lanes.py)" = 0f4f8a64043e678a22c736601aecec172435972d
+          test "$(git hash-object trader/compact_core_v4/recovery_cadence.py)" = 64a0e2c4a17f9f333021f4c124741a21b4d6f077
+          python -m pip install -r "$RUNNER_TEMP/da/requirements.txt"
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 pytest
+          mkdir -p "$RUNNER_TEMP/timestamp-font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/timestamp-font" python -c 'import matplotlib.font_manager'
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+      - name: Original DA receipt-only circuit and retry pacing fixtures
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/da"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" MPLCONFIGDIR="$RUNNER_TEMP/timestamp-font" PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 python -B - <<'PY'
+          import sys,os,pytest
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("NO_EXTERNAL_IO")
+          sys.addaudithook(guard)
+          raise SystemExit(pytest.main(["-q","tests/kr/test_balance_deferred_receipts.py","tests/kr/test_balance_unknown_retry_pacing.py",
+              "--junitxml="+os.environ["HOME"]+"/kr670-original.xml"]))
+          PY
+          python - "$RUNNER_TEMP/kr670-original.xml" <<'PY'
+          import xml.etree.ElementTree as E,sys
+          c=E.parse(sys.argv[1]).findall(".//testcase")
+          assert len(c)==16 and all(not any(x.find(n) is not None for n in ("failure","error","skipped")) for x in c)
+          print("KR670_DA_ORIGINAL",16,"56s virtual original receipt-only vs no lane, exact retry pacing")
+          PY
+          test -z "$(git diff HEAD -- trader migrations tests scripts)"
+      - name: Current actual independent native receipt cadence under KR balance circuit
+        run: |
+          set -euo pipefail
+          for pg in 0 1; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" MPLCONFIGDIR="$RUNNER_TEMP/timestamp-font" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG="$pg" python -B validation/cc_v4_kr_circuit_receipt_continuity_baseline.py Baseline.test_native_circuit | tee -a "$RUNNER_TEMP/kr670.log"
+          done
+          python - "$RUNNER_TEMP/kr670.log" <<'PY'
+          import json,sys
+          rows=[json.loads(l.split("KR670_V4_ACTUAL ",1)[1]) for l in open(sys.argv[1]) if l.startswith("KR670_V4_ACTUAL ")]
+          assert len(rows)==6 and {x["backend"] for x in rows}=={"sqlite","postgresql"} and {x["n"] for x in rows}=={5,10,15}
+          assert all(x["virtual_release"]==56 and x["target_partial_at"]==2 and x["target_final_at"]==20 and x["target_qty"]==3 and x["target_gross"]==3000 and x["healthy"]==x["blocked"]==x["n"]-1 and x["early_callbacks"]==0 and x["history_unchanged"]==5 and x["duplicate"]==x["actual_orders"]==x["network"]==0 and x["explicit_cadence"] for x in rows)
+          print("KR670_ACTUAL",len(rows),"56s virtual independent current receipt, fresh release and full ordinary sibling lifecycle; no live owner or speed claim")
+          PY
+          test -z "$(git diff HEAD -- trader migrations tests scripts)"
