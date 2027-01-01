@@ -463,10 +463,13 @@ def run_reconcile_once(*, provider: Any, trade_date: str,
     )
     witness_enabled = (scope.get("env") == "practice" and scope.get("market") == "US"
                        and os.getenv("US_STAGE4_TERMINAL_RECEIPT_WITNESS", "1") == "1")
+    from trader.us.execution.stage4_non_tp_fill_witness import (NonTpTerminalScope, enabled as non_tp_enabled, secondary_required_indices)
+    generic_enabled = witness_enabled and non_tp_enabled()
     broker_digest = fills_digest(broker_fills)
     reason = ("GENERATION_CHANGED" if owner_changed else
               memo.persist_reason(broker_fills, broker_digest))
-    prior_witness = memo.terminal_witnesses if witness_enabled else ()
+    prior_witness = tuple(w for w in memo.terminal_witnesses
+                          if generic_enabled or not isinstance(w.scope, NonTpTerminalScope)) if witness_enabled else ()
     prior_proved = verify_current_receipts(
         prior_witness, broker_fills, trade_date=trade_date, scope=scope,
     ) if prior_witness else {}
@@ -484,7 +487,7 @@ def run_reconcile_once(*, provider: Any, trade_date: str,
         receipt_copy = []
         if witness_enabled and len(broker_fills) <= 64:
             from copy import deepcopy
-            if any(native_identity(row, trade_date) is not None for row in stage_rows):
+            if any(native_identity(row, trade_date, allow_secondary=generic_enabled) is not None for row in stage_rows):
                 receipt_copy = deepcopy(stage_rows)
         persist_started = time.monotonic()
         try:
@@ -531,25 +534,30 @@ def run_reconcile_once(*, provider: Any, trade_date: str,
     from trader.us.runner.trade_tick_runner import (
         _mark_trend_stages_from_records,_mark_soft_stop_stages_from_records,
     )
+    # Generic economic proof never marks an open soft-stop stage DONE.
+    # Closed/terminal secondary proof is independent and fresh; missing or
+    # changed lifecycle keeps the original guarded projection.
+    required_secondary = secondary_required_indices(prior_proved, trade_date=trade_date, scope=scope) if generic_enabled else set()
+    secondary_rows = [row for index,row in enumerate(broker_fills)
+                      if index not in prior_proved or index in required_secondary]
     if prior_proved:
-        # The exact witness includes the current completed TP and original
-        # metadata without trend/soft-stop tokens. These two consumers are
-        # proven non-applicable to those receipts, not lazily marked DONE.
         logger.info("[US_STAGE4][CURRENT_FILL_STAGE_REVALIDATED] cycle_id=%s count=%d action=NO_SECONDARY_STAGE",
-                    _stage4_cycle_id.get(), len(prior_proved))
-    if stage_rows:
+                     _stage4_cycle_id.get(), len(prior_proved)-len(required_secondary))
+        if required_secondary:
+            logger.info("[US_STAGE4][NON_TP_SECONDARY_LIFECYCLE_REQUIRED] count=%d", len(required_secondary))
+    if secondary_rows:
         from trader.us.db.repos import stage4_current_fill_order_projection
         # Both native stage consumers resolve the same original order; share
         # only exact, fully persisted terminal current-fill metadata within
         # this one phase. ACK, active replay and recovery still read afresh.
         with stage4_current_fill_order_projection(
-            stage_rows, trade_date=trade_date, scope=scope,
+            secondary_rows, trade_date=trade_date, scope=scope,
         ):
             _mark_trend_stages_from_records(
-                stage_rows,trade_date=trade_date,status="FILLED",
+                secondary_rows,trade_date=trade_date,status="FILLED",
             )
             _mark_soft_stop_stages_from_records(
-                stage_rows,trade_date=trade_date,status="FILLED",
+                secondary_rows,trade_date=trade_date,status="FILLED",
             )
     # Do not attribute native fill-driven TP/stop state DB work to the
     # later active-claim replay phase. The original 17s replay observation

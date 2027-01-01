@@ -37,6 +37,7 @@ class TerminalReceiptWitness:
     price: str
     state_digest: str
     receipt_digest: str = ""
+    legacy_broker_observation: bool = False
 
 
 @contextmanager
@@ -79,7 +80,7 @@ def _not_secondary_stage(record, meta):
     )
 
 
-def native_identity(row, trade_date):
+def native_identity(row, trade_date, *, allow_secondary=False):
     """Exact, full cumulative receipt; omitted remaining is not manufactured.
 
     KIS can omit remaining_qty even when requested==cumulative. This only
@@ -98,7 +99,7 @@ def native_identity(row, trade_date):
             or str(row.get("side") or "").upper() != "SELL"
             or str(row.get("status") or "").upper() in
                 {"CANCELLED", "CANCELED", "REJECTED", "FAILED", "EXPIRED", "PARTIALLY_FILLED", "OPEN"}
-            or not _not_secondary_stage(row, m)):
+            or (not allow_secondary and not _not_secondary_stage(row, m))):
         return None
     no = str(row.get("order_no") or "")
     sym = str(row.get("symbol") or "").upper()
@@ -193,21 +194,157 @@ FROM snapshot
 """)
 
 
+# The broader alias/client proof is intentionally separate from the existing TP query.
+_NON_TP_SNAPSHOT = text("""
+WITH input AS MATERIALIZED (
+  SELECT * FROM jsonb_to_recordset(CAST(:keys AS jsonb)) AS k(
+    action_key text, account_id text, trading_epoch_id text,
+    portfolio_epoch_id text, position_cycle_id text, client_order_key text,
+    attempt_id text, trade_date text, symbol text, stage text,
+    broker_order_no text, quantity integer)
+), active_epoch AS MATERIALIZED (
+  SELECT trading_epoch_id FROM trading_epochs
+   WHERE env='practice' AND account_id=:account_key AND status='ACTIVE'
+), snapshot AS MATERIALIZED (
+SELECT k.client_order_key,
+ ARRAY(SELECT row_to_json(o)::text FROM (
+     SELECT * FROM us_orders
+      WHERE (trading_epoch_id=k.trading_epoch_id
+        AND trade_date=CAST(k.trade_date AS date)
+        AND (order_no=k.broker_order_no OR client_order_key=k.client_order_key
+             OR (symbol=k.symbol AND
+                 COALESCE(NULLIF(ltrim(btrim(order_no),'0'),''),'0')=
+                 COALESCE(NULLIF(ltrim(btrim(k.broker_order_no),'0'),''),'0'))))
+        OR (k.stage='' AND client_order_key=k.client_order_key)
+      ORDER BY id
+ ) o) AS orders,
+ ARRAY(SELECT row_to_json(f)::text FROM (
+     SELECT * FROM us_fills
+      WHERE (trading_epoch_id=k.trading_epoch_id
+        AND trade_date=CAST(k.trade_date AS date)
+        AND (order_no=k.broker_order_no OR client_order_key=k.client_order_key
+             OR (k.stage='' AND symbol=k.symbol AND
+                 COALESCE(NULLIF(ltrim(btrim(order_no),'0'),''),'0')=
+                 COALESCE(NULLIF(ltrim(btrim(k.broker_order_no),'0'),''),'0'))))
+        OR (k.stage='' AND client_order_key=k.client_order_key)
+      ORDER BY id
+ ) f) AS fills,
+ ARRAY(SELECT row_to_json(b)::text FROM (
+     SELECT o.trade_date AS source_buy_trade_date, o.symbol, o.trading_epoch_id, o.account_id,
+            o.portfolio_epoch_id, o.position_cycle_id, o.order_no, o.client_order_key,
+            o.qty_requested AS order_qty, o.qty_filled AS order_filled, o.status AS order_status,
+            i.qty AS intent_qty, f.qty AS fill_qty, f.filled_at,
+            o.meta AS order_meta, i.meta AS intent_meta, f.meta AS fill_meta
+       FROM us_orders o
+       JOIN us_order_intents i
+         ON i.trade_date=o.trade_date AND i.symbol=o.symbol AND i.client_order_key=o.client_order_key
+        AND i.trading_epoch_id=o.trading_epoch_id AND i.account_id=o.account_id
+        AND i.portfolio_epoch_id=o.portfolio_epoch_id AND i.position_cycle_id=o.position_cycle_id
+       JOIN us_fills f
+         ON f.trade_date=o.trade_date AND f.symbol=o.symbol AND f.side='BUY'
+        AND f.order_no=o.order_no AND f.client_order_key=o.client_order_key
+        AND f.trading_epoch_id=o.trading_epoch_id AND f.account_id=o.account_id
+        AND f.portfolio_epoch_id=o.portfolio_epoch_id AND f.position_cycle_id=o.position_cycle_id
+      WHERE k.stage='' AND o.trade_date<=CAST(k.trade_date AS date) AND o.symbol=k.symbol
+        AND o.side='BUY' AND o.status IN ('FILLED','PARTIALLY_FILLED','CANCELLED')
+        AND o.trading_epoch_id=k.trading_epoch_id AND o.account_id=k.account_id
+        AND o.portfolio_epoch_id=k.portfolio_epoch_id AND o.position_cycle_id=k.position_cycle_id
+        AND o.dry_run IS FALSE
+      ORDER BY o.trade_date,o.id,f.id,i.id
+      LIMIT 51
+ ) b) AS original_buys,
+ ARRAY(SELECT row_to_json(b)::text FROM (
+      SELECT * FROM us_orders
+       WHERE client_order_key=source.source_buy_key
+          OR (source.source_buy_td=trade_date::text AND symbol=k.symbol AND source_order.order_no IS NOT NULL
+              AND COALESCE(NULLIF(ltrim(btrim(order_no),'0'),''),'0')=
+                  COALESCE(NULLIF(ltrim(btrim(source_order.order_no),'0'),''),'0'))
+       ORDER BY id LIMIT 51
+ ) b) AS source_buy_orders,
+ ARRAY(SELECT row_to_json(b)::text FROM (
+      SELECT * FROM us_order_intents WHERE client_order_key=source.source_buy_key
+       ORDER BY id LIMIT 51
+ ) b) AS source_buy_intents,
+ ARRAY(SELECT row_to_json(b)::text FROM (
+      SELECT * FROM us_fills
+       WHERE client_order_key=source.source_buy_key
+          OR (source.source_buy_td=trade_date::text AND symbol=k.symbol AND source_order.order_no IS NOT NULL
+              AND COALESCE(NULLIF(ltrim(btrim(order_no),'0'),''),'0')=
+                  COALESCE(NULLIF(ltrim(btrim(source_order.order_no),'0'),''),'0'))
+       ORDER BY id LIMIT 51
+ ) b) AS source_buy_fills,
+ ARRAY(SELECT row_to_json(c)::text FROM (
+     SELECT * FROM us_execution_claims WHERE action_key=k.action_key
+ ) c) AS claims,
+ ARRAY(SELECT row_to_json(a)::text FROM (
+     SELECT * FROM us_execution_attempts WHERE action_key=k.action_key ORDER BY attempt_no
+ ) a) AS attempts,
+ ARRAY(SELECT row_to_json(j)::text FROM (
+     SELECT * FROM us_order_events WHERE client_order_key IN
+         (SELECT client_order_key FROM us_execution_attempts WHERE action_key=k.action_key)
+         OR client_order_key=k.client_order_key
+         OR submit_attempt_id=k.attempt_id
+         OR (k.stage='' AND submit_attempt_id IN
+              (SELECT attempt_id FROM us_execution_attempts WHERE action_key=k.action_key))
+     ORDER BY event_id
+ ) j) AS events,
+ ARRAY(SELECT row_to_json(s)::text FROM (
+     SELECT * FROM us_profit_capture_lifecycle
+      WHERE trade_date=CAST(k.trade_date AS date) AND symbol=k.symbol
+        AND position_lifecycle_id=k.position_cycle_id AND stage=k.stage
+      ORDER BY stage
+ ) s) AS stages,
+ EXISTS(SELECT 1 FROM us_orders WHERE client_order_key IN
+     (SELECT client_order_key FROM us_execution_attempts WHERE action_key=k.action_key AND attempt_id<>k.attempt_id)) AS prior_order,
+ EXISTS(SELECT 1 FROM us_fills WHERE client_order_key IN
+     (SELECT client_order_key FROM us_execution_attempts WHERE action_key=k.action_key AND attempt_id<>k.attempt_id)) AS prior_fill
+FROM input k
+LEFT JOIN LATERAL (
+    SELECT meta->'us_original_buy_sst_v1'->>'source_buy_client_order_key' AS source_buy_key,
+           meta->'us_original_buy_sst_v1'->>'source_buy_trade_date' AS source_buy_td
+      FROM us_orders WHERE client_order_key=k.client_order_key AND trading_epoch_id=k.trading_epoch_id
+         AND account_id=k.account_id AND portfolio_epoch_id=k.portfolio_epoch_id AND position_cycle_id=k.position_cycle_id
+         AND trade_date=CAST(k.trade_date AS date) AND side='SELL'
+      ORDER BY id LIMIT 1
+) source ON TRUE
+LEFT JOIN LATERAL (
+    SELECT order_no FROM us_orders WHERE client_order_key=source.source_buy_key
+      ORDER BY id LIMIT 1
+) source_order ON TRUE
+WHERE (SELECT COUNT(*) FROM active_epoch)=1
+  AND k.trading_epoch_id=(SELECT MIN(trading_epoch_id) FROM active_epoch)
+)
+SELECT client_order_key,
+       CASE WHEN CAST(:include_rows AS boolean) THEN row_to_json(snapshot)::text ELSE NULL END AS proof,
+       encode(sha256(convert_to(row_to_json(snapshot)::text,'UTF8')),'hex') AS digest
+FROM snapshot
+""")
+
+
 def _read(conn, items, *, include_rows=True):
+    from trader.us.execution.stage4_non_tp_fill_witness import NonTpTerminalScope
     from trader.account_state import get_account_key, resolve_env_name
     env = resolve_env_name()
     account_key = get_account_key(env=env)
     account = hashlib.sha256(account_key.encode()).hexdigest()
     if env != "practice" or any(scope.account_id != account for scope, _, _ in items):
         return {}
-    keys = [dict(asdict(scope), action_key=action) for scope, action, _ in items]
-    rows = conn.execute(_SNAPSHOT, {"keys": json.dumps(keys), "account_key": account_key,
+    # Never change TP proof bytes/row shape due to mixed non-TP receipts.
+    result = {}
+    for generic, query in ((False, _SNAPSHOT), (True, _NON_TP_SNAPSHOT)):
+        selected = [(scope, action, px) for scope, action, px in items
+                    if isinstance(scope, NonTpTerminalScope) == generic]
+        if not selected:
+            continue
+        keys = [dict(asdict(scope), action_key=action) for scope, action, _ in selected]
+        rows = conn.execute(query, {"keys": json.dumps(keys), "account_key": account_key,
                                     "include_rows": include_rows}).mappings().all()
-    result = {str(row["client_order_key"]): {
-        "digest": row["digest"], "proof": json.loads(row["proof"]) if row["proof"] is not None else None,
-    } for row in rows}
-    if len(rows) != len(keys) or len(result) != len(keys):
-        return {}
+        projected = {str(row["client_order_key"]): {
+            "digest":row["digest"], "proof":json.loads(row["proof"]) if row["proof"] is not None else None,
+        } for row in rows}
+        if len(rows) != len(keys) or len(projected) != len(keys) or set(result).intersection(projected):
+            return {}
+        result.update(projected)
     return result
 
 
@@ -306,21 +443,26 @@ def capture_after_atomic_settlement(conn, *, scope, action_key, price, order_met
     canonical economic settlement or turn a failed write into success.
     """
     captured = _capture.get()
-    if captured is None or not isinstance(scope, USCompletedFillScope):
+    from trader.us.execution.stage4_non_tp_fill_witness import (NonTpTerminalScope, classify_order, enabled, valid_economic_snapshot, legacy_broker_observation_fill)
+    generic = isinstance(scope, NonTpTerminalScope)
+    if captured is None or not (isinstance(scope, USCompletedFillScope) or (generic and enabled())):
         return
-    if not action_key or not _not_secondary_stage({}, order_meta):
+    if (not action_key or (generic and classify_order({}, order_meta) != scope.kind)
+            or (not generic and not _not_secondary_stage({}, order_meta))):
         return
     try:
         with conn.begin_nested():
             px = _price(price)
             row = _read(conn, [(scope, action_key, px)]).get(scope.client_order_key)
-            if row and _valid(row["proof"], scope, action_key, px):
-                captured.append(TerminalReceiptWitness(scope, action_key, str(px), row["digest"]))
+            validator = valid_economic_snapshot if generic else _valid
+            if row and validator(row["proof"], scope, action_key, px):
+                captured.append(TerminalReceiptWitness(scope, action_key, str(px), row["digest"],
+                    legacy_broker_observation=generic and legacy_broker_observation_fill(row["proof"],scope)))
     except Exception as exc:
         logger.warning("[US_STAGE4][TERMINAL_CAPTURE_UNAVAILABLE] type=%s", type(exc).__name__)
 
 
-def _eligible_rows(rows, trade_date):
+def _eligible_rows(rows, trade_date, *, allow_secondary=False):
     """A duplicate/unknown broker alias must not disappear in selective replay."""
     if not rows or len(rows) > 64:
         return {}
@@ -337,13 +479,30 @@ def _eligible_rows(rows, trade_date):
         counts[alias[index]] = counts.get(alias[index], 0) + 1
     return {index: ident for index, row in enumerate(rows)
             if counts[alias[index]] == 1
-            and (ident := native_identity(row, trade_date)) is not None}
+            and (ident := native_identity(row, trade_date, allow_secondary=allow_secondary)) is not None}
+
+
+def _compatible_native(witness, row, trade_date):
+    from trader.us.execution.stage4_non_tp_fill_witness import NonTpTerminalScope, source_compatible
+    generic = isinstance(witness.scope, NonTpTerminalScope)
+    if witness.legacy_broker_observation:
+        # Distinct old commit proof must meet a stricter *current* CCNL
+        # receipt completeness rule. Do not infer missing remaining/date.
+        meta=row.get("meta") or {}
+        if (not generic or row.get("trade_date")!=trade_date
+                or str(row.get("status") or "").upper()!="FILLED"
+                or row.get("remaining_qty") is None or meta.get("remaining_qty") is None
+                or _qty(row["remaining_qty"]) != 0 or _qty(meta["remaining_qty"]) != 0):
+            return False
+    return (native_identity(row, trade_date, allow_secondary=generic) is not None
+            and (not generic or source_compatible(witness.scope, row)))
 
 
 def match_capture(captured, rows, trade_date):
     """Bind each atomically committed DB witness to its original native row."""
     from trader.us.execution.stage4_fill_memo import fills_digest
-    candidates = _eligible_rows(rows, trade_date)
+    from trader.us.execution.stage4_non_tp_fill_witness import NonTpTerminalScope
+    candidates = _eligible_rows(rows, trade_date, allow_secondary=any(isinstance(w.scope, NonTpTerminalScope) for w in captured))
     if not candidates or not captured:
         return ()
     try:
@@ -352,7 +511,8 @@ def match_capture(captured, rows, trade_date):
         if len(by_identity) != len(captured):
             return ()
         return tuple(replace(by_identity[ident], receipt_digest=fills_digest([rows[index]]))
-                     for index, ident in candidates.items() if ident in by_identity)
+                     for index, ident in candidates.items() if ident in by_identity
+                     and _compatible_native(by_identity[ident], rows[index], trade_date))
     except (ValueError, TypeError, InvalidOperation):
         return ()
 
@@ -381,7 +541,8 @@ def verify_current_receipts(witnesses, rows, *, trade_date, scope):
                    or w.scope.account_id != scope.get("account_id")
                    or w.scope.trading_epoch_id != scope.get("trading_epoch_id") for w in witnesses)):
         return {}
-    candidates = _eligible_rows(rows, trade_date)
+    from trader.us.execution.stage4_non_tp_fill_witness import NonTpTerminalScope
+    candidates = _eligible_rows(rows, trade_date, allow_secondary=any(isinstance(w.scope, NonTpTerminalScope) for w in witnesses))
     if not candidates:
         return {}
     aliases = {(str(row["symbol"]).upper(), normalize_us_order_no(row["order_no"]))
@@ -392,7 +553,8 @@ def verify_current_receipts(witnesses, rows, *, trade_date, scope):
         by_identity = {(w.scope.symbol, w.scope.broker_order_no, w.scope.quantity,
                         _price(w.price)): w for w in witnesses}
         matched = {index: by_identity[ident] for index, ident in candidates.items()
-                   if ident in by_identity and by_identity[ident].receipt_digest == fills_digest([rows[index]])}
+                   if ident in by_identity and by_identity[ident].receipt_digest == fills_digest([rows[index]])
+                   and _compatible_native(by_identity[ident], rows[index], trade_date)}
         matched = _exclude_conflicting_symbol(matched, rows)
         if not matched:
             return {}
