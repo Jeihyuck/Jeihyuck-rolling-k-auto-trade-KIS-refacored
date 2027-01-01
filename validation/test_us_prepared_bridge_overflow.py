@@ -123,11 +123,16 @@ def scenario(n,mode):
             with c.engine.connect() as db:return db.execute(sa.select(e.c.state,e.c.us_protection_started).where(
                 e.c.lane_key==key,e.c.symbol==target).order_by(e.c.id)).all()
         assert durable_target()==[("NO_ORDER",True)]
-        dropped=None;latest=None;restart_denial=None
-        if mode=="pending":
-            r=feed(target);assert r.queued==1 and r.overflow==0
+        dropped=None;latest=None;restart_denial=None;pending_hard_qty=None;pending_hard_quote=None
+        if mode in ("pending","pending-hard"):
+            r=feed(target,93 if mode=="pending-hard" else 100);assert r.queued==1 and r.overflow==0
             assert coord.bridge.dispatch_one(target)=="QUEUED"
             assert durable_target()==[("NO_ORDER",True),("PENDING",False)]
+            if mode=="pending-hard":
+                pending_hard_quote=read(target);args,_,_=native(target,93)
+                item=bind_quote(pending_hard_quote,rt._workset)[0]
+                pending_hard_qty=evaluate_us_hard_stop(item,now=c.now,**args).sell_qty
+                assert pending_hard_qty==10 and pending_hard_quote.bid==Decimal(93)
         if mode in ("hard","benign","restart"):
             for _ in range(2):
                 r=feed(target);assert r.queued==1 and not r.overflow
@@ -171,10 +176,11 @@ def scenario(n,mode):
         # Existing urgent route consumes actual latest native hard-stop
         # independently of FIFO backlog; no fabricated queue record. In hard
         # overflow mode the dropped quote itself is the exact current event.
-        if mode!="hard":
+        if mode not in ("hard","pending-hard"):
             r=feed(target,93);assert r.queued+r.overflow==1
         q=read(target);assert q.bid==Decimal(93)
         if mode=="hard":assert q==dropped
+        if mode=="pending-hard":assert q==pending_hard_quote
         args,_,_=native(target,93)
         urgently=coord.bridge.claim_urgent_native_hard_stop(target,term=1,**args)
         assert urgently.status=="CLAIMED_URGENT_HARD_STOP" and urgently.claim.item.event==q.event
@@ -208,7 +214,7 @@ def scenario(n,mode):
         assert len(source_calls)==1 and c.count(c.g.ack_bindings)==2 and c.count(c.g.dispatch_journal)==2
         print("US_BRIDGE_OVERFLOW_BASELINE "+json.dumps(dict(n=n,mode=mode,old_holds=n,candidates=8,
             source_calls=len(source_calls),prebuy_durable_target_rows=before_rows,prebuy_health=before_health,
-            dropped_hard_qty=latest,old_hold_current_before_restart=True,restart_denial=restart_denial,reserve=status,
+            dropped_hard_qty=latest,pending_hard_qty=pending_hard_qty,old_hold_current_before_restart=True,restart_denial=restart_denial,reserve=status,
             buy_fake=1,urgent_sell_fake=1,buy_qty=2,buy_gross=str(price*2),sell_qty=10,sell_gross="930",
             receipts=4,healthy_hold=1,duplicate=0,cash_uncertain=True),sort_keys=True),flush=True)
     finally:p.doCleanups()
