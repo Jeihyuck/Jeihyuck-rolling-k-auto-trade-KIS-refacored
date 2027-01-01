@@ -277,7 +277,9 @@ def _drain_fair_large_current_page(runtime, page, max_drains, lock_timeout_ms):
                 candidate=a.receipts[record[2]]
                 used+=1
                 try:
-                    result=runtime.drain(candidate.digest,lock_timeout_ms=lock_timeout_ms)
+                    if len(a.receipts)>2 and candidate.side=="SELL":
+                        result=runtime.drain(candidate.digest,lock_timeout_ms=lock_timeout_ms,_fair_finalize_scope=runtime.scope)
+                    else:result=runtime.drain(candidate.digest,lock_timeout_ms=lock_timeout_ms)
                 except SettlementConflict:
                     result="REVIEW_SETTLEMENT_CONFLICT"
                 except sa.exc.DBAPIError as exc:

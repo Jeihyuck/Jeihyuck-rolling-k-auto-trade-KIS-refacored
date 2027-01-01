@@ -21,10 +21,10 @@ def _digest(body):
     return sha256(json.dumps(body,sort_keys=True,separators=(",",":")).encode()).hexdigest()
 
 
-def _finalize_receipt(conn, table, receipt, *, replayed):
+def _finalize_receipt(conn, table, receipt, *, replayed, nowait=False):
     """Lock and acknowledge only the exact retained witness, in the delta txn."""
     current=conn.execute(sa.select(table).where(
-        table.c.digest==receipt["digest"]).with_for_update()).mappings().one_or_none()
+        table.c.digest==receipt["digest"]).with_for_update(nowait=nowait)).mappings().one_or_none()
     if (current is None or any(current[k]!=receipt[k] for k in (
             "market","account","symbol","attempt_id","body","native_kr_book_proof"))
             or current["state"] not in ("PENDING","APPLIED")
@@ -352,7 +352,7 @@ class IsolatedSettlementInbox:
                                             native_proof=row["native_kr_book_proof"],body=body)
         return digest
 
-    def drain(self, digest: str, *, lock_timeout_ms=None) -> str:
+    def drain(self, digest: str, *, lock_timeout_ms=None,_fair_finalize_scope=None) -> str:
         from .recovery_budget import receipt_lock_config
         prepare=receipt_lock_config(lock_timeout_ms)
         with self.engine.connect() as conn:
@@ -365,7 +365,23 @@ class IsolatedSettlementInbox:
                     self._locked_scope(conn,physical,identity.trading_epoch_id)
                     self._check_observation(conn,identity,physical,attempt,obs,native_proof=receipt["native_kr_book_proof"],body=body)
             return receipt["state"]
+        # Only the existing rare current fair US ordinary SELL path may
+        # choose the no-wait final receipt row. This never changes a replay
+        # or a zero-delta audit witness into a positive economic projection.
+        fair_nowait=False;positive_applied=False
+        if _fair_finalize_scope is not None and prepare is not None:
+            from .decision_events import Scope
+            from .original_ack_identity import standard_us_numeric_receipt
+            s=_fair_finalize_scope
+            fair_nowait=(type(s) is Scope and s.market=="US" and identity.market=="US"
+                and identity.env=="practice" and identity.account_id==sha256(s.account.encode()).hexdigest()
+                and identity.trade_date==s.trading_date and identity.trading_epoch_id==s.epoch
+                and obs.side=="SELL" and identity.strategy_owner=="US_STANDARD"
+                and obs.evidence_type=="KIS_ORDER_CUMULATIVE_ACTUAL"
+                and receipt["native_kr_book_proof"] is None
+                and standard_us_numeric_receipt(obs.market,obs.strategy_owner,obs.broker_order_no))
         def apply(conn, observation, decision):
+            nonlocal positive_applied
             custody=self._locked_scope(conn,physical,identity.trading_epoch_id)
             r=self._check_observation(conn,identity,physical,attempt,observation,native_proof=receipt["native_kr_book_proof"],body=body)
             if r["filled"]+decision.qty_delta!=observation.cumulative_qty or custody["holding"]<decision.qty_delta or (r["terminal"] and decision.qty_delta):
@@ -414,6 +430,7 @@ class IsolatedSettlementInbox:
             reason = (custody["uncertain_reason"] or "UNCLASSIFIED_CUSTODY_FENCE") if custody["uncertain"] else "FILL_REQUIRES_FRESH_CUSTODY"
             conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(holding=remaining,orderable=min(custody["orderable"],remaining),uncertain=True,
                        uncertain_reason=reason,revision=custody["revision"]+1))
+            if fair_nowait and decision.qty_delta>0:positive_applied=True
         # Receipt acknowledgement now commits with native evidence, custody,
         # cash and watermark. Legacy PENDING after a former split commit can
         # still replay through the same immutable evidence key.
@@ -423,7 +440,9 @@ class IsolatedSettlementInbox:
             self._check_observation(conn,identity,physical,attempt,observation,native_proof=receipt["native_kr_book_proof"],body=body)
         def finalize(conn,observation,replayed):
             self._locked_scope(conn,physical,identity.trading_epoch_id)
-            _finalize_receipt(conn,self.g.receipts,receipt,replayed=replayed)
+            if fair_nowait and positive_applied and not replayed and conn.dialect.name=="postgresql":
+                _finalize_receipt(conn,self.g.receipts,receipt,replayed=replayed,nowait=True)
+            else:_finalize_receipt(conn,self.g.receipts,receipt,replayed=replayed)
         settle_atomic(self.engine,obs,apply,validate_replay=validate_replay if standard_us_numeric_receipt(
             obs.market,obs.strategy_owner,obs.broker_order_no) else None,finalize_receipt=finalize,prepare_transaction=prepare)
         return "APPLIED"

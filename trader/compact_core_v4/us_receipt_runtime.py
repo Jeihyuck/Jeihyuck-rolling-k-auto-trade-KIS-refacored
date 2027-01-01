@@ -101,7 +101,7 @@ class IsolatedUSReceiptRuntime:
         return retain_us_order_clock(self,receipt_digest=receipt_digest,
             source_account_scope=source_account_scope,authoritative_source=authoritative_source,row=row)
 
-    def drain(self, digest, *, lock_timeout_ms=None):
+    def drain(self, digest, *, lock_timeout_ms=None,_fair_finalize_scope=None):
         # Do not dispatch, change clocks, or restrict late receipts by the
         # current eligible symbol roster: already possible sends must settle.
         with self.engine.connect() as c:
@@ -125,4 +125,11 @@ class IsolatedUSReceiptRuntime:
             raise SettlementConflict("US_RECEIPT_DIGEST_SCOPE_UNPROVEN") from exc
         inbox = self._linked(side=obs["side"], identity=identity, symbol=row["symbol"],
                              attempt_id=row["attempt_id"], client_key=obs["client_order_key"])
+        # Exact rare current fair-lane selector; no alternative economic
+        # path, no change to historical/BUY/dedicated/already-applied reads.
+        if (_fair_finalize_scope is self.scope and row["state"]=="PENDING"
+                and obs["side"]=="SELL" and identity.strategy_owner=="US_STANDARD"
+                and identity.env=="practice" and identity.market=="US" and identity.account_id==self.account
+                and identity.trade_date==self.scope.trading_date and identity.trading_epoch_id==self.scope.epoch):
+            return inbox.drain(digest,lock_timeout_ms=lock_timeout_ms,_fair_finalize_scope=self.scope)
         return inbox.drain(digest,lock_timeout_ms=lock_timeout_ms)
