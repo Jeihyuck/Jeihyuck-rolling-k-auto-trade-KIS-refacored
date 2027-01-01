@@ -158,3 +158,48 @@ class KRBalanceNativeCurrent(unittest.TestCase):
         self.check_replay(p,False,"accept")
         self.assertEqual(["new"],self.fake.requests)
         print("V4_KR_BALANCE_REARM_ADVERSE",dict(adverse=len(alterations)+len(insertions),history=True,orders=1,duplicate=0))
+
+    def test_current_rearm_client_collision_after_native_settlement(self):
+        self.start();f=self.receive(True);self.assertEqual("APPLIED",self.rt.receipts.drain_sell(f))
+        self.restart();self.check_replay(f,True,"accept");before=self.state()
+        g=self.g;prior=os.getenv("CC_V4_KR_BALANCE_CLIENT_BASELINE")=="1"
+        with self.engine.connect() as c:
+            act=dict(c.execute(sa.select(g.actions).where(g.actions.c.action_key==self.ident.action_key)).mappings().one())
+            at=dict(c.execute(sa.select(g.attempts).where(g.attempts.c.attempt_id=="new")).mappings().one())
+        # Same account, distinct epoch/cycle/action, same current client. This
+        # is a contradictory stored orphan, not a new reservation/send.
+        with self.engine.begin() as c:
+            c.execute(g.actions.insert().values(**dict(act,action_key="e"*64,trading_epoch_id="other-epoch",
+                lifecycle_id="other-cycle",active_attempt_id=None)))
+            c.execute(g.attempts.insert().values(**dict(at,attempt_id="other-current-attempt",action_key="e"*64)))
+        try:self.check_replay(f,True,"accept" if prior else "reject")
+        finally:
+            with self.engine.begin() as c:
+                c.execute(g.attempts.delete().where(g.attempts.c.attempt_id=="other-current-attempt"))
+                c.execute(g.actions.delete().where(g.actions.c.action_key=="e"*64))
+        self.assertEqual(before,self.state());self.check_replay(f,True,"accept")
+        with self.engine.begin() as c:
+            c.execute(g.ack_bindings.insert().values(attempt_id="other-current-ack",market="KR",account=self.account,
+                symbol="086280",side="SELL",trade_date=self.scope.trading_date,exchange="KRX",
+                broker_order_no="0000000888",client_key="client-new",proof_digest="orphan"))
+        try:self.check_replay(f,True,"accept" if prior else "reject")
+        finally:
+            with self.engine.begin() as c:c.execute(g.ack_bindings.delete().where(g.ack_bindings.c.attempt_id=="other-current-ack"))
+        self.assertEqual(before,self.state());self.check_replay(f,True,"accept")
+        # Foreign account coincidence is not current scope.
+        with self.engine.begin() as c:
+            c.execute(g.actions.insert().values(**dict(act,action_key="e"*64,account_id="d"*64,
+                trading_epoch_id="other-epoch",lifecycle_id="other-cycle",active_attempt_id=None)))
+            c.execute(g.attempts.insert().values(**dict(at,attempt_id="foreign-current-attempt",action_key="e"*64)))
+            c.execute(g.ack_bindings.insert().values(attempt_id="foreign-current-ack",market="KR",account="d"*64,
+                symbol="086280",side="SELL",trade_date=self.scope.trading_date,exchange="KRX",
+                broker_order_no="0000000888",client_key="client-new",proof_digest="foreign"))
+        try:self.check_replay(f,True,"accept")
+        finally:
+            with self.engine.begin() as c:
+                c.execute(g.ack_bindings.delete().where(g.ack_bindings.c.attempt_id=="foreign-current-ack"))
+                c.execute(g.attempts.delete().where(g.attempts.c.attempt_id=="foreign-current-attempt"))
+                c.execute(g.actions.delete().where(g.actions.c.action_key=="e"*64))
+        self.assertEqual(before,self.state());self.check_replay(f,True,"accept")
+        self.assertEqual(["new"],self.fake.requests)
+        print("V4_KR_BALANCE_REARM_CLIENT",dict(prior_false_certificates=prior,scope_conflicts=2,foreign_untouched=True,duplicate=0))

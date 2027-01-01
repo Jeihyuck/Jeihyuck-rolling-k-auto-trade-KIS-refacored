@@ -113,7 +113,22 @@ def _build_claim(g,*,single_only=False,balance_only=False):
         p.c.attempt_id!=t.c.attempt_id).correlate(a,t))
     history_ok=(sa.and_(t.c.attempt_no==2,count==1,~newer,~invalid,a.c.action=="SELL:HARD_STOP:FULL_EXIT") if balance_only else
         sa.and_(t.c.attempt_no==1,~any_other) if single_only else sa.and_(~newer,prior_ok))
-    latest=sa.and_(history_ok,a.c.claim_conflicts==0,a.c.trade_date==day,
+    balance_current_checks=()
+    if balance_only:
+        # The original balance-rearm acquisition requires the new client key
+        # to be unique within the physical account across all action owners
+        # and epochs. A later same-client orphan cannot become a certificate.
+        current_peer=g.attempts.alias("kr_receive_current_client_peer")
+        current_action=g.actions.alias("kr_receive_current_client_action")
+        current_ack=g.ack_bindings.alias("kr_receive_current_client_ack")
+        balance_current_checks=(
+            ~sa.exists(sa.select(1).select_from(current_peer.join(current_action,
+                current_peer.c.action_key==current_action.c.action_key)).where(
+                current_peer.c.attempt_id!=t.c.attempt_id,current_peer.c.client_order_key==client,
+                current_action.c.env=="practice",current_action.c.market=="KR",current_action.c.account_id==account).correlate(t)),
+            ~sa.exists(sa.select(1).select_from(current_ack).where(current_ack.c.attempt_id!=t.c.attempt_id,
+                current_ack.c.market=="KR",current_ack.c.account==account,current_ack.c.client_key==client).correlate(t)))
+    latest=sa.and_(history_ok,*balance_current_checks,a.c.claim_conflicts==0,a.c.trade_date==day,
         a.c.target_qty==requested,a.c.filled_qty_before_attempt==0,a.c.cumulative_filled_qty==qty,
         a.c.remaining_target_qty==requested-qty,sa.or_(
         sa.and_(active,a.c.active_attempt_id==t.c.attempt_id,a.c.action_state=="PARTIALLY_SATISFIED"),

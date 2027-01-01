@@ -41,8 +41,11 @@ jobs:
           test "$(git diff --name-only 34278f558d5c350c1ff35ade317386b7a0214cc3 HEAD -- trader migrations | wc -l)" = 2
           git worktree add --detach "$RUNNER_TEMP/kr-balance-old" d232515e7375610fc4e94e9bcbdd788dbb818827
           git worktree add --detach "$RUNNER_TEMP/kr-balance-prior" 34278f558d5c350c1ff35ade317386b7a0214cc3
+          git worktree add --detach "$RUNNER_TEMP/kr-balance-client-prior" 61b944eec7f759534abf68a9c536023b0aa331c2
           cp tests/compact_core_v4_db/test_kr_balance_rearm_current_receipt.py "$RUNNER_TEMP/kr-balance-old/tests/compact_core_v4_db/"
           cp tests/compact_core_v4_db/test_kr_balance_rearm_current_receipt.py "$RUNNER_TEMP/kr-balance-prior/tests/compact_core_v4_db/"
+          cp tests/compact_core_v4_db/test_kr_balance_rearm_current_receipt.py "$RUNNER_TEMP/kr-balance-client-prior/tests/compact_core_v4_db/"
+          git -C "$RUNNER_TEMP/kr-balance-client-prior" diff --exit-code HEAD -- trader migrations
           git -C "$RUNNER_TEMP/kr-balance-prior" diff --exit-code HEAD -- trader migrations
           git -C "$RUNNER_TEMP/kr-balance-old" diff --exit-code HEAD -- trader migrations
           cat > "$RUNNER_TEMP/kr-buy-drain-run.py" <<'PY'
@@ -62,19 +65,23 @@ jobs:
               engine.dispose()
           from test_kr_balance_rearm_current_receipt import KRBalanceNativeCurrent
           tests=[KRBalanceNativeCurrent("test_real_rearm_original_current_partial_and_full_after_restart")]
-          if os.environ["CC_V4_KR_BALANCE_RECEIPT_CANDIDATE"]=="1":
-              tests.append(KRBalanceNativeCurrent("test_actual_current_balance_rearm_prior_contradictions"))
+          if os.environ["CC_V4_KR_BALANCE_CLIENT_BASELINE"]=="1":
+              tests=[KRBalanceNativeCurrent("test_current_rearm_client_collision_after_native_settlement")]
+          elif os.environ["CC_V4_KR_BALANCE_RECEIPT_CANDIDATE"]=="1":
+              tests.extend([KRBalanceNativeCurrent("test_actual_current_balance_rearm_prior_contradictions"),
+                            KRBalanceNativeCurrent("test_current_rearm_client_collision_after_native_settlement")])
           r=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(tests))
           assert r.testsRun==len(tests) and not r.skipped and r.wasSuccessful()
           PY
 
           run_arm () {
-            DIRECTORY="$1"; EXPECT="$2"; NEW="$3"
+            DIRECTORY="$1"; EXPECT="$2"; NEW="$3"; CLIENT="$4"
             (
               cd "$DIRECTORY"
-              env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="${{ matrix.pg }}" V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_KR_BALANCE_RECEIPT_EXPECT="$EXPECT" CC_V4_KR_BALANCE_RECEIPT_CANDIDATE="$NEW" python -B "$RUNNER_TEMP/kr-buy-drain-run.py"
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="${{ matrix.pg }}" V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_KR_BALANCE_RECEIPT_EXPECT="$EXPECT" CC_V4_KR_BALANCE_RECEIPT_CANDIDATE="$NEW" CC_V4_KR_BALANCE_CLIENT_BASELINE="$CLIENT" python -B "$RUNNER_TEMP/kr-buy-drain-run.py"
             )
           }
-          run_arm "$RUNNER_TEMP/kr-balance-old" accept 0
-          run_arm "$RUNNER_TEMP/kr-balance-prior" reject 0
-          run_arm "$GITHUB_WORKSPACE" accept 1
+          run_arm "$RUNNER_TEMP/kr-balance-old" accept 0 0
+          run_arm "$RUNNER_TEMP/kr-balance-prior" reject 0 0
+          run_arm "$RUNNER_TEMP/kr-balance-client-prior" accept 0 1
+          run_arm "$GITHUB_WORKSPACE" accept 1 0
