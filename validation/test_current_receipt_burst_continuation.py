@@ -160,7 +160,20 @@ class ContinuationCadence(ActualProfile):
                 page=invoke()
                 self.assertEqual(4,len(page.attempts));self.assertEqual(8,len(applied_at))
                 self.assertEqual([],failures)
-                if mode=="late":sleep(2.1)
+                if mode=="late":
+                    sleep(2.1)
+                    if candidate:
+                        # Expired continuation is a real caller attempt that
+                        # starts no page: restore its original completion+5s.
+                        snap=states()
+                        before_count=len(applied_at)
+                        with patch.object(cadence._lanes.current,"run_page",side_effect=AssertionError("expired shortcut launched a page")) as denied:
+                            self.assertEqual("NOT_DUE",cadence.run_current().status)
+                            denied.assert_not_called()
+                        self.assertEqual(snap,states())
+                        self.assertEqual(before_count,len(applied_at))
+                        self.assertAlmostEqual(5,cadence._current.next_at-(queued+pages[-1]["scheduled_from"]),places=5)
+                        pages[-1]["expired_due"]=cadence._current.next_at-queued
             else:
                 with self.engine.connect() as holder:
                     tx=holder.begin()
@@ -211,10 +224,11 @@ class ContinuationCadence(ActualProfile):
                 fast=qualifies and count<3 and page["scheduled_from"]+.25-chain<=2
                 if fast:
                     self.assertAlmostEqual(.25,delta,places=5);count+=1
+                    if "expired_due" in page:chain=None;count=0
                 else:
                     self.assertAlmostEqual(5,delta,places=5);chain=None;count=0
             for prev,next_ in zip(pages,pages[1:]):
-                self.assertGreaterEqual(next_["start"],prev["due"]-.001)
+                self.assertGreaterEqual(next_["start"],prev.get("expired_due",prev["due"])-.001)
             # Actual fixture socket retirement and a new registry generation,
             # new gateway/runtime and a fresh engine connection pool.
             # Writer/lane term intentionally unchanged: no claim of operating
@@ -400,21 +414,21 @@ class CadenceClockControls(unittest.TestCase):
         tick[0]=.75;self.assertEqual("RAN",schedule().status);self.assertEqual(5.75,c.next_at)
         tick[0]=7380.;self.assertEqual("RAN",schedule().status);self.assertEqual(7380.25,c.next_at)
         self.assertEqual("NOT_DUE",schedule().status);self.assertEqual(5,len(ran))
-        tick[0]=7382.1;self.assertEqual("RAN",schedule().status);self.assertAlmostEqual(7387.1,c.next_at)
-        tick[0]=7387.1;self.assertEqual("RAN",schedule().status)
-        tick[0]=7387.0;self.assertEqual("NOT_DUE",schedule().status);self.assertAlmostEqual(7392.1,c.next_at)
-        tick[0]=7392.1;self.assertEqual("RAN",schedule().status)
+        tick[0]=7382.1;self.assertEqual("NOT_DUE",schedule().status);self.assertEqual(5,len(ran));self.assertAlmostEqual(7385.,c.next_at)
+        tick[0]=7385.;self.assertEqual("RAN",schedule().status);self.assertAlmostEqual(7385.25,c.next_at)
+        tick[0]=7384.9;self.assertEqual("NOT_DUE",schedule().status);self.assertAlmostEqual(7390.,c.next_at)
+        tick[0]=7390.;self.assertEqual("RAN",schedule().status)
         tick[0]=float("nan")
         with self.assertRaises(ValueError):schedule()
-        self.assertAlmostEqual(7397.1,c.next_at)
-        tick[0]=7397.1
+        self.assertAlmostEqual(7395.,c.next_at)
+        tick[0]=7395.
         self.assertEqual("RAN",c.run(lambda:None,forward_check=lambda r:False).status)
-        self.assertAlmostEqual(7402.1,c.next_at)
-        tick[0]=7402.1
+        self.assertAlmostEqual(7400.,c.next_at)
+        tick[0]=7400.
         with self.assertRaisesRegex(RuntimeError,"source"):
             c.run(lambda:(_ for _ in ()).throw(RuntimeError("source")),forward_check=lambda _:True)
-        self.assertAlmostEqual(7407.1,c.next_at)
-        tick[0]=7407.1
+        self.assertAlmostEqual(7405.,c.next_at)
+        tick[0]=7405.
         def invalid_end():tick[0]=float("nan");return True
         self.assertEqual("RAN",c.run(invalid_end,forward_check=lambda r:r).status)
         self.assertEqual(float("inf"),c.next_at)

@@ -64,7 +64,10 @@ class _Cadence:
             if type(at) not in (int,float) or not isfinite(at):
                 self._cancel_forward()
                 raise ValueError("finite monotonic clock required")
-            if self._forward_end is not None and at<self._forward_end:
+            if self._forward_end is not None and (at<self._forward_end
+                    or at-self._forward_started>2):
+                # The caller may have paused after a short due was scheduled.
+                # Do not consume that shortcut after its chain age expires.
                 self._cancel_forward()
             if self.next_at is not None and at<self.next_at:
                 return RecoveryInvocation("NOT_DUE")
