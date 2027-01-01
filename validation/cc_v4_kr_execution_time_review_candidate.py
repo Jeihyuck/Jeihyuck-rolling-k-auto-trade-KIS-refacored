@@ -10,7 +10,7 @@ from trader.compact_core_v4.settlement_inbox import _digest
 from trader.compact_core_v4.kr_order_clock_review import _identity
 from trader.settlement.core import ExactKRCumulativeBuyObservation, ExactKRCumulativeSellObservation, _evidence_id
 from trader.compact_core_v4.decision_events import Lane
-from trader.compact_core_v4.durable_decision_inbox import DurableDecisionInbox
+from trader.compact_core_v4.durable_decision_inbox import IsolatedDurableDecisionInbox
 
 class CandidateAudit:
     def read(self,seen,expected_owner):
@@ -78,7 +78,7 @@ class CandidateAudit:
             app=dict(c.execute(sa.select(applications).filter_by(client_order_key=row["body"]["observation"]["client_order_key"])).mappings().one())
         fault(own,own.c.attempt_id==target.attempt_id,outcome,{"digest":"0"*64})
         alternate=Lane.PB1_PROTECTION
-        fault(events,events.c.identity==event["identity"],event,{"lane_key":DurableDecisionInbox.key(self.rt._scope,alternate)})
+        fault(events,events.c.identity==event["identity"],event,{"lane_key":IsolatedDurableDecisionInbox.key(self.rt._scope,alternate)})
         fault(events,events.c.identity==event["identity"],event,{"payload":"{}"})
         fault(self.g.attempts,self.g.attempts.c.attempt_id==target.attempt_id,attempt,{"attempt_state":"CREATED"})
         fault(applications,applications.c.settlement_key==app["settlement_key"],app,{"settlement_status":"QUANTITY_PENDING"})

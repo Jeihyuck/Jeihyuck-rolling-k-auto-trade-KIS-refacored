@@ -17,7 +17,7 @@ from trader.settlement.core import (SettlementConflict, ExactKRCumulativeBuyObse
     ExactKRCumulativeSellObservation, canonical_settlement_key, _evidence_id)
 from trader.settlement.schema import applications, evidence
 from .decision_events import Scope, Lane
-from .durable_decision_inbox import DurableDecisionInbox
+from .durable_decision_inbox import IsolatedDurableDecisionInbox
 from .kr_receipt_runtime import IsolatedKRReceiptRuntime
 from .kr_ack_evidence import _digest as kr_buy_digest
 from .reservation_gateway import IsolatedReservationGateway
@@ -131,8 +131,8 @@ def _read(conn,g,buy,scope,attempt,account,receipt_runtime):
     ev=_one(conn,receipt_runtime.events,identity=o["identity"])
     lane=Lane.ENTRY if side=="BUY" else (Lane.INFINITE_PROTECTION if owner=="KR_INFINITE" else Lane.PB1_PROTECTION)
     _require(_same(ev,state="DONE",digest=o["digest"],symbol=symbol,token=None,term=None,no_order_reason=None,
-        lane_key=DurableDecisionInbox.key(scope,lane)))
-    DurableDecisionInbox._verified_row(ev,scope,lane)
+        lane_key=IsolatedDurableDecisionInbox.key(scope,lane)))
+    IsolatedDurableDecisionInbox._verified_row(ev,scope,lane)
     _require(_absent(conn,other,sa.or_(other.c.attempt_id==attempt,other.c.action_key==action,
         other.c.identity==o["identity"])))
     if side=="BUY":
