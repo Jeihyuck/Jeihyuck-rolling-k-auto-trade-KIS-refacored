@@ -76,11 +76,15 @@ def fixed_vectors():
         ("safe_cent","95.5","96.20","96.15","96.20","96.29",.008),
         ("existing_nondefault_wider","95.5","96.45","96.40","96.45","96.54",.01),
         ("existing_nondefault_narrower","95.5","95.97","95.92","95.97","96.06",.005),
+        ("existing_tiny_positive","95.5","95.50","95.45","95.50","95.59",5e-324),
     )
     for tag,pivot,last,bid,ask,old_limit,max_chase in cases:
         thresholds=T|{"max_chase":max_chase};quote=q(last,bid,ask);pr=prep(pivot)
         d=decision("ENTRY_BREAKOUT",quote,pr,thresholds);assert d["state"]=="READY",(tag,d)
-        bound=Decimal(str(float(Decimal(pivot))))*(Decimal(1)+Decimal(str(max_chase)))
+        from decimal import localcontext
+        with localcontext() as ctx:
+            ctx.prec=768
+            bound=Decimal(str(float(Decimal(pivot))))*(Decimal(1)+Decimal(str(max_chase)))
         assert d["facts"]["breakout_pivot_exact"]==str(Decimal(str(float(Decimal(pivot)))))
         assert d["facts"]["breakout_chase_ceiling_exact"]==str(bound)
         assert Decimal(str(d["max_entry_price"]))==bound.quantize(Decimal(".0001"),rounding=ROUND_FLOOR),(tag,d,bound)
@@ -102,6 +106,19 @@ def fixed_vectors():
     exact=result[1];d=exact["d"];fresh=q("95.76","95.71","95.76")
     tiny=dict(fresh,ask=95.760000001)
     assert signed(d,95.76,tiny)[0]==(False,"TIMING_BROKER_PRICE_MOVED")
+    raw_tiny=dict(fresh,ask="95.76000000000000001")
+    assert signed(d,95.76,raw_tiny)[0]==(False,"TIMING_BROKER_PRICE_MOVED")
+    assert signed(d,"95.76000000000000001",fresh)[0]==(False,"TIMING_PRICE_CAP_VIOLATED")
+    bad=deepcopy(d);bad["max_entry_price"]="95.76000000000000001"
+    signed_forgery(bad,95.76,fresh,"TIMING_PRICE_CAP_VIOLATED")
+    # Finite enormous signed price previously reached Decimal.quantize and
+    # raised. Both beyond-bound and internally coherent huge-cap variants now
+    # fail with typed existing cap denial, never a caller-stalling exception.
+    bad=deepcopy(d);bad["max_entry_price"]=1e100
+    signed_forgery(bad,1e100,fresh,"TIMING_PRICE_CAP_VIOLATED")
+    bad=deepcopy(d);bad["max_entry_price"]=1e100
+    bad["facts"]["breakout_pivot_exact"]="1E+100";bad["facts"]["breakout_chase_ceiling_exact"]="1.008E+100"
+    signed_forgery(bad,1e100,fresh,"TIMING_PRICE_CAP_VIOLATED")
     for changes in (
         {"breakout_pivot_exact":None},{"breakout_pivot_exact":"NaN"},{"breakout_pivot_exact":"1e999"},
         {"breakout_pivot_exact":"095.0"},{"breakout_chase_ceiling_exact":"95.77"},
@@ -119,6 +136,10 @@ def fixed_vectors():
         thresholds=T|{"max_chase":mc};quote=q(last,bid,ask);pr=prep(pivot);d=decision("ENTRY_BREAKOUT",quote,pr,thresholds)
         assert (d["state"],d["reason"])==("WAIT","breakout_chase_too_large"),(tag,d)
         result.append(dict(tag=tag,style="ENTRY_BREAKOUT",pivot=pivot,quote=quote,prep=pr,d=d,limit=None,thresholds=thresholds))
+    raw_quote=q("95.76","95.71","95.76")|{"ask":"95.76000000000000001"}
+    pr=prep("95.0");d=decision("ENTRY_BREAKOUT",raw_quote,pr)
+    assert (d["state"],d["reason"])==("WAIT","breakout_chase_too_large"),d
+    result.append(dict(tag="raw_native_precision_above",style="ENTRY_BREAKOUT",pivot="95.0",quote=raw_quote,prep=pr,d=d,limit=None,thresholds=T))
     for style in ("ENTRY_PULLBACK","ENTRY_MOMENTUM","ENTRY_VCP","TQQQ_INFINITE"):
         quote=original.sample_quote();d=decision(style,quote,{})
         assert d==arch["non_breakout"][style],(style,d,arch["non_breakout"][style])
@@ -196,7 +217,7 @@ if ARM=="v4":
         item,nq,now,_=native(Scope("US","fixture:readonly",date.fromisoformat(DAY),"epoch"),"AMGN",c["quote"])
         got=evaluate_us_entry_advisory(item,quote=nq,now=now,style=c["style"],prep=c["prep"],thresholds=c["thresholds"],verified_quote_owner=True,max_quote_age=timedelta(seconds=15))
         assert got==c["d"],(c["tag"],got,c["d"])
-    for c in rs[:9]:
+    for c in rs[:11]:
         t=CashOnly();t.setUp()
         try:c["isolated_cash"]=t.exercise(c)
         finally:

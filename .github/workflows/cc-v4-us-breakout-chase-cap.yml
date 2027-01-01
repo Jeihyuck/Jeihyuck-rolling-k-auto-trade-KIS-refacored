@@ -32,7 +32,7 @@ jobs:
           set -euo pipefail
           DA=206e2604104f1d5dd9d1e824fb200cf9ad9238f2
           V4=d232515e7375610fc4e94e9bcbdd788dbb818827
-          test "$(git diff --name-only "$V4" HEAD -- trader migrations tests)" = "trader/us/entry_timing/opportunity.py"
+          test "$(git diff --name-only "$V4" HEAD -- trader migrations tests)" = "$(printf '%s\n' trader/compact_core_v4/us_entry_advisory.py trader/us/entry_timing/opportunity.py)"
           git worktree add --detach "$RUNNER_TEMP/chase-da" "$DA"
           git worktree add --detach "$RUNNER_TEMP/chase-old-v4" "$V4"
           test "$(git -C "$RUNNER_TEMP/chase-da" rev-parse HEAD)" = "$DA"
@@ -40,7 +40,8 @@ jobs:
             test "$(git hash-object "$tree/trader/us/entry_timing/opportunity.py")" = "c3ed8b699641274ab6d9c95cff1cadcd4ce4a0b2"
             test "$(git hash-object "$tree/tests/us/test_us_price_aware_opening_entry_20261029.py")" = "dc12958fe54a98cdb82aab97c0988bf9d79a5d97"
           done
-          test "$(git hash-object trader/us/entry_timing/opportunity.py)" = "8c509d5c5de2a2b64de2d6e1ddabd89504e183ec"
+          test "$(git hash-object trader/us/entry_timing/opportunity.py)" = "d632fd2ef2e31222db651f7776eba23ba6fd2606"
+          test "$(git hash-object trader/compact_core_v4/us_entry_advisory.py)" = "964ecae437a3bd084c0da8c73e5a2ea00e1da3ea"
           test "$(git hash-object tests/us/test_us_price_aware_opening_entry_20261029.py)" = "dc12958fe54a98cdb82aab97c0988bf9d79a5d97"
           test "$(git hash-object "$RUNNER_TEMP/chase-da/docs/us/us_price_aware_opening_entry_pr284.md")" = "fafa872c856c6eb3292bce2fdd05280a561fafd9"
           test "$(git hash-object docs/us/us_price_aware_opening_entry_pr284.md)" = "fafa872c856c6eb3292bce2fdd05280a561fafd9"
@@ -60,6 +61,16 @@ jobs:
               cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
           c.close()
           PY
+      - name: Exact prior malformed signed/precision reproduction
+        run: |
+          set -euo pipefail
+          PRIOR=2562462bc57b2abdf3aad80a41a20f8082643455
+          git worktree add --detach "$RUNNER_TEMP/chase-prior" "$PRIOR"
+          test "$(git -C "$RUNNER_TEMP/chase-prior" rev-parse HEAD)" = "$PRIOR"
+          test "$(git hash-object "$RUNNER_TEMP/chase-prior/trader/us/entry_timing/opportunity.py")" = "8c509d5c5de2a2b64de2d6e1ddabd89504e183ec"
+          cd "$RUNNER_TEMP/chase-prior"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/us" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 python -B "$GITHUB_WORKSPACE/validation/cc_v4_us_breakout_chase_prior_malformed.py" | tee "$RUNNER_TEMP/chase-prior-malformed.log"
+          grep '^BREAKOUT_PRIOR_MALFORMED ' "$RUNNER_TEMP/chase-prior-malformed.log"
       - name: Exact untouched old signed historical archive
         run: |
           set -euo pipefail
@@ -72,7 +83,7 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/chase-da"
           cp "$GITHUB_WORKSPACE/trader/us/entry_timing/opportunity.py" trader/us/entry_timing/opportunity.py
-          test "$(git hash-object trader/us/entry_timing/opportunity.py)" = "8c509d5c5de2a2b64de2d6e1ddabd89504e183ec"
+          test "$(git hash-object trader/us/entry_timing/opportunity.py)" = "d632fd2ef2e31222db651f7776eba23ba6fd2606"
           test "$(git diff --name-only HEAD -- trader migrations tests)" = "trader/us/entry_timing/opportunity.py"
           test "$(git hash-object tests/us/test_us_p0_timing_scope_binding_20261110.py)" = "2ea555877e3e29b172ee6d1c12ce35eabdd0f02d"
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/us:$PWD/tests/compact_core_v4_db" MPLCONFIGDIR="$RUNNER_TEMP/chase-font" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 RUNNER_TEMP="$RUNNER_TEMP" CHASE_ARCHIVE="$RUNNER_TEMP/chase-old-archive.json" CHASE_PENDING="$RUNNER_TEMP/chase-old-pending.json" PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python - <<'PY'
@@ -120,12 +131,12 @@ jobs:
               assert len(rows)==1
               return rows[0]
           da=read("chase-fixed-da.log");pg=read("chase-fixed-pg.log");sqlite=read("chase-fixed-sqlite.log")
-          assert pg==sqlite and len(da["cases"])==len(pg["cases"])==13
+          assert pg==sqlite and len(da["cases"])==len(pg["cases"])==15
           assert all(r["legacy_signed_readable"] and r["legacy_new_submit_denied"] and r["archive_unchanged"] and not r["broker_authority"] and r["actual_orders"]==0 for r in (da,pg,sqlite))
           assert da["archive_sha"]==pg["archive_sha"] and da["cases"]==[{k:v for k,v in c.items() if k not in ("isolated_cash","old_over_chase_cash")} for c in pg["cases"]]
-          assert all(c["isolated_cash"]=="LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED" and c["old_over_chase_cash"]=="US_NATIVE_ENTRY_PRICE_UNPROVEN" for c in pg["cases"][:5])
-          assert all(c["isolated_cash"]=="US_NATIVE_ENTRY_NOT_READY" for c in pg["cases"][5:9])
-          print("BREAKOUT_FIXED_SAME_SOURCE",dict(cases=13,safe_cash=5,old_over_chase_cash_denied=5,initial_above_denied=4,archived_signature_unchanged=True,actual_orders=0))
+          assert all(c["isolated_cash"]=="LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED" and c["old_over_chase_cash"]=="US_NATIVE_ENTRY_PRICE_UNPROVEN" for c in pg["cases"][:6])
+          assert all(c["isolated_cash"]=="US_NATIVE_ENTRY_NOT_READY" for c in pg["cases"][6:11])
+          print("BREAKOUT_FIXED_SAME_SOURCE",dict(cases=15,safe_cash=6,old_over_chase_cash_denied=6,initial_above_denied=5,archived_signature_unchanged=True,actual_orders=0))
           PY
       - name: Separately reproduce old pending V4 across source restart, permit only
         run: |
@@ -172,7 +183,9 @@ jobs:
       - name: Install isolated DB test dependencies
         run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
       - name: Verify exact shared candidate source
-        run: test "$(git hash-object trader/us/entry_timing/opportunity.py)" = "8c509d5c5de2a2b64de2d6e1ddabd89504e183ec"
+        run: |
+          test "$(git hash-object trader/us/entry_timing/opportunity.py)" = "d632fd2ef2e31222db651f7776eba23ba6fd2606"
+          test "$(git hash-object trader/compact_core_v4/us_entry_advisory.py)" = "964ecae437a3bd084c0da8c73e5a2ea00e1da3ea"
       - name: Test temporary SQLite and dedicated loopback PostgreSQL
         run: |
           rm -f .env .env.local .env.price_limit

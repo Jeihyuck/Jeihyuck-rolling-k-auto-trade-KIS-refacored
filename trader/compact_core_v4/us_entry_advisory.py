@@ -62,7 +62,8 @@ def evaluate_us_entry_advisory(item, *, quote, now, style, prep, thresholds,
         raise ValueError("native US quote or policy evidence unproven")
     d=evaluate_price_opportunity(style=style,trade_date=item.event.scope.trading_date.isoformat(),
                                 now_et=now,verified_bars=rows,
-                                quote=dict(last=float(quote.last),bid=float(quote.bid),ask=float(quote.ask),
+                                quote=dict(last=float(quote.last),bid=float(quote.bid),
+                                           ask=quote.ask if str(style or "").upper()=="ENTRY_BREAKOUT" else float(quote.ask),
                                            source="KIS_WEBSOCKET_COLLECTOR",
                                            age_sec=(now-quote.event.observed_at).total_seconds()),
                                 prep=prep,**thresholds)
