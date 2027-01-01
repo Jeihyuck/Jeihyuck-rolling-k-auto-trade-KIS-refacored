@@ -1,0 +1,72 @@
+name: Read-only V4 contemporaneous original timing witness (isolated synthetic)
+on:
+  push:
+    branches: ["validation-cc-v4-us-breakout-original-witness-0101"]
+permissions:
+  contents: read
+jobs:
+  original-witness-readonly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact approved V4 source and local disposable database
+        run: |
+          set -euo pipefail
+          test -z "$(git diff --name-only "d232515e7375610fc4e94e9bcbdd788dbb818827" HEAD -- trader migrations tests)"
+          test "$(git hash-object trader/us/entry_timing/opportunity.py)" = "c3ed8b699641274ab6d9c95cff1cadcd4ce4a0b2"
+          test "$(git hash-object trader/compact_core_v4/buy_decision_handoff.py)" = "df9bac1888c3470d413657f44f86a1fbdf30c546"
+          test "$(git hash-object trader/compact_core_v4/decision_payload.py)" = "6c1f9fcb5d55b23dffc0c1015c3c8971488fa0a9"
+          test "$(git hash-object trader/compact_core_v4/buy_preio_fence.py)" = "937696dbf38d22ba01d6dea87c733e49b762bcec"
+          test "$(git hash-object tests/us/test_us_price_aware_opening_entry_20261029.py)" = "dc12958fe54a98cdb82aab97c0988bf9d79a5d97"
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 pytest
+          mkdir -p "$RUNNER_TEMP/chase-font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/chase-font" python -c 'import matplotlib.font_manager'
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import os,ipaddress,psycopg2
+          assert os.environ["GITHUB_ACTIONS"]=="true"
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+      - name: Real contemporaneous isolated capture and separate process read-only verifier
+        run: |
+          set -euo pipefail
+          for case in cross safe pullback; do
+            for phase in producer consumer; do
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/us:$PWD/tests/compact_core_v4_db" MPLCONFIGDIR="$RUNNER_TEMP/chase-font" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 RUNNER_TEMP="$RUNNER_TEMP" CC_V4_ISOLATED_PG=1 CHASE_WITNESS="$RUNNER_TEMP/original-$case.json" CHASE_WITNESS_CASE="$case" CHASE_WITNESS_PHASE="$phase" python -B validation/cc_v4_us_breakout_original_witness.py | tee -a "$RUNNER_TEMP/chase-witness.log"
+            done
+          done
+          python - "$RUNNER_TEMP/chase-witness.log" <<'PY'
+          import json,sys
+          def rows(marker):return [json.loads(x.split(marker,1)[1]) for x in open(sys.argv[1]) if x.startswith(marker)]
+          captures=rows("BREAKOUT_CONTEMPORANEOUS_CAPTURE ");proofs=rows("BREAKOUT_ORIGINAL_WITNESS_READONLY ")
+          assert len(captures)==len(proofs)==3
+          assert all(c["before_reservation"] and c["actual_outcome_match"] and not c["broker_authenticated"] and not c["order_authority"] for c in captures)
+          assert {r["case"]:r["classification"] for r in proofs}==dict(cross="ORIGINAL_BREAKOUT_OVER_CHASE",safe="ORIGINAL_BREAKOUT_WITHIN_CHASE",pullback="ORIGINAL_NON_BREAKOUT_CLASSIFIED")
+          assert all(r["missing_unavailable"] and r["invalid_denied"]==11 and r["original_archive_unchanged"] and r["exact_durable_rows_unchanged"] and r["read_only_transaction"] and not r["broker_authenticated"] and not r["new_order_authority"] and r["actual_orders"]==0 for r in proofs)
+          print("BREAKOUT_ORIGINAL_WITNESS_RESULTS",3,"independent synthetic captures only; old live archive unproven; legacy HOLD")
+          PY
+          test -z "$(git diff HEAD -- trader migrations tests)"
