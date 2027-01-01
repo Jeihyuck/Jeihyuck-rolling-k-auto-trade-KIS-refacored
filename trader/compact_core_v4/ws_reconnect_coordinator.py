@@ -37,6 +37,7 @@ class IsolatedWSReconnectCoordinator:
         self.max_subscriptions=max_subscriptions;self.capacity_per_symbol=capacity_per_symbol
         self.retry_base,self.retry_cap=retry_base,retry_cap
         self.supervisor=None;self.bridge=None;self.phase=None
+        self.initial_holding_priority=None
         self.retry_at=0.;self.failures=0;self.last_mono=None;self._started_mono=None;self._retired_handled=True
         self._lock=RLock()
 
@@ -97,6 +98,7 @@ class IsolatedWSReconnectCoordinator:
         supervisor=IsolatedNativeSocketSupervisor(self.registry,self.gate,owner,transport,self.subscriptions,
             max_subscriptions=self.max_subscriptions,credential_fingerprint=self.fingerprint)
         self.supervisor=supervisor
+        self.initial_holding_priority=None
         try:started=supervisor.start(phase=phase,subscriber_enabled=True,native_network_allowed=True,verified_owner=True)
         except (sa.exc.SQLAlchemyError,OSError,RuntimeError):started=False
         if not started:
@@ -106,5 +108,8 @@ class IsolatedWSReconnectCoordinator:
         except (ValueError,TypeError):
             self._stop(supervisor)
             return self._backoff(now_mono,"RUNTIME_GENERATION_BIND_UNPROVEN")
+        if term==0 and type(self.runtime) is IsolatedPreparedUSSessionRuntime:
+            from .initial_prepared_ws_priority import apply_first_prepared_priority
+            self.initial_holding_priority=apply_first_prepared_priority(self.runtime,supervisor,self.bridge)
         self.phase=phase;self._started_mono=now_mono;self._retired_handled=False;self.retry_at=now_mono
         return "RECONNECTED" if term else "STARTED"
