@@ -1,0 +1,102 @@
+name: Native receipt actual pending vs historical APPLIED phase profile
+on:
+  push:
+    branches: ["validation-cc-v4-native-receipt-phase-profile-0101"]
+permissions:
+  contents: read
+jobs:
+  baseline:
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Exact actual approved source and actual isolated source fixtures
+        run: |
+          set -euo pipefail
+          git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests
+          test "$(git rev-parse HEAD:validation/validation_native_writer_blocked_transport.py)" = "$(git rev-parse 323ef045a3102b7bd4db949bc2d066879e56e271:tests/compact_core_v4_db/validation_native_writer_blocked_transport.py)"
+          test "$(git rev-parse HEAD:validation/test_native_final_send_profile.py)" = 90aa7331a578ca20dbea62876c0f1ec60f3ffc3f
+          test "$(git rev-parse HEAD:validation/test_native_receipt_phase_profile.py)" = 31c68316ca8c25de0200a326afc877a63a133f26
+      - name: Actual native receipt phases and same-transaction fresh scope locks
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/profile-run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.IPv4Address(addr)
+                      assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          from test_native_receipt_phase_profile import ReceiptProfile
+          names=("test_kr_receipt_profile","test_us_receipt_profile")
+          total=0
+          for name in names:
+              reset_disposable()
+              r=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([ReceiptProfile(name)]))
+              assert r.testsRun==1 and not r.skipped and r.wasSuccessful()
+              total+=r.testsRun
+          assert total==2
+          PY
+          for rep in 1 2 3 4 5; do
+            mode=0
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/validation" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_SEND_BLOCK_LOAD="${{ matrix.load }}" CC_V4_FINAL_SEND_PROFILE="$mode" python -B "$RUNNER_TEMP/profile-run.py" | tee "$RUNNER_TEMP/final-send-$rep.log"
+          done
+          python - "$RUNNER_TEMP" "${{ matrix.load }}" <<'PY'
+          import ast,sys,statistics,math
+          from pathlib import Path
+          p=Path(sys.argv[1]);n=int(sys.argv[2]);rows=[]
+          for k in range(1,6):
+              r=[ast.literal_eval(l.split("NATIVE_RECEIPT_PHASE_PROFILE ",1)[1]) for l in (p/f"final-send-{k}.log").read_text().splitlines() if l.startswith("NATIVE_RECEIPT_PHASE_PROFILE ")]
+              assert len(r)==2 and all(x["n"]==n and len(x["pending_scope_pairs"])==2*n for x in r)
+              rows.extend(r)
+          def stats(xs):
+              xs=sorted(xs);assert xs and all(math.isfinite(x) and x>=0 for x in xs)
+              return dict(mean=statistics.mean(xs),p50=statistics.median(xs),p95=xs[math.ceil(.95*len(xs))-1],max=xs[-1],n=len(xs))
+          for market in ("KR","US"):
+              group=[x for x in rows if x["market"]==market];assert len(group)==5
+              print("NATIVE_RECEIPT_PHASE_BASELINE",dict(market=market,n=n,
+                  phases={p:dict(wall=stats([v["wall"] for r in group for v in r["phases"][p]]),
+                      cpu=stats([v["cpu"] for r in group for v in r["phases"][p]]),
+                      sql=stats([v["counts"].get("sql",0) for r in group for v in r["phases"][p]]),
+                      checkout=stats([v["counts"].get("checkout",0) for r in group for v in r["phases"][p]]),
+                      lock_sql=stats([v["counts"].get("lock_sql",0) for r in group for v in r["phases"][p]]),
+                      dml=stats([v["counts"].get("dml",0) for r in group for v in r["phases"][p]]))
+                      for p in group[0]["phases"]},
+                  scope={p:dict(wall=stats([v["wall"] for r in group for v in r["locked_scope"][p]]),cpu=stats([v["cpu"] for r in group for v in r["locked_scope"][p]]),sql=stats([v["sql"] for r in group for v in r["locked_scope"][p]]))
+                      for p in group[0]["locked_scope"] if group[0]["locked_scope"][p]},
+                  same_transaction_pairs=sum(len(r["pending_scope_pairs"]) for r in group)))
+          PY
