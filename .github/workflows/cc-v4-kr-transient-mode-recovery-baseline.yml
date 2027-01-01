@@ -1,0 +1,89 @@
+name: KR transient mode restoration and explicit native balance recovery (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-kr-transient-mode-recovery-baseline-0102"]
+permissions:
+  contents: read
+jobs:
+  original-and-v4:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original and approved source, disposable PG
+        run: |
+          set -euo pipefail
+          test -z "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests)"
+          git worktree add --detach "$RUNNER_TEMP/da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git -C "$RUNNER_TEMP/da" hash-object tests/kr/test_nontrading_eval_scope.py)" = a7a8f832ee759d1275d5ab7e46c104f5fb37f512
+          test "$(git -C "$RUNNER_TEMP/da" hash-object trader/kr/nontrading_eval_scope.py)" = 1211f61b937805c5b341a983f5c33c6faa0ab333
+          test "$(git -C "$RUNNER_TEMP/da" hash-object trader/pb1_runner.py)" = c0392780930e0ba7b5a27634023be38298e69176
+          test "$(git hash-object tests/compact_core_v4_db/test_balance_poll.py)" = 709749436427070492dd9dc0b005e2663100e33f
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_session_runtime.py)" = ced375c19d2ada18d7898e1290f3a80227f64230
+          test "$(git hash-object trader/compact_core_v4/balance_poll.py)" = 5cdc29b2ba2c5efd1d5b04f010524c174c2e5138
+          test "$(git hash-object trader/compact_core_v4/kr_new_holding_admission.py)" = 3512bfe4e0813d80602e01c62f4025f727c6b7b3
+          test "$(git hash-object trader/compact_core_v4/kr_session_runtime.py)" = 81f8ed2c253e72f057ab21d22463d9765d004d4a
+          python -m pip install -r "$RUNNER_TEMP/da/requirements.txt"
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 pytest
+          mkdir -p "$RUNNER_TEMP/timestamp-font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/timestamp-font" python -c 'import matplotlib.font_manager'
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+      - name: Original DA mode restoration source replay
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/da"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" MPLCONFIGDIR="$RUNNER_TEMP/timestamp-font" PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 python -B - <<'PY'
+          import sys,os,pytest
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("NO_EXTERNAL_IO")
+          sys.addaudithook(guard)
+          raise SystemExit(pytest.main(["-q","tests/kr/test_nontrading_eval_scope.py",
+              "--junitxml="+os.environ["HOME"]+"/kr793-original.xml"]))
+          PY
+          python - "$RUNNER_TEMP/kr793-original.xml" <<'PY'
+          import xml.etree.ElementTree as E,sys
+          c=E.parse(sys.argv[1]).findall(".//testcase")
+          assert len(c)==5 and all(not any(x.find(n) is not None for n in ("failure","error","skipped")) for x in c)
+          print("KR793_DA_ORIGINAL",5,"actual source replay mode restoration, not integrated launcher")
+          PY
+          test -z "$(git diff HEAD -- trader migrations tests scripts)"
+      - name: Actual isolated native balance failure and subsequent protection
+        run: |
+          set -euo pipefail
+          for pg in 0 1; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" MPLCONFIGDIR="$RUNNER_TEMP/timestamp-font" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG="$pg" python -B validation/cc_v4_kr_transient_mode_recovery_baseline.py Baseline.test_transient_failure | tee -a "$RUNNER_TEMP/kr793.log"
+          done
+          python - "$RUNNER_TEMP/kr793.log" <<'PY'
+          import json,sys
+          rows=[json.loads(l.split("KR793_V4_BASELINE ",1)[1]) for l in open(sys.argv[1]) if l.startswith("KR793_V4_BASELINE ")]
+          assert len(rows)==16 and {x["backend"] for x in rows}=={"sqlite","postgresql"} and {x["owner"] for x in rows}=={"am","pm"}
+          assert all(x["old_source_invalidated"] and x["pending_unchanged"] and x["source_calls"]==3 and x["deferred_calls"]==0 and x["healthy_qty"]==10 and x["healthy_gross"]=="940" and x["actual_orders"]==x["network"]==x["duplicate"]==0 and x["target_fake"]==x["sibling_fake"]==1 and x["explicit_gate_only"] for x in rows)
+          print("KR793_ACTUAL",len(rows),"explicit source invalidation and fresh protection, not an operating mode transition")
+          PY
+          test -z "$(git diff HEAD -- trader migrations tests scripts)"
