@@ -1,0 +1,114 @@
+{
+  "da": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+  "v4": "d232515e7375610fc4e94e9bcbdd788dbb818827",
+  "source_pins": [
+    {
+      "tree": "da",
+      "path": "trader/us/infinite/integration.py",
+      "blob": "843bffdf6cc32c47bd2eb8910a041ef31167d817"
+    },
+    {
+      "tree": "da",
+      "path": "trader/us/infinite/strategy.py",
+      "blob": "342f5312dcb2eb1c637745e547816a1a55f686a1"
+    },
+    {
+      "tree": "da",
+      "path": "trader/us/infinite/config.py",
+      "blob": "0c172d7c8983020371fc3d6e70be64863825edf6"
+    },
+    {
+      "tree": "da",
+      "path": "trader/us/infinite/models.py",
+      "blob": "555295da93552c1271d9d5ff36a6672f31cf8b60"
+    },
+    {
+      "tree": "da",
+      "path": "trader/us/infinite/risk_adapter.py",
+      "blob": "066db73c68e95db4e9df0360abcb01b5fc2f06f4"
+    },
+    {
+      "tree": "da",
+      "path": "tests/us/test_us_tqqq_idle_io_20261229.py",
+      "blob": "040e28d781ee7e828151069b8685a56752130d76"
+    },
+    {
+      "tree": "v4",
+      "path": "trader/us/infinite/strategy.py",
+      "blob": "342f5312dcb2eb1c637745e547816a1a55f686a1"
+    },
+    {
+      "tree": "v4",
+      "path": "trader/us/infinite/config.py",
+      "blob": "0c172d7c8983020371fc3d6e70be64863825edf6"
+    },
+    {
+      "tree": "v4",
+      "path": "trader/us/infinite/models.py",
+      "blob": "555295da93552c1271d9d5ff36a6672f31cf8b60"
+    },
+    {
+      "tree": "v4",
+      "path": "trader/compact_core_v4/tqqq_native_buy.py",
+      "blob": "102333f4d39440dc0f3f2d969731b6254885d4f2"
+    },
+    {
+      "tree": "v4",
+      "path": "trader/compact_core_v4/tqqq_protection.py",
+      "blob": "207fa1ec277ebb5f77f575965bef991114cd6c48"
+    },
+    {
+      "tree": "v4",
+      "path": "trader/compact_core_v4/tqqq_hold_completion.py",
+      "blob": "4eef9f658bd5bd558b0dd7ea12d692297fa74b71"
+    },
+    {
+      "tree": "v4",
+      "path": "trader/compact_core_v4/us_session_runtime.py",
+      "blob": "c24857f22415ee11fbaafdec79bb002fabdb6dd5"
+    },
+    {
+      "tree": "v4",
+      "path": "trader/compact_core_v4/decision_payload.py",
+      "blob": "6c1f9fcb5d55b23dffc0c1015c3c8971488fa0a9"
+    },
+    {
+      "tree": "v4",
+      "path": "trader/settlement/schema.py",
+      "blob": "f8e178cac956633d60548e29c801c139710a0673"
+    },
+    {
+      "tree": "v4",
+      "path": "tests/compact_core_v4_db/test_tqqq_protection_hold_runtime.py",
+      "blob": "7f0cade6882de16f0c16e7e0a9080b4d1a0175f5"
+    },
+    {
+      "tree": "v4",
+      "path": "tests/compact_core_v4_db/test_tqqq_joint_hold_runtime.py",
+      "blob": "2c1aee77789104223ac039c5e81bc83ed395edcd"
+    },
+    {
+      "tree": "v4",
+      "path": "tests/compact_core_v4_db/test_tqqq_native_exit_runtime.py",
+      "blob": "b5ea51a4e8efffa0493fd12a230186201d3a6726"
+    },
+    {
+      "tree": "v4",
+      "path": "tests/compact_core_v4_db/test_us_session_runtime.py",
+      "blob": "1e9716676e209411e87070ef104f9b47e42f7691"
+    },
+    {
+      "tree": "v4",
+      "path": "tests/compact_core_v4_db/test_isolated_ws_supervisor.py",
+      "blob": "e968fd7b6de1e46f0e4df6d98c4e9828ee53eb71"
+    },
+    {
+      "tree": "v4",
+      "path": "tests/compact_core_v4_db/test_reservation_gateway.py",
+      "blob": "2d53ff81c5c151b4c2ec8bb822610ca93c4135c5"
+    }
+  ],
+  "synthetic": true,
+  "order_authority": false,
+  "coverage": "actual original DAO no-order and native current V4 risk-off same-cycle liveness baseline only"
+}
