@@ -24,7 +24,7 @@ def test_actual_same_cycle_risk_off_then_tp(repo,monkeypatch):
     with repo.engine.connect() as c:
         db,user,host,port=c.exec_driver_sql("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()").one()
         import ipaddress
-        assert db=="us_tqqq_idle_ci" and user=="postgres" and port==5432 and (ipaddress.ip_address(host).is_private or ipaddress.ip_address(host).is_loopback)
+        assert db=="us_tqqq_idle_ci" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and (ipaddress.ip_interface(host).ip.is_private or ipaddress.ip_interface(host).ip.is_loopback)
     def overlay():
         # These explicit session flags are same original #705 defaults; no
         # change to effective RISK_OFF policy, thresholds or original source.
