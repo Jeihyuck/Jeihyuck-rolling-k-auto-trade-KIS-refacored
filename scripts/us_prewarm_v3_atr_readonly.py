@@ -86,7 +86,7 @@ def main() -> int:
         try:
             raw = broker.get_us_daily_price_history(
                 symbol, exchange, as_of_date=latest, required_bars=80,
-                max_pages=6,
+                max_pages=6, atr_decision_date=args.trade_date,
             )
             result = write_verified_kis_daily_cache(
                 raw_rows=raw, symbol=symbol,

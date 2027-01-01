@@ -1,0 +1,130 @@
+name: US native daily ATR duplicate source correction (validation only)
+on:
+  push:
+    branches: ["validation-us-native-daily-pager-conflicts-candidate-0102"]
+permissions:
+  contents: read
+jobs:
+  original-source-and-consumer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Actual exact DA/V4 source and Runner consumer controls
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader scripts tests migrations | sort)" = "$(printf '%s\n' 'trader/us/execution/kis_us_client.py' 'scripts/us_prewarm_v3_atr_readonly.py' | sort)"
+          test "$(git hash-object trader/us/execution/kis_us_client.py)" = cba1249111118f8923359ccc1ca5439b468b6c2b
+          test "$(git hash-object scripts/us_prewarm_v3_atr_readonly.py)" = 3a4b955356d4751a39a7351afa25e0ea3aed067a
+          test "$(git hash-object validation/test_us_native_daily_pager_conflicts_0102.py)" = b28f014acaccafde3d018d1f022a68d52808895a
+          old_da="$RUNNER_TEMP/old_da"
+          fixed_da="$RUNNER_TEMP/fixed_da"
+          old_v4="$RUNNER_TEMP/old_v4"
+          fixed_v4="$PWD"
+          git worktree add --detach "$old_da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          git worktree add --detach "$fixed_da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          git worktree add --detach "$old_v4" d232515e7375610fc4e94e9bcbdd788dbb818827
+          git diff d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader/us/execution/kis_us_client.py scripts/us_prewarm_v3_atr_readonly.py | git -C "$fixed_da" apply
+          test "$(git hash-object "$old_da/trader/us/execution/kis_us_client.py")" = eb5e015fbeb40570a34afa7f9152f97280985a76
+          test "$(git hash-object "$old_v4/trader/us/execution/kis_us_client.py")" = 2f96a8af1f41f228f1e3f24e3e05b5105ab4b438
+          test "$(git hash-object "$fixed_da/trader/us/execution/kis_us_client.py")" = 344f35140b881681f70817234f55207b55ad7f4e
+          test "$(git hash-object "$fixed_da/scripts/us_prewarm_v3_atr_readonly.py")" = 3a4b955356d4751a39a7351afa25e0ea3aed067a
+          test "$(git hash-object "$fixed_v4/trader/compact_core_v4/us_runner_daily.py")" = 0e8ac03cfca4a4e9b8dd1764b10cfa951f1a0720
+          for root in "$old_da" "$fixed_da" "$old_v4" "$fixed_v4"; do
+            test "$(git hash-object "$root/trader/us/pb1/v3_atr_readonly_cache.py")" = 321c84f4c08838bff9a033c5f1c268d8db357163
+            test "$(git hash-object "$root/trader/us/pb1/swing_runner_exit_v3.py")" = 7ea715c2efb8ec3cf7eb4d7ce921a43b9375d7f7
+          done
+          python -m pip install -r "$old_da/requirements.txt"
+          python -m pip install pytest SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+
+          for arm in old_da fixed_da old_v4 fixed_v4; do
+            root="${!arm}"
+            (cd "$root"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$root:$root/tests/us" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 PYTHON_DOTENV_DISABLED=1 US_SWING_EXIT_MODE=V3_ACTIVE_PRACTICE US_SWING_V3_DEPLOY_APPROVED=1 python -B "$fixed_v4/validation/test_us_native_daily_pager_conflicts_candidate_0102.py" "$arm" "$RUNNER_TEMP/$arm.json")
+          done | tee "$RUNNER_TEMP/pager.log"
+          test "$(grep -c '^ATR_PAGER_SOURCE ' "$RUNNER_TEMP/pager.log")" = 44
+          test "$(grep -c '^ATR_PAGER_DEFAULT ' "$RUNNER_TEMP/pager.log")" = 4
+          test "$(grep -c '^ATR_PAGER_PRIOR_CACHE ' "$RUNNER_TEMP/pager.log")" = 4
+          root="$fixed_v4"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$root:$root/tests/us" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 PYTHON_DOTENV_DISABLED=1 US_SWING_EXIT_MODE=V3_ACTIVE_PRACTICE US_SWING_V3_DEPLOY_APPROVED=1 python -B "$fixed_v4/validation/test_v4_runner_daily_pager_candidate_0102.py" "$RUNNER_TEMP/old_da.json" "$RUNNER_TEMP/fixed_da.json" "$RUNNER_TEMP/old_v4.json" "$RUNNER_TEMP/fixed_v4.json" | tee "$RUNNER_TEMP/consumer.log"
+          test "$(grep -c '^ATR_PAGER_V4_CONSUMER ' "$RUNNER_TEMP/consumer.log")" = 22
+          for arm in old_da fixed_da old_v4 fixed_v4; do
+            root="${!arm}"
+            (cd "$root"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$root:$root/tests/us" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 PYTHON_DOTENV_DISABLED=1 python -m pytest -q tests/us/test_us_v3_atr_readonly_cache_20261105.py tests/us/test_us_swing_runner_v3_20261105.py tests/us/test_us_daily_decimal_ohlc_contract.py tests/us/test_us_atr_ohlcv_sanity.py tests/us/test_us_candidate_daily_history_contract.py tests/us/test_us_daily_incremental_sync.py tests/us/test_us_tick_no_daily_http.py)
+          done
+  paired-source-cost:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        base: [da,v4]
+        load: [5,10,15]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Actual bounded PREP source workload, not operating Tick
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader scripts tests migrations | sort)" = "$(printf '%s\n' 'trader/us/execution/kis_us_client.py' 'scripts/us_prewarm_v3_atr_readonly.py' | sort)"
+          test "$(git hash-object trader/us/execution/kis_us_client.py)" = cba1249111118f8923359ccc1ca5439b468b6c2b
+          test "$(git hash-object scripts/us_prewarm_v3_atr_readonly.py)" = 3a4b955356d4751a39a7351afa25e0ea3aed067a
+          test "$(git hash-object validation/test_us_native_daily_pager_conflicts_0102.py)" = b28f014acaccafde3d018d1f022a68d52808895a
+          old_da="$RUNNER_TEMP/old_da"
+          fixed_da="$RUNNER_TEMP/fixed_da"
+          old_v4="$RUNNER_TEMP/old_v4"
+          fixed_v4="$PWD"
+          git worktree add --detach "$old_da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          git worktree add --detach "$fixed_da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          git worktree add --detach "$old_v4" d232515e7375610fc4e94e9bcbdd788dbb818827
+          git diff d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader/us/execution/kis_us_client.py scripts/us_prewarm_v3_atr_readonly.py | git -C "$fixed_da" apply
+          test "$(git hash-object "$old_da/trader/us/execution/kis_us_client.py")" = eb5e015fbeb40570a34afa7f9152f97280985a76
+          test "$(git hash-object "$old_v4/trader/us/execution/kis_us_client.py")" = 2f96a8af1f41f228f1e3f24e3e05b5105ab4b438
+          test "$(git hash-object "$fixed_da/trader/us/execution/kis_us_client.py")" = 344f35140b881681f70817234f55207b55ad7f4e
+          test "$(git hash-object "$fixed_da/scripts/us_prewarm_v3_atr_readonly.py")" = 3a4b955356d4751a39a7351afa25e0ea3aed067a
+          test "$(git hash-object "$fixed_v4/trader/compact_core_v4/us_runner_daily.py")" = 0e8ac03cfca4a4e9b8dd1764b10cfa951f1a0720
+          for root in "$old_da" "$fixed_da" "$old_v4" "$fixed_v4"; do
+            test "$(git hash-object "$root/trader/us/pb1/v3_atr_readonly_cache.py")" = 321c84f4c08838bff9a033c5f1c268d8db357163
+            test "$(git hash-object "$root/trader/us/pb1/swing_runner_exit_v3.py")" = 7ea715c2efb8ec3cf7eb4d7ce921a43b9375d7f7
+          done
+          python -m pip install -r "$old_da/requirements.txt"
+          python -m pip install pytest SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+
+          base="${{ matrix.base }}"
+          for mode in clean coherent_overlap; do
+            for slot in 0 1 2 3 4 5 6 7 8 9; do
+              order="old_$base fixed_$base"; if [ $((slot % 2)) = 1 ]; then order="fixed_$base old_$base"; fi
+              for arm in $order; do
+                root="${!arm}"
+                (cd "$root"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$root:$root/tests/us" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 PYTHON_DOTENV_DISABLED=1 US_SWING_EXIT_MODE=V3_ACTIVE_PRACTICE US_SWING_V3_DEPLOY_APPROVED=1 python -B "$fixed_v4/validation/test_us_native_daily_pager_conflicts_candidate_0102.py" "$arm" unused cost ${{ matrix.load }} "$slot" "$mode")
+              done
+            done
+          done | tee "$RUNNER_TEMP/cost.log"
+          python - "$RUNNER_TEMP/cost.log" <<'PY'
+          import json,statistics,sys,math
+          rows=[json.loads(l.split(" ",1)[1]) for l in open(sys.argv[1]) if l.startswith("ATR_PAGER_COST ")]
+          assert len(rows)==40
+          checks=[]
+          for mode in ("clean","coherent_overlap"):
+              g={a:[r for r in rows if r["mode"]==mode and r["arm"].startswith(a)] for a in ("old","fixed")}
+              assert all({r["slot"] for r in v}==set(range(10)) for v in g.values())
+              assert all(tuple(r[k] for k in ("n","fake_get","cache_count","result_sha","auth","orders"))==tuple(g["old"][0][k] for k in ("n","fake_get","cache_count","result_sha","auth","orders")) for v in g.values() for r in v)
+              def stats(v,key):
+                  z=sorted(r[key] for r in v)
+                  return dict(mean=statistics.mean(z),p95=z[math.ceil(.95*len(z))-1],max=max(z),raw=[r[key] for r in v])
+              result={a:{k:stats(v,k) for k in ("whole_ms","cpu_ms")} for a,v in g.items()}
+              check={k:all(result["fixed"][k][s]<=result["old"][k][s] for s in ("mean","p95","max")) for k in ("whole_ms","cpu_ms")}
+              checks.extend(check.values())
+              print("ATR_PAGER_PAIRED "+json.dumps(dict(mode=mode,n=g["old"][0]["n"],base=g["old"][0]["arm"],result=result,checks=check)),flush=True)
+          assert all(checks),checks
+          PY

@@ -548,10 +548,32 @@ class KisUSClient:
         required_bars: int = 260,
         stop_at_date: str | None = None,
         max_pages: int = 6,
+        atr_decision_date: str | None = None,
     ) -> list[dict]:
-        """Paginated US daily history fetch, oldest-to-newest with date dedupe."""
+        """Paginated daily history; retain duplicate completed ATR inputs only on explicit PREP opt-in.
+
+        Default history callers retain the original unique-date result, cursor and budget.
+        The existing ATR prewarm normalizer, not the pager, resolves identical native rows
+        and refuses conflicting normalized OHLC. No extra GET or source attestation.
+        """
         from datetime import timedelta
         from trader.us.dates import canonical_us_bar_date
+        # Strictly bound the separate original practice ATR source consumer.
+        # The ordinary history path does not allocate or inspect duplicate groups.
+        atr_target = None
+        atr_duplicates = None
+        if atr_decision_date is not None:
+            from trader.us.market_calendar import previous_completed_us_session
+            atr_target = canonical_us_bar_date(atr_decision_date)
+            if (type(atr_decision_date) is not str or atr_target is None
+                    or atr_decision_date != atr_target.isoformat()
+                    or getattr(self, "env", "") != "practice"
+                    or type(required_bars) is not int or required_bars != 80
+                    or type(max_pages) is not int or max_pages != 6
+                    or stop_at_date is not None
+                    or canonical_us_bar_date(as_of_date) != previous_completed_us_session(atr_target)):
+                raise KisUSClientError("US_V3_ATR_DUPLICATE_SCOPE_UNVERIFIED")
+            atr_duplicates = {}
         rows_by_date: dict = {}
         next_as_of = as_of_date
         seen_pages: set[tuple] = set()
@@ -559,6 +581,8 @@ class KisUSClient:
         pages = 0
         for _ in range(max(1, int(max_pages or 1))):
             page = self.get_us_daily_price(symbol, exchange, int(required_bars), as_of_date=next_as_of)
+            if atr_duplicates is not None and (type(page) is not list or len(page) > 80):
+                raise KisUSClientError("US_V3_ATR_VISIBLE_PAGE_BOUND_UNVERIFIED")
             dated = []
             for row in page or []:
                 d = canonical_us_bar_date(row.get("xymd") or row.get("date") or row.get("stck_bsop_date"))
@@ -566,6 +590,8 @@ class KisUSClient:
                     continue
                 if stop_date and d <= stop_date:
                     continue
+                if atr_duplicates is not None and d < atr_target and d in rows_by_date:
+                    atr_duplicates.setdefault(d, []).append(rows_by_date[d])
                 rows_by_date[d] = row
                 dated.append(d)
             pages += 1
@@ -582,6 +608,34 @@ class KisUSClient:
         self.last_daily_pages = pages
         out = [rows_by_date[d] for d in sorted(rows_by_date)]
         logger.info("[US_OHLCV][BACKFILL] symbol=%s target=%s fetched=%d pages=%d", symbol, required_bars, len(out), pages)
+        if atr_duplicates:
+            from trader.us.data_provider import normalize_daily_row
+            from trader.us.pb1.v3_atr_readonly_cache import _day
+            # Only retain earlier instances of dates in the original final
+            # bounded output. The cache's own normalizer keeps the same unique
+            # completed rows, and detects contradictions before publication.
+            retained = []
+            for d in sorted(rows_by_date)[-80:]:
+                latest = rows_by_date[d]
+                previous = atr_duplicates.get(d)
+                if previous:
+                    group = [*previous, latest]
+                    for raw in group:
+                        if _day(normalize_daily_row(raw).get("date")) != d:
+                            raise KisUSClientError("US_V3_ATR_DUPLICATE_DATE_CONFLICT")
+                        for alias in ("xymd", "date", "stck_bsop_date", "bas_dt"):
+                            value = raw.get(alias)
+                            if value not in (None, "") and _day(value) != d:
+                                raise KisUSClientError("US_V3_ATR_DUPLICATE_DATE_CONFLICT")
+                        # 'trad_dvsn' can also be a non-date native division
+                        # code. Treat it as contradictory only when it really
+                        # carries a recognizable date, not a fabricated alias.
+                        division_date = _day(raw.get("trad_dvsn"))
+                        if division_date is not None and division_date != d:
+                            raise KisUSClientError("US_V3_ATR_DUPLICATE_DATE_CONFLICT")
+                    retained.extend(previous)
+                retained.append(latest)
+            return retained
         return out[-int(required_bars):]
 
     # ------------------------------------------------------------------
