@@ -1,0 +1,95 @@
+name: Original signed US portfolio profit-guard and current V4 source parity (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-us-portfolio-guard-parity-0101"]
+permissions:
+  contents: read
+jobs:
+  original-and-v4:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original source and approved source, disposable fixture DBs
+        run: |
+          set -euo pipefail
+          test -z "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests)"
+          git worktree add --detach "$RUNNER_TEMP/da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git hash-object trader/us/portfolio_profit_guard.py)" = 305b78e1c175a352c0f9bd4dc1ac6abc12b9b51d
+          test "$(git -C "$RUNNER_TEMP/da" hash-object trader/us/portfolio_profit_guard.py)" = 305b78e1c175a352c0f9bd4dc1ac6abc12b9b51d
+          test "$(git -C "$RUNNER_TEMP/da" hash-object trader/us/portfolio_profit_guard_store.py)" = 1702cb60948f9f995754c9ea604ce6b7671ddf3f
+          test "$(git -C "$RUNNER_TEMP/da" hash-object tests/us/test_us_20261123_portfolio_guard_native_fence.py)" = c97f8048ea2bfaef99e5ffc45a27ab62ece9b7bd
+          test "$(git -C "$RUNNER_TEMP/da" hash-object tests/us/test_us_20261123_portfolio_guard_pg_lifecycle.py)" = c3f90e5f28a8f2f1db53f8bba320dce53a5e134d
+          test "$(git -C "$RUNNER_TEMP/da" hash-object tests/us/test_us_20261123_portfolio_guard_priority_reentry.py)" = 86d20a130d786a7b3b5424b80d8eaeab6009594d
+          test "$(git -C "$RUNNER_TEMP/da" hash-object tests/us/test_us_20261123_portfolio_profit_guard_policy_math.py)" = 7c58895fc3c57eb938dd81175b0267b3f01f8ec1
+          python -m pip install -r "$RUNNER_TEMP/da/requirements.txt"
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 pytest
+          mkdir -p "$RUNNER_TEMP/pg-font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/pg-font" python -c 'import matplotlib.font_manager'
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          c.autocommit=True
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+              cur.execute("SELECT datname FROM pg_database WHERE datname='us_ci'");assert cur.fetchall()==[]
+              cur.execute("CREATE DATABASE us_ci")
+          c.close()
+          PY
+      - name: Exact original checked-in signed math, native boundary and isolated PG lifecycle controls
+        run: |
+          set -euo pipefail
+          root="$PWD";cd "$RUNNER_TEMP/da"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" MPLCONFIGDIR="$RUNNER_TEMP/pg-font" PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 US_PORTFOLIO_GUARD_ACTIVE=0 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/us_ci python -B - <<'PY'
+          import sys,os,pytest
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("NO_EXTERNAL_IO")
+          sys.addaudithook(guard)
+          raise SystemExit(pytest.main(["-q","tests/us/test_us_20261123_portfolio_profit_guard_policy_math.py",
+              "tests/us/test_us_20261123_portfolio_guard_native_fence.py","tests/us/test_us_20261123_portfolio_guard_priority_reentry.py",
+              "tests/us/test_us_20261123_portfolio_guard_pg_lifecycle.py","--junitxml="+os.environ["HOME"]+"/original-guard.xml"]))
+          PY
+          python - "$RUNNER_TEMP/original-guard.xml" <<'PY'
+          import xml.etree.ElementTree as E,sys,collections
+          c=E.parse(sys.argv[1]).findall(".//testcase")
+          assert len(c)>30 and all(not any(x.find(n) is not None for n in ("failure","error","skipped")) for x in c)
+          print("PORT_GUARD_ORIGINAL_REGRESSION",len(c),dict(collections.Counter(x.attrib["classname"] for x in c)))
+          PY
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/us" MPLCONFIGDIR="$RUNNER_TEMP/pg-font" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 US_PORTFOLIO_GUARD_ACTIVE=0 RUNNER_TEMP="$RUNNER_TEMP" PORT_GUARD_BASELINE="$RUNNER_TEMP/guard-vector.json" PORT_GUARD_MODE=da python -B "$root/validation/cc_v4_us_portfolio_guard_parity.py" | tee "$RUNNER_TEMP/original-pure.log"
+          test -z "$(git diff HEAD -- trader migrations tests)"
+      - name: Current V4 exact pure input equality and separate actual runtime absence of signed episode path
+        run: |
+          set -euo pipefail
+          for pg in 0 1; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$RUNNER_TEMP/da/tests/us" MPLCONFIGDIR="$RUNNER_TEMP/pg-font" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 US_PORTFOLIO_GUARD_ACTIVE=0 RUNNER_TEMP="$RUNNER_TEMP" PORT_GUARD_BASELINE="$RUNNER_TEMP/guard-vector.json" PORT_GUARD_MODE=v4 CC_V4_ISOLATED_PG="$pg" python -B validation/cc_v4_us_portfolio_guard_parity.py | tee -a "$RUNNER_TEMP/v4-guard.log"
+          done
+          python - "$RUNNER_TEMP/original-pure.log" "$RUNNER_TEMP/v4-guard.log" <<'PY'
+          import json,sys
+          def rows(path,m):return [json.loads(l.split(m,1)[1]) for l in open(path) if l.startswith(m)]
+          d=rows(sys.argv[1],"PORT_GUARD_ORIGINAL_PURE ");v=rows(sys.argv[2],"PORT_GUARD_CURRENT_V4_PURE ");s=rows(sys.argv[2],"PORT_GUARD_CURRENT_V4_STRUCTURE ")
+          assert len(d)==1 and len(v)==len(s)==2 and len(d[0]["result"]["denied"])==11
+          assert all(r["archive"]==d[0]["archive"] and r["exact_same_inputs_and_results"] and r["no_order"] for r in v)
+          assert {r["backend"] for r in s}=={"sqlite","postgresql"} and all(r["guard_tables"]==0 and not r["guard_methods"] and r["no_action"] and r["no_guard_episode"] and r["no_generic_route_used"] for r in s)
+          print("PORT_GUARD_SOURCE_PARITY_BASELINE",3,11,2,"shared pure policy only; current authoritative episode/reentry route absent, default OFF")
+          PY
+          test -z "$(git diff HEAD -- trader migrations tests)"
