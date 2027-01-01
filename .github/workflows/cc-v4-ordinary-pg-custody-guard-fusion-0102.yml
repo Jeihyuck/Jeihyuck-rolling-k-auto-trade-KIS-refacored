@@ -1,0 +1,319 @@
+name: Ordinary PostgreSQL custody row and guard fusion (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-ordinary-pg-custody-guard-fusion-0102"]
+permissions:
+  contents: read
+jobs:
+  faults:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        market: [KR,US]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact isolated ordinary custody product and fixture dependencies
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts)" = trader/compact_core_v4/custody_refresh.py
+          test "$(git hash-object trader/compact_core_v4/custody_refresh.py)" = 469755fed935b1e328522a5c0566a452cdc67f37
+          test "$(git hash-object validation/test_custody_guard_fusion_0102.py)" = 4a5c135f1236d040e232e135bb16c0aba15c9ca6
+          test "$(git hash-object validation/test_account_custody_generation_handoff_0102.py)" = f5ee8b63061a74b6b821bc5fe354bb18ce3bb24d
+          test "$(git hash-object validation/test_native_final_send_profile.py)" = 90aa7331a578ca20dbea62876c0f1ec60f3ffc3f
+          test "$(git hash-object validation/validation_native_writer_blocked_transport.py)" = 021a0b8e5e41aa085eea0c52ef83d91765f04f87
+          test "$(git hash-object trader/compact_core_v4/balance_poll.py)" = 5cdc29b2ba2c5efd1d5b04f010524c174c2e5138
+          test "$(git hash-object trader/compact_core_v4/balance_custody_evidence.py)" = e80df891861a8736694d08839093ad9cbed59114
+          test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = ef880405bdcae2e2d039238459074cd029978af9
+          test "$(git hash-object trader/compact_core_v4/settlement_inbox.py)" = 2d1c356b69d3db2b8f4d31677960a3a642031e8b
+          test "$(git hash-object trader/compact_core_v4/buy_settlement_inbox.py)" = 3dda2ce2c42e98c3072597153c0e6c81ba267def
+          test "$(git hash-object tests/compact_core_v4_db/test_balance_poll.py)" = 709749436427070492dd9dc0b005e2663100e33f
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Exact approved detached baseline and actual isolated fake path
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/old" d232515e7375610fc4e94e9bcbdd788dbb818827
+          test "$(git -C "$RUNNER_TEMP/old" rev-parse HEAD)" = d232515e7375610fc4e94e9bcbdd788dbb818827
+          cat > "$RUNNER_TEMP/mutation-run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.IPv4Address(addr)
+                      assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          from test_custody_guard_fusion_0102 import CustodyFusionFaults,USFusionCost,KRFusionCost
+          kind=os.environ["CUSTODY_FUSION_TEST"]
+          def case(cls,name):
+              reset_disposable()
+              result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([cls(name)]))
+              assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          if kind=="fault":
+              for mode in ("writer-pending","writer-binding","writer-source","custody-pending","custody-clean","active-sell","active-buy","conflict",
+                  "foreign-debt","missing","stale","clock","second-clock","bad-fence","stale-bad-fence","uncertain","fill-refresh","wrong-owner"):
+                  os.environ["CUSTODY_FUSION_MODE"]=mode
+                  case(CustodyFusionFaults,"test_fault")
+          elif kind=="cost":
+              cls=USFusionCost if os.environ["CUSTODY_FUSION_MARKET"]=="US" else KRFusionCost
+              case(cls,"test_cost")
+          else:raise AssertionError(kind)
+          PY
+          candidate="$PWD"
+          for arm in old candidate; do
+            root="$candidate"; if [ "$arm" = old ]; then root="$RUNNER_TEMP/old"; fi
+            (cd "$root"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 PYTHONPATH="$root:$root/tests/compact_core_v4_db:$candidate/validation" CUSTODY_FUSION_MARKET="${{ matrix.market }}" CUSTODY_FUSION_ARM="$arm" CUSTODY_FUSION_TEST=fault python -B "$RUNNER_TEMP/mutation-run.py")
+          done | tee "$RUNNER_TEMP/fault.log"
+          python - "$RUNNER_TEMP/fault.log" "${{ matrix.market }}" <<'PY'
+          import json,sys
+          rows=[json.loads(x.split("CUSTODY_FUSION_FAULT ",1)[1]) for x in open(sys.argv[1]) if "CUSTODY_FUSION_FAULT {" in x]
+          market=sys.argv[2];assert len(rows)==36 and {r["arm"] for r in rows}=={"old","candidate"}
+          assert all(r["market"]==market and r["native_source_callbacks"]==1 and r["economics_unchanged"] and r["fake"]==0 and not r["auth"] for r in rows)
+          old={r["mode"]:r for r in rows if r["arm"]=="old"};new={r["mode"]:r for r in rows if r["arm"]=="candidate"}
+          assert old.keys()==new.keys() and len(new)==18
+          for m,r in new.items():
+              assert (r["status"],r["sibling_status"])==(old[m]["status"],old[m]["sibling_status"])
+          assert all(new[m]["writer_or_row_edge"] and old[m]["writer_or_row_edge"] for m in ("writer-pending","writer-binding","writer-source","custody-pending","custody-clean"))
+          assert all(new[m]["fallback"] and not old[m]["fallback"] for m in ("custody-pending","custody-clean"))
+          print("CUSTODY_FUSION_FAULT_SUMMARY "+json.dumps(dict(market=market,rows=rows)),flush=True)
+          PY
+  paired:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        market: [KR,US]
+        load: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact isolated ordinary custody product and fixture dependencies
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts)" = trader/compact_core_v4/custody_refresh.py
+          test "$(git hash-object trader/compact_core_v4/custody_refresh.py)" = 469755fed935b1e328522a5c0566a452cdc67f37
+          test "$(git hash-object validation/test_custody_guard_fusion_0102.py)" = 4a5c135f1236d040e232e135bb16c0aba15c9ca6
+          test "$(git hash-object validation/test_account_custody_generation_handoff_0102.py)" = f5ee8b63061a74b6b821bc5fe354bb18ce3bb24d
+          test "$(git hash-object validation/test_native_final_send_profile.py)" = 90aa7331a578ca20dbea62876c0f1ec60f3ffc3f
+          test "$(git hash-object validation/validation_native_writer_blocked_transport.py)" = 021a0b8e5e41aa085eea0c52ef83d91765f04f87
+          test "$(git hash-object trader/compact_core_v4/balance_poll.py)" = 5cdc29b2ba2c5efd1d5b04f010524c174c2e5138
+          test "$(git hash-object trader/compact_core_v4/balance_custody_evidence.py)" = e80df891861a8736694d08839093ad9cbed59114
+          test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = ef880405bdcae2e2d039238459074cd029978af9
+          test "$(git hash-object trader/compact_core_v4/settlement_inbox.py)" = 2d1c356b69d3db2b8f4d31677960a3a642031e8b
+          test "$(git hash-object trader/compact_core_v4/buy_settlement_inbox.py)" = 3dda2ce2c42e98c3072597153c0e6c81ba267def
+          test "$(git hash-object tests/compact_core_v4_db/test_balance_poll.py)" = 709749436427070492dd9dc0b005e2663100e33f
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Exact approved detached baseline and actual isolated fake path
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/old" d232515e7375610fc4e94e9bcbdd788dbb818827
+          test "$(git -C "$RUNNER_TEMP/old" rev-parse HEAD)" = d232515e7375610fc4e94e9bcbdd788dbb818827
+          cat > "$RUNNER_TEMP/mutation-run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.IPv4Address(addr)
+                      assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          from test_custody_guard_fusion_0102 import CustodyFusionFaults,USFusionCost,KRFusionCost
+          kind=os.environ["CUSTODY_FUSION_TEST"]
+          def case(cls,name):
+              reset_disposable()
+              result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([cls(name)]))
+              assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          if kind=="fault":
+              for mode in ("writer-pending","writer-binding","writer-source","custody-pending","custody-clean","active-sell","active-buy","conflict",
+                  "foreign-debt","missing","stale","clock","second-clock","bad-fence","stale-bad-fence","uncertain","fill-refresh","wrong-owner"):
+                  os.environ["CUSTODY_FUSION_MODE"]=mode
+                  case(CustodyFusionFaults,"test_fault")
+          elif kind=="cost":
+              cls=USFusionCost if os.environ["CUSTODY_FUSION_MARKET"]=="US" else KRFusionCost
+              case(cls,"test_cost")
+          else:raise AssertionError(kind)
+          PY
+          candidate="$PWD"
+          for slot in 0 1 2 3 4; do
+            if [ "${{ matrix.market }}" = US ]; then
+              case "$slot" in
+                0|4) modes="natural controlled-hold controlled-sell controlled-stale-sell";;
+                1) modes="controlled-hold controlled-sell controlled-stale-sell natural";;
+                2) modes="controlled-sell controlled-stale-sell natural controlled-hold";;
+                3) modes="controlled-stale-sell natural controlled-hold controlled-sell";;
+              esac
+            else
+              if [ $((slot % 2)) = 0 ]; then modes="natural controlled-sell"; else modes="controlled-sell natural"; fi
+            fi
+            if [ $((slot % 2)) = 0 ]; then arms="old candidate"; else arms="candidate old"; fi
+            for mode in $modes; do
+              for arm in $arms; do
+                root="$candidate"; if [ "$arm" = old ]; then root="$RUNNER_TEMP/old"; fi
+                (cd "$root"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 PYTHONPATH="$root:$root/tests/compact_core_v4_db:$candidate/validation" CUSTODY_FUSION_MARKET="${{ matrix.market }}" CUSTODY_FUSION_ARM="$arm" CUSTODY_FUSION_TEST=cost CC_V4_SEND_BLOCK_LOAD="${{ matrix.load }}" KRUS_BALANCE_HANDOFF_MODE="$mode" KRUS_BALANCE_HANDOFF_SLOT="$slot" python -B "$RUNNER_TEMP/mutation-run.py")
+              done
+            done
+          done | tee "$RUNNER_TEMP/cost.log"
+          python - "$RUNNER_TEMP/cost.log" "${{ matrix.market }}" "${{ matrix.load }}" <<'PY'
+          import json,statistics,sys
+          market=sys.argv[2];n=int(sys.argv[3]);lines=open(sys.argv[1]).read().splitlines()
+          marker=market+"_BALANCE_GENERATION_BASELINE "
+          rows=[json.loads(x.split(marker,1)[1]) for x in lines if marker+"{" in x]
+          cost=[json.loads(x.split("CUSTODY_FUSION_COST ",1)[1]) for x in lines if "CUSTODY_FUSION_COST {" in x]
+          modes=("natural","controlled-hold","controlled-sell","controlled-stale-sell") if market=="US" else ("natural","controlled-sell")
+          assert len(rows)==len(cost)==10*len(modes)
+          paired=[]
+          for r,c in zip(rows,cost):
+              assert (r["n"],r["mode"],r["slot"])==(c["n"],c["mode"],c["slot"]) and c["market"]==market
+              assert r["n"]==n and r["economics_verified"] and not r["real_auth"] and r["duplicate"]==0
+              if market=="US":assert r["candidates"]==8
+              assert len(c["calls"])==2*n
+              paired.append((r,c))
+          def dist(a):
+              a=list(a);return dict(mean=statistics.mean(a),p95=max(a),max=max(a),raw=a)
+          result={};checks={}
+          for mode in modes:
+              g={arm:[(r,c) for r,c in paired if r["mode"]==mode and c["arm"]==arm] for arm in ("old","candidate")}
+              assert all(len(v)==5 and {r["slot"] for r,c in v}==set(range(5)) for v in g.values())
+              oldr,oldc=g["old"][0];delta=n-int(mode=="controlled-stale-sell")
+              assert all(r["sql"]==oldr["sql"] for r,c in g["old"])
+              for r,c in g["candidate"]:
+                  assert r["sql"]["sql"]==oldr["sql"]["sql"]-delta,(mode,r["sql"],oldr["sql"],delta)
+                  assert all(r["sql"][k]==oldr["sql"][k] for k in oldr["sql"] if k!="sql")
+              exact=("sell_fake","ack_count","receipts","duplicate","economics_verified")
+              assert all(all(r[k]==oldr[k] for k in exact) for v in g.values() for r,c in v)
+              if market=="US":assert all(r["buy_fake"]==oldr["buy_fake"] for v in g.values() for r,c in v)
+              assert all([x["status"] for x in r["handoffs"]]==[x["status"] for x in oldr["handoffs"]] for v in g.values() for r,c in v)
+              assert all(sum(x["joined_probe"] for x in c["calls"])==(2*n if arm=="candidate" else 0) for arm,v in g.items() for r,c in v)
+              assert all(sum(x["sql"] for x in c["calls"])==sum(x["sql"] for x in oldc["calls"])-(2*n-int(mode=="controlled-stale-sell")) for r,c in g["candidate"])
+              assert all(sum(x["dml"] for x in c["calls"])==sum(x["dml"] for x in oldc["calls"]) for v in g.values() for r,c in v)
+              metrics={k:lambda r,c,k=k:r[k] for k in ("source_return_to_first_ms","source_return_to_last_ms","first_to_last_ms","whole_ms")}
+              def verified(c):return [x["elapsed_ms"] for x in c["source_phases"] if x["status"]=="BALANCE_SOURCE_VERIFIED"]
+              metrics["initial_source_ms"]=lambda r,c:verified(c)[0]
+              metrics["current_source_ms"]=lambda r,c:verified(c)[1]
+              metrics["current_writer_inclusive_upper_ms"]=lambda r,c:sum(x["writer_to_return_upper_ms"] for x in c["calls"][n:])
+              metrics["current_writer_max_upper_ms"]=lambda r,c:max(x["writer_to_return_upper_ms"] for x in c["calls"][n:])
+              metrics["current_cpu_ms"]=lambda r,c:sum(x["cpu_ms"] for x in c["calls"][n:])
+              if market=="US":
+                  metrics.update(sell_fake_ms=lambda r,c:r["timings"]["sell_claim_to_fake_ms"],
+                      sell_full_ms=lambda r,c:r["timings"]["sell_claim_to_full_ms"])
+              else:
+                  metrics.update(sell_fake_ms=lambda r,c:sum(v for k,v in r["timings"].items() if k.startswith("sell_") and k.endswith("_fake_ms")),
+                      sell_full_ms=lambda r,c:sum(v for k,v in r["timings"].items() if k.startswith("sell_") and k.endswith("_full_ms")))
+              res={a:{k:dist(fn(r,c) for r,c in v) for k,fn in metrics.items()} for a,v in g.items()}
+              test={k:all(res["candidate"][k][z]<=res["old"][k][z] for z in ("mean","p95")) for k in metrics if k!="current_cpu_ms"}
+              if mode=="natural":
+                  test["material_source_tail_10pct"]=res["candidate"]["source_return_to_last_ms"]["mean"]<=.9*res["old"]["source_return_to_last_ms"]["mean"]
+              result[mode]=dict(stats=res,checks=test,old_sql=oldr["sql"],new_sql=g["candidate"][0][0]["sql"])
+              checks.update({mode+":"+k:v for k,v in test.items()})
+          print("CUSTODY_FUSION_COST_SUMMARY "+json.dumps(dict(market=market,n=n,result=result,checks=checks)),flush=True)
+          assert all(checks.values()),checks
+          PY
+  stock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact isolated ordinary custody product and fixture dependencies
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts)" = trader/compact_core_v4/custody_refresh.py
+          test "$(git hash-object trader/compact_core_v4/custody_refresh.py)" = 469755fed935b1e328522a5c0566a452cdc67f37
+          test "$(git hash-object validation/test_custody_guard_fusion_0102.py)" = 4a5c135f1236d040e232e135bb16c0aba15c9ca6
+          test "$(git hash-object validation/test_account_custody_generation_handoff_0102.py)" = f5ee8b63061a74b6b821bc5fe354bb18ce3bb24d
+          test "$(git hash-object validation/test_native_final_send_profile.py)" = 90aa7331a578ca20dbea62876c0f1ec60f3ffc3f
+          test "$(git hash-object validation/validation_native_writer_blocked_transport.py)" = 021a0b8e5e41aa085eea0c52ef83d91765f04f87
+          test "$(git hash-object trader/compact_core_v4/balance_poll.py)" = 5cdc29b2ba2c5efd1d5b04f010524c174c2e5138
+          test "$(git hash-object trader/compact_core_v4/balance_custody_evidence.py)" = e80df891861a8736694d08839093ad9cbed59114
+          test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = ef880405bdcae2e2d039238459074cd029978af9
+          test "$(git hash-object trader/compact_core_v4/settlement_inbox.py)" = 2d1c356b69d3db2b8f4d31677960a3a642031e8b
+          test "$(git hash-object trader/compact_core_v4/buy_settlement_inbox.py)" = 3dda2ce2c42e98c3072597153c0e6c81ba267def
+          test "$(git hash-object tests/compact_core_v4_db/test_balance_poll.py)" = 709749436427070492dd9dc0b005e2663100e33f
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Exact stock SQLite PostgreSQL and wire
+        run: |
+          set -euo pipefail
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone();assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+          for pg in 0 1; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG="$pg" python tests/compact_core_v4_db/run_isolated.py 2>&1 | tee "$RUNNER_TEMP/stock-$pg.log"
+            grep -E '^Ran 758 tests' "$RUNNER_TEMP/stock-$pg.log"
+            grep -E '^OK \(skipped=' "$RUNNER_TEMP/stock-$pg.log"
+          done
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 python tests/compact_core_v4_ws_wire/run_wire_isolated.py
