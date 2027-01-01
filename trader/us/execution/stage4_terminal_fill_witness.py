@@ -252,6 +252,26 @@ SELECT k.client_order_key,
       ORDER BY o.trade_date,o.id,f.id,i.id
       LIMIT 51
  ) b) AS original_buys,
+ ARRAY(SELECT row_to_json(b)::text FROM (
+      SELECT * FROM us_orders
+       WHERE client_order_key=source.source_buy_key
+          OR (source.source_buy_td=trade_date::text AND symbol=k.symbol AND source_order.order_no IS NOT NULL
+              AND COALESCE(NULLIF(ltrim(btrim(order_no),'0'),''),'0')=
+                  COALESCE(NULLIF(ltrim(btrim(source_order.order_no),'0'),''),'0'))
+       ORDER BY id LIMIT 51
+ ) b) AS source_buy_orders,
+ ARRAY(SELECT row_to_json(b)::text FROM (
+      SELECT * FROM us_order_intents WHERE client_order_key=source.source_buy_key
+       ORDER BY id LIMIT 51
+ ) b) AS source_buy_intents,
+ ARRAY(SELECT row_to_json(b)::text FROM (
+      SELECT * FROM us_fills
+       WHERE client_order_key=source.source_buy_key
+          OR (source.source_buy_td=trade_date::text AND symbol=k.symbol AND source_order.order_no IS NOT NULL
+              AND COALESCE(NULLIF(ltrim(btrim(order_no),'0'),''),'0')=
+                  COALESCE(NULLIF(ltrim(btrim(source_order.order_no),'0'),''),'0'))
+       ORDER BY id LIMIT 51
+ ) b) AS source_buy_fills,
  ARRAY(SELECT row_to_json(c)::text FROM (
      SELECT * FROM us_execution_claims WHERE action_key=k.action_key
  ) c) AS claims,
@@ -278,6 +298,18 @@ SELECT k.client_order_key,
  EXISTS(SELECT 1 FROM us_fills WHERE client_order_key IN
      (SELECT client_order_key FROM us_execution_attempts WHERE action_key=k.action_key AND attempt_id<>k.attempt_id)) AS prior_fill
 FROM input k
+LEFT JOIN LATERAL (
+    SELECT meta->'us_original_buy_sst_v1'->>'source_buy_client_order_key' AS source_buy_key,
+           meta->'us_original_buy_sst_v1'->>'source_buy_trade_date' AS source_buy_td
+      FROM us_orders WHERE client_order_key=k.client_order_key AND trading_epoch_id=k.trading_epoch_id
+         AND account_id=k.account_id AND portfolio_epoch_id=k.portfolio_epoch_id AND position_cycle_id=k.position_cycle_id
+         AND trade_date=CAST(k.trade_date AS date) AND side='SELL'
+      ORDER BY id LIMIT 1
+) source ON TRUE
+LEFT JOIN LATERAL (
+    SELECT order_no FROM us_orders WHERE client_order_key=source.source_buy_key
+      ORDER BY id LIMIT 1
+) source_order ON TRUE
 WHERE (SELECT COUNT(*) FROM active_epoch)=1
   AND k.trading_epoch_id=(SELECT MIN(trading_epoch_id) FROM active_epoch)
 )

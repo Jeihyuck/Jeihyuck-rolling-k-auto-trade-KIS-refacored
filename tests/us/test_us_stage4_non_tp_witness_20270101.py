@@ -90,14 +90,15 @@ def seed_non_tp(e, holdings, *, closed=True, defect=None):
                 "entry_exit_contract_version":contract["version"],"pre_order_holding_qty":0,
                 "entry_decision_evidence_5w1h":evidence,"entry_decision_evidence_sha256":evidence["sha256"]}
             fill_meta={**original_meta,"fill_evidence_type":"KIS_ORDER_CUMULATIVE_ACTUAL",
-                       "source_endpoint":"KIS_INQUIRE_CCNL","cumulative_filled_qty":25,"is_synthetic":False}
+                       "source":"unverified-source" if defect=="wrong_original_native_source" and sym=="SYNBBB" else "broker_order_observation",
+                       "cumulative_filled_qty":25,"is_synthetic":False}
             params={"day":buy_day,"key":key,"no":no,"sym":sym,"e":EPOCH,"a":FP,"p":PORT,
                     "cycle":CYCLE[sym],"meta":repos._json_param(original_meta),"fill_meta":repos._json_param(fill_meta)}
             c.execute(sa.text("""
               INSERT INTO us_order_intents(trade_date,client_order_key,symbol,exchange,side,qty,strategy,status,
                            trading_epoch_id,account_id,portfolio_epoch_id,position_cycle_id,meta)
-              VALUES (:day,:key,:sym,'NASDAQ','BUY',25,'us_pb1','SENT',:e,:a,:p,:cycle,CAST(:meta AS jsonb))
-            """),params)
+              VALUES (:day,:key,:sym,'NASDAQ',:intent_side,25,'us_pb1','SENT',:e,:a,:p,:cycle,CAST(:meta AS jsonb))
+            """),{**params,"intent_side":"SELL" if defect=="wrong_original_intent_side" and sym=="SYNBBB" else "BUY"})
             c.execute(sa.text("""
               INSERT INTO us_orders(trade_date,client_order_key,symbol,exchange,side,qty_requested,qty_filled,
                            avg_price_usd,order_no,status,trading_epoch_id,account_id,portfolio_epoch_id,position_cycle_id,meta,dry_run)
@@ -109,6 +110,15 @@ def seed_non_tp(e, holdings, *, closed=True, defect=None):
               VALUES (:day,:key,:sym,'NASDAQ','BUY',25,100,:no,'2026-12-29T14:35:00+00:00',
                         CAST(:fill_meta AS jsonb),:key,:e,:a,:p,:cycle)
             """),params)
+            if defect=="wrong_original_source_alias" and sym=="SYNBBB":
+                c.execute(sa.text("""
+                    INSERT INTO us_fills(trade_date,client_order_key,symbol,exchange,side,qty,price_usd,order_no,
+                           filled_at,meta,fill_idempotency_key,trading_epoch_id,account_id,portfolio_epoch_id,position_cycle_id)
+                    SELECT trade_date,'SYNTH-ORIG-ALIAS',symbol,exchange,side,qty,price_usd,'000'||order_no,
+                           filled_at,meta||jsonb_build_object('accounting_active',false),'SYNTH-ORIG-ALIAS-ID',
+                           trading_epoch_id,account_id,portfolio_epoch_id,position_cycle_id
+                      FROM us_fills WHERE client_order_key=:key
+                """),params)
             receipt={"source_buy_trade_date":buy_day,"source_buy_client_order_key":key,
                      "source_entry_contract_sha256":contract["sha256"],"position_cycle_id":CYCLE[sym],
                      "portfolio_epoch_id":PORT}
@@ -361,7 +371,7 @@ def test_non_tp_first_partial_receipt_and_legacy_fence(pg_engine, monkeypatch, t
                    {"exit_family":"HARD_STOP"},{"exit_type":"unknown"}):
         assert classify_order({},dict(meta,**update))==""
 
-@pytest.mark.parametrize("defect,index",[("wrong_soft_instance",0),("missing_v3_source",2),("wrong_signed_symbol",2),("wrong_5w1h_symbol",2),("wrong_prior_ack_client",0)])
+@pytest.mark.parametrize("defect,index",[("wrong_soft_instance",0),("missing_v3_source",2),("wrong_signed_symbol",2),("wrong_5w1h_symbol",2),("wrong_prior_ack_client",0),("wrong_original_intent_side",2),("wrong_original_source_alias",2),("wrong_original_native_source",2)])
 def test_non_tp_original_router_lineage_fences(pg_engine,monkeypatch,tmp_path,defect,index):
     prepare(pg_engine,monkeypatch,tmp_path)
     monkeypatch.setenv("US_STAGE4_TERMINAL_RECEIPT_WITNESS","1")
@@ -424,6 +434,25 @@ def test_non_tp_typed_source_alias_and_closed_clock(pg_engine,monkeypatch,tmp_pa
     assert set(verify_current_receipts(ws,rows,trade_date=TD,scope=scope))=={2}
     with pg_engine.begin() as c:
         c.execute(sa.text("UPDATE us_order_intents i SET meta=o.meta FROM us_orders o WHERE i.client_order_key=o.client_order_key AND i.client_order_key='SYNTH-ORIG-BUY-SYNAAA'"))
+    assert set(verify_current_receipts(ws,rows,trade_date=TD,scope=scope))==set(range(4))
+    with pg_engine.begin() as c:
+        c.execute(sa.text("UPDATE us_order_intents SET side='SELL' WHERE client_order_key='SYNTH-ORIG-BUY-SYNAAA'"))
+    assert set(verify_current_receipts(ws,rows,trade_date=TD,scope=scope))=={2}
+    with pg_engine.begin() as c:
+        c.execute(sa.text("UPDATE us_order_intents SET side='BUY' WHERE client_order_key='SYNTH-ORIG-BUY-SYNAAA'"))
+    assert set(verify_current_receipts(ws,rows,trade_date=TD,scope=scope))==set(range(4))
+    with pg_engine.begin() as c:
+        c.execute(sa.text("""
+          INSERT INTO us_fills(trade_date,client_order_key,symbol,exchange,side,qty,price_usd,order_no,
+                   filled_at,meta,fill_idempotency_key,trading_epoch_id,account_id,portfolio_epoch_id,position_cycle_id)
+          SELECT trade_date,'SYNTH-ORIG-ALIAS',symbol,exchange,side,qty,price_usd,'000'||order_no,
+                   filled_at,meta||jsonb_build_object('accounting_active',false),'SYNTH-ORIG-ALIAS-ID',
+                   trading_epoch_id,account_id,portfolio_epoch_id,position_cycle_id
+            FROM us_fills WHERE client_order_key='SYNTH-ORIG-BUY-SYNAAA'
+        """))
+    assert set(verify_current_receipts(ws,rows,trade_date=TD,scope=scope))=={2}
+    with pg_engine.begin() as c:
+        c.execute(sa.text("DELETE FROM us_fills WHERE client_order_key='SYNTH-ORIG-ALIAS'"))
     assert set(verify_current_receipts(ws,rows,trade_date=TD,scope=scope))==set(range(4))
     # Actual extra inactive numeric alias with a distinct client is not an
     # exact original fill even if quantities and prices are otherwise valid.

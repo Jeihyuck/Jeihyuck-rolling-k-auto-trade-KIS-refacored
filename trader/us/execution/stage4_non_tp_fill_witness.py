@@ -258,7 +258,7 @@ def _current_event_consistent(event, scope):
     return True
 
 
-def _native_original_buy_contract(proof_rows, meta, scope):
+def _native_original_buy_contract(snapshot, meta, scope):
     """Exact historic canonical BUY lineage even after the holding closed.
 
     The existing router's original SST receipt supplies the native original
@@ -267,6 +267,7 @@ def _native_original_buy_contract(proof_rows, meta, scope):
     """
     from trader.account_state import get_account_key
     from trader.us.original_buy_lineage import select_verified_us_original_buy_scope
+    proof_rows = snapshot.get('original_buys', [])
     if not proof_rows or len(proof_rows) >= 51 or not isinstance(meta,dict):
         return None
     receipt = meta.get("us_original_buy_sst_v1")
@@ -279,8 +280,53 @@ def _native_original_buy_contract(proof_rows, meta, scope):
     source_day, source_key = receipt.get("source_buy_trade_date"), receipt.get("source_buy_client_order_key")
     if not isinstance(source_day,str) or not isinstance(source_key,str) or not source_key:
         return None
-    if source_day > scope.trade_date:
+    try:
+        if date.fromisoformat(source_day).isoformat()!=source_day or source_day > scope.trade_date:
+            return None
+    except (TypeError,ValueError):
         return None
+    anchors=[]
+    for name in ("source_buy_orders","source_buy_intents","source_buy_fills"):
+        values=snapshot.get(name,[])
+        if len(values)!=1:
+            return None
+        record=json.loads(values[0])
+        if (not isinstance(record,dict) or record.get("client_order_key")!=source_key
+                or record.get("trade_date")!=source_day or record.get("symbol")!=scope.symbol
+                or record.get("side")!="BUY"
+                or any(record.get(k)!=v for k,v in {"account_id":scope.account_id,
+                    "trading_epoch_id":scope.trading_epoch_id,"portfolio_epoch_id":scope.portfolio_epoch_id,
+                    "position_cycle_id":scope.position_cycle_id}.items())):
+            return None
+        anchors.append(record)
+    order,intent,fill = anchors
+    fm = fill.get("meta") or {}
+    order_meta,intent_meta = order.get("meta") or {},intent.get("meta") or {}
+    # Native original BUY may have been committed via the canonical
+    # apply_broker_order_observation -> mark_order_filled_by_reconcile path
+    # before the later CCNL endpoint tagging. Require that explicit source,
+    # or the exact native save_fills source/endpoint; contradictory endpoint
+    # or synthetic/unknown native evidence is never a replacement.
+    endpoint = fm.get("source_endpoint")
+    source = fm.get("source")
+    native_provenance = (endpoint in (None,"","KIS_INQUIRE_CCNL")
+        and (source in {"broker_order_observation","save_fills_kis_actual"}
+             or (endpoint=="KIS_INQUIRE_CCNL" and source in (None,""))))
+    if (order.get("env")!="practice" or order_meta.get("env") not in (None,"","practice")
+            or intent.get("env") not in (None,"practice") or intent_meta.get("env")!="practice"
+            or order.get("dry_run") is not False
+            or not order.get("order_no") or fill.get("order_no") != order["order_no"]
+            or not native_provenance or fm.get("is_synthetic") is not False
+            or fm.get("accounting_active") is False
+            or fm.get("fill_evidence_type")!="KIS_ORDER_CUMULATIVE_ACTUAL"):
+        return None
+    if fill.get("filled_at") is not None:
+        try:
+            at=datetime.fromisoformat(str(fill["filled_at"]).replace("Z","+00:00"))
+            if at.utcoffset() is None or at.astimezone(ZoneInfo("America/New_York")).date().isoformat()!=source_day:
+                return None
+        except (ValueError,TypeError,OverflowError):
+            return None
     if len([r for r in rows if r.get("client_order_key")==source_key]) != 1:
         return None
     identity = {"env":"practice","account_id":account,"trading_epoch_id":scope.trading_epoch_id,
@@ -290,7 +336,15 @@ def _native_original_buy_contract(proof_rows, meta, scope):
     if not proved or proved.get("client_order_key") != source_key:
         return None
     matched = next(r for r in rows if r.get("client_order_key")==source_key)
-    if matched.get("source_buy_trade_date") != source_day:
+    if (matched.get("source_buy_trade_date") != source_day
+            or matched.get("order_meta") != order.get("meta")
+            or matched.get("intent_meta") != intent.get("meta")
+            or matched.get("fill_meta") != fill.get("meta")
+            or matched.get("order_no") != order.get("order_no")
+            or matched.get("order_qty") != order.get("qty_requested")
+            or matched.get("order_filled") != order.get("qty_filled")
+            or matched.get("intent_qty") != intent.get("qty")
+            or matched.get("fill_qty") != fill.get("qty")):
         return None
     contract = proved["meta"]["entry_exit_contract"]
     sha, version = contract["sha256"], contract["version"]
@@ -360,7 +414,7 @@ def valid_economic_snapshot(row, scope, action, price):
             or _price(order.get("avg_price_usd")) != price
             or classify_order(order, meta) != scope.kind):
         return False
-    contract = _native_original_buy_contract(row.get("original_buys",[]), raw_meta, scope)
+    contract = _native_original_buy_contract(row, raw_meta, scope)
     if (not isinstance(contract, dict) or not verify_us_entry_exit_contract(contract)
             or meta.get("execution_action_key") != action
             or meta.get("submit_attempt_id") != scope.attempt_id
