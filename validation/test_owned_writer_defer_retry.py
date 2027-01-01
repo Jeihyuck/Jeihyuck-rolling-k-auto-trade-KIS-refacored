@@ -21,11 +21,15 @@ class Modes:
     def test_exception_retry(self):self.mode="exception";self.test_actual_deferral_retry()
     def test_stop_retry(self):self.mode="stop";self.test_actual_deferral_retry()
     def test_urgent_winner(self):self.mode="winner";self.test_actual_deferral_retry()
+    def test_multi_retry(self):self.mode="multi";self.test_actual_deferral_retry()
 
 class US(Modes,OwnedDriverTest):
     def test_actual_deferral_retry(self):
         self.prepare(int(os.environ["CC_V4_DRIVER_LOAD"]))
         rt=self.c.runtime;old,target,sibling=self.symbols[:3]
+        multi=getattr(self,"mode","normal")=="multi"
+        second=self.symbols[2] if multi else None
+        if multi:sibling=self.symbols[3]
         self.assertEqual(1,self.receive(self.packet(old,93)).queued)
         self.assertEqual("QUEUED",self.bridge.dispatch_one(old))
         claim=self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).claim
@@ -44,18 +48,20 @@ class US(Modes,OwnedDriverTest):
         calls=[];seen=Event()
         def evaluate(c):
             symbol=c.item.event.symbol
-            if symbol!=target:return self.evaluate(c)
-            out,ident=reserve(c,"deferred")
-            calls.append((c,out));seen.set()
+            if symbol not in (target,second):return self.evaluate(c)
+            key="deferred" if symbol==target else "deferred2"
+            broker="201" if symbol==target else "202"
+            out,ident=reserve(c,key)
+            calls.append((c,out,monotonic()));seen.set()
             if getattr(self,"mode","normal")=="exception" and out.status=="DEFERRED_WRITER_CONTENTION":raise RuntimeError("actual evaluator fails after defer")
             if out.status=="LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED":
-                p=rt.arm_sell(identity=ident,symbol=target,attempt_id="deferred",writer_term=1,
-                    custody_snapshot_id=self.snaps[target],verified_fresh_quote=True)
+                p=rt.arm_sell(identity=ident,symbol=symbol,attempt_id=key,writer_term=1,
+                    custody_snapshot_id=self.snaps[symbol],verified_fresh_quote=True)
                 self.assertIsNotNone(p)
                 self.assertEqual("FAKE_ACK_LOST",rt.dispatch_sell_fake(p,self.fake,verified_fresh_quote=True))
-                self.assertEqual("ACK_BOUND_NO_DISPATCH",ack(rt,ident,target,"deferred","deferred","201","SELL"))
-                for q in (4,10):rt.receipts.receive(identity=ident,symbol=target,attempt_id="deferred",
-                    observation=receipt(ident,"deferred","201","SELL",10,q,"93.00"),authoritative_fill=True)
+                self.assertEqual("ACK_BOUND_NO_DISPATCH",ack(rt,ident,symbol,key,key,broker,"SELL"))
+                for q in (4,10):rt.receipts.receive(identity=ident,symbol=symbol,attempt_id=key,
+                    observation=receipt(ident,key,broker,"SELL",10,q,"93.00"),authoritative_fill=True)
             return None # never use evaluator return value as a scheduling proof
         from trader.compact_core_v4.isolated_us_session_driver import IsolatedUSSessionDriver
         recovery=self.make_recovery(blocked=False)
@@ -64,7 +70,51 @@ class US(Modes,OwnedDriverTest):
         self.addCleanup(lambda:self.driver.stop(timeout=10))
         self.target_urgent=lambda s:self.urgent_inputs(s) if s==target else None
         if getattr(self,'mode','normal')=='urgent':self.driver._urgent_inputs=self.target_urgent
-        self.check_retry(rt,self.c.g,permit,target,sibling,calls,seen,lambda s,m:self.push(s,m))
+        if multi:self.check_multi(rt,self.c.g,permit,(target,second),sibling,calls,lambda s,m:self.push(s,m))
+        else:self.check_retry(rt,self.c.g,permit,target,sibling,calls,seen,lambda s,m:self.push(s,m))
+    def check_multi(self,rt,g,permit,targets,sibling,calls,push):
+        enter=Event();release=Event();original=FakeTransport("lost_ack",entered=enter,release=release)
+        started=monotonic()
+        def grouped():
+            return {s:[x for x in list(calls) if x[0].item.event.symbol==s] for s in targets}
+        with ThreadPoolExecutor(max_workers=1) as ex:
+            active=ex.submit(rt.dispatch_sell_fake,permit,original,verified_fresh_quote=True)
+            try:
+                self.assertTrue(enter.wait(3));self.assertTrue(self.driver.start())
+                for s in targets:push(s,93)
+                self.until(lambda:all(len(rows)>=1 for rows in grouped().values()))
+                self.until(lambda:all(len(rows)>=3 for rows in grouped().values()))
+                self.assertFalse(active.done())
+                prior=grouped()
+                for rows in prior.values():
+                    self.assertTrue(all(x[1].status=="DEFERRED_WRITER_CONTENTION" for x in rows))
+                    self.assertTrue(all(b[2]-a[2]>=.24 for a,b in zip(rows,rows[1:])))
+                    self.assertTrue(all(x[0]==rows[0][0] for x in rows))
+                with g.engine.connect() as db:
+                    self.assertEqual(0,db.execute(sa.select(sa.func.count()).select_from(g.reservations).where(
+                        g.reservations.c.symbol.in_(targets))).scalar_one())
+                self.assertEqual([],self.fake.requests)
+                push(sibling,100)
+            finally:release.set()
+            self.assertEqual("FAKE_ACK_LOST",active.result(timeout=3))
+        self.until(lambda:self.driver.health()["protection"].get(sibling,{}).get("count",0)>=1)
+        def fully_settled():
+            with g.engine.connect() as db:
+                rows=db.execute(sa.select(g.reservations.c.filled).where(g.reservations.c.symbol.in_(targets))).scalars().all()
+                return sorted(rows)==[10,10]
+        self.until(fully_settled,seconds=15);sleep(.35)
+        after=grouped()
+        for rows in after.values():
+            self.assertEqual(1,sum(x[1].status=="LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED" for x in rows))
+            self.assertTrue(all(x[0]==rows[0][0] for x in rows))
+            self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",rows[-1][1].status)
+            self.assertTrue(all(b[2]-a[2]>=.24 for a,b in zip(rows,rows[1:])))
+        self.assertCountEqual(["deferred","deferred2"],self.fake.requests)
+        self.assertEqual(["original"],original.requests)
+        self.assertTrue(all(len(rows)<=12 for rows in after.values()))
+        print("OWNED_STAGE_A_MULTI",dict(market=rt._scope.market,n=len(self.symbols),concurrent_deferred=2,
+            calls={s:len(rows) for s,rows in after.items()},min_interval_ms=min((b[2]-a[2])*1000 for rows in after.values() for a,b in zip(rows,rows[1:])),
+            elapsed_ms=(monotonic()-started)*1000,sibling_hold=True,settled_qty=20,orders=3,duplicate=0),flush=True)
     def check_retry(self,rt,g,permit,target,sibling,calls,seen,push):
         enter=Event();release=Event();fake=FakeTransport("lost_ack",entered=enter,release=release)
         e=rt._inbox.events
@@ -219,9 +269,13 @@ class US(Modes,OwnedDriverTest):
 
 class KR(Modes,OwnedKRDriver):
     check_retry=US.check_retry
+    check_multi=US.check_multi
     def test_actual_deferral_retry(self):
         self.prepare(int(os.environ["CC_V4_DRIVER_LOAD"]))
         old,target,sibling=self.symbols[:3];rt=self.rt
+        multi=getattr(self,"mode","normal")=="multi"
+        second=self.symbols[2] if multi else None
+        if multi:sibling=self.symbols[3]
         c=self.manual_native(old,93)
         def reserve(c,key):
             s=c.item.event.symbol
@@ -234,21 +288,24 @@ class KR(Modes,OwnedKRDriver):
             custody_snapshot_id=self.snaps[old],verified_fresh_quote=True);self.assertIsNotNone(permit)
         calls=[];seen=Event()
         def evaluate(c):
-            if c.item.event.symbol!=target:return self.evaluate(c)
-            out=reserve(c,"deferred");calls.append((c,out));seen.set()
+            symbol=c.item.event.symbol
+            if symbol not in (target,second):return self.evaluate(c)
+            key="deferred" if symbol==target else "deferred2";broker="0000000201" if symbol==target else "0000000202"
+            out=reserve(c,key);calls.append((c,out,monotonic()));seen.set()
             if getattr(self,"mode","normal")=="exception" and out.status=="DEFERRED_WRITER_CONTENTION":raise RuntimeError("actual evaluator fails after defer")
             if out.status=="LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED":
-                p=rt.arm_sell(identity=out.identity,symbol=target,attempt_id="deferred",writer_term=1,
-                    custody_snapshot_id=self.snaps[target],verified_fresh_quote=True)
+                p=rt.arm_sell(identity=out.identity,symbol=symbol,attempt_id=key,writer_term=1,
+                    custody_snapshot_id=self.snaps[symbol],verified_fresh_quote=True)
                 self.assertIsNotNone(p)
                 self.assertEqual("FAKE_ACK_LOST",rt.dispatch_sell_fake(p,self.fake,verified_fresh_quote=True))
-                client=self.ack(out.identity,target,"deferred","0000000201")
+                client=self.ack(out.identity,symbol,key,broker)
                 for q in (4,10):
-                    book=self.native_book(target,"0000000201",10,q,q*93,93)
-                    rt.receipts.receive_sell(identity=out.identity,symbol=target,attempt_id="deferred",client_key=client,broker_order_no="0000000201",book=book)
+                    book=self.native_book(symbol,broker,10,q,q*93,93)
+                    rt.receipts.receive_sell(identity=out.identity,symbol=symbol,attempt_id=key,client_key=client,broker_order_no=broker,book=book)
             return None
         self.create_driver(evaluate,blocked=False)
         urgent=self.driver._urgent_inputs
         self.target_urgent=lambda s:urgent(s) if s==target else None
         self.driver._urgent_inputs=self.target_urgent if getattr(self,'mode','normal')=='urgent' else lambda s:None
-        self.check_retry(rt,self.g,permit,target,sibling,calls,seen,lambda s,m:self.push(s,m))
+        if multi:self.check_multi(rt,self.g,permit,(target,second),sibling,calls,lambda s,m:self.push(s,m))
+        else:self.check_retry(rt,self.g,permit,target,sibling,calls,seen,lambda s,m:self.push(s,m))
