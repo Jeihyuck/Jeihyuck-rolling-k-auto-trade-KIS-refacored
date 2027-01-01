@@ -138,6 +138,12 @@ class IsolatedReservationGateway:
             sa.Column("snapshot_id",sa.String,nullable=False),sa.Column("status",sa.String,nullable=False),
             sa.Column("kr_native_intent",sa.JSON))
 
+        # Optional diagnostic-only local pre-transport quote expiry evidence.
+        # This isolated table has no consumer and never changes POSSIBLE_SEND.
+        self.quote_abort_witnesses = sa.Table("cc_v4_iso_quote_abort_witness",self.metadata,
+            sa.Column("attempt_id",sa.String,primary_key=True),
+            sa.Column("body",sa.JSON,nullable=False),sa.Column("digest",sa.String(64),nullable=False))
+
         self.local_no_send = sa.Table("cc_v4_iso_local_no_send",self.metadata,
             sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("market",sa.String,nullable=False),
             sa.Column("account",sa.String,nullable=False),sa.Column("symbol",sa.String,nullable=False),

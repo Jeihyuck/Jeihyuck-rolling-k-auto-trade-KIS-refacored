@@ -6,7 +6,7 @@ including the ambiguous gap before any transport was actually invoked.
 An exact consumed permit can mark a balance-denied attempt before transport;
 the marker is evidence only, not authority to release or re-arm a claim.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass,replace
 from datetime import datetime
 from hashlib import sha256
 from threading import Lock
@@ -33,6 +33,7 @@ class _Permit:
     kr_quote_deadline: datetime | None = None
     kr_expected_custody: tuple[int,int] | None = None
     kr_infinite_stage: tuple | None = None
+    quote_abort_arm: object | None = None
 
 
 class FakeTransport:
@@ -53,7 +54,7 @@ class FakeTransport:
 
 
 class IsolatedPreIOFence:
-    def __init__(self,gateway: IsolatedReservationGateway, *, us_session_gate=None, kr_session_gate=None,native_quote_fence=None,native_outcomes=None,native_events=None):
+    def __init__(self,gateway: IsolatedReservationGateway, *, us_session_gate=None, kr_session_gate=None,native_quote_fence=None,native_outcomes=None,native_events=None,enable_quote_abort_diagnostic=False):
         if not isinstance(gateway,IsolatedReservationGateway):raise ValueError("isolated gateway required")
         self.g=gateway
         self._session=select_isolated_session_gate(us_session_gate,kr_session_gate)
@@ -61,6 +62,8 @@ class IsolatedPreIOFence:
                 self._session is None or not isinstance(native_outcomes,sa.Table) or not isinstance(native_events,sa.Table)):
             raise ValueError("exact native linked decision fence required")
         self._native=native_quote_fence;self._native_outcomes=native_outcomes;self._native_events=native_events
+        if type(enable_quote_abort_diagnostic) is not bool:raise ValueError("explicit diagnostic flag")
+        self._quote_abort_diagnostic=enable_quote_abort_diagnostic
         self._issued={}
         self._lock=Lock()
 
@@ -171,6 +174,17 @@ class IsolatedPreIOFence:
             from .balance_custody_evidence import account_balance_current
             if not account_balance_current(custody,scope,identity,writer_term,self._session.clock if self._session is not None else None,conn=conn,gateway=self.g):
                 return None
+            if (self._quote_abort_diagnostic and self._native is not None and scope.market=="KR"
+                    and identity.strategy_owner=="PB1" and symbol!="122630" and kr_quote_deadline is not None):
+                from .quote_preio_abort_evidence import capture_arm
+                # Opt-in diagnostic only. A failed optional capture cannot
+                # create authority or change the original valid arm.
+                try:
+                    with conn.begin_nested():
+                        captured=capture_arm(conn,self,permit,t,linked,native_intent,self._session.clock())
+                    if captured is not None:permit=replace(permit,quote_abort_arm=captured)
+                except sa.exc.SQLAlchemyError:
+                    pass
             # Durable UNKNOWN before any transport, so crash never releases a
             # potentially sent order as a fresh native CREATED claim.
             self.g.claims.record_observation(identity,attempt_id=attempt_id,state="UNRESOLVED",cumulative_filled_qty=None,authoritative=False,_conn=conn)
@@ -221,7 +235,13 @@ class IsolatedPreIOFence:
             # The account writer lock is held across the fake request. If this
             # transaction rolls back after transport, POSSIBLE_SEND remains.
             if self._session is not None and not self._session.allows(permit.scope,entry=False):return session_fence_status(self._session,"FINAL")
-            if permit.kr_quote_deadline is not None and self._session.clock()>permit.kr_quote_deadline:return "FINAL_KR_QUOTE_FENCED"
+            if permit.kr_quote_deadline is not None:
+                quote_now=self._session.clock()
+                if quote_now>permit.kr_quote_deadline:
+                    if self._quote_abort_diagnostic and permit.quote_abort_arm is not None:
+                        from .quote_preio_abort_evidence import record_expired
+                        record_expired(conn,self,permit,t,custody,j,quote_now)
+                    return "FINAL_KR_QUOTE_FENCED"
             if self._native is not None:
                 linked=runner_link if runner_link is not None else self._native.linked_item(conn,self._native_outcomes,self._native_events,identity=permit.identity,attempt_id=permit.attempt_id,symbol=permit.symbol)
                 if not self._native.linked_current(linked,self._session.clock()):return "FINAL_NATIVE_QUOTE_FENCED"

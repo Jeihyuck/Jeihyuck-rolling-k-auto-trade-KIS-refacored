@@ -1,0 +1,113 @@
+name: V4 opt-in isolated exact KR quote-abort diagnostic (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-kr-quote-abort-diagnostic-0101"]
+permissions:
+  contents: read
+jobs:
+  isolated-diagnostic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        holdings: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Current exact approved V4 isolated fixtures
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests | sort | tr '\n' ' ')" = "trader/compact_core_v4/preio_fence.py trader/compact_core_v4/quote_preio_abort_evidence.py trader/compact_core_v4/reservation_gateway.py "
+          test "$(git hash-object tests/compact_core_v4_db/test_us_runner_quote_refresh.py)" = 6a3b76ac8a9947379ddebfbb75a231db1ef1d1e5
+          test "$(git hash-object tests/compact_core_v4_db/test_native_quote_runtime_bridge.py)" = b3a2b73ec6f75c365a0a174db07d923b5cd7999b
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_pb1_full_protection_scaling.py)" = f3d276436e73bd5e02f038ff92e2555f5ced492d
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_receipt_runtime.py)" = 9756f22e31da8c2b2d64cb025ecdd2b732f85bde
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 pytest
+          mkdir -p "$RUNNER_TEMP/abort-font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/abort-font" python -c 'import matplotlib.font_manager'
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+      - name: Exact diagnostic marker vs unknown, original pending and healthy sibling
+        run: |
+          set -euo pipefail
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/validation" MPLCONFIGDIR="$RUNNER_TEMP/abort-font" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 QUOTE_ABORT_LOAD="${{ matrix.holdings }}" python -B validation/cc_v4_quote_abort_diagnostic_candidate.py Candidate.test_native Candidate.test_adversary Candidate.test_normal_cost | tee "$RUNNER_TEMP/quote-proof.log"
+          python - "$RUNNER_TEMP/quote-proof.log" <<'PY'
+          import json,sys
+          def rows(m):return [json.loads(l.split(m,1)[1]) for l in open(sys.argv[1]) if l.startswith(m)]
+          b=rows("QUOTE_ABORT_DIAGNOSTIC_BOUNDARY ");n=rows("V4_QUOTE_PREIO_ABORT_BASELINE ");a=rows("QUOTE_ABORT_DIAGNOSTIC_ADVERSE ");c=rows("QUOTE_ABORT_DIAGNOSTIC_COST ")
+          assert len(b)==8 and len(n)==12 and len(a)==17 and len(c)==12
+          assert all(x["proof_rows"]==int(x["enabled"] and x["case"]=="expiry") and x["original_rows_unchanged"] and not x["authority"] for x in b)
+          assert all(x["proof_rows"]==int(x["case"]=="foreign_account") and x["original_rows_unchanged"] and x["fake"]==0 and not x["authority"] for x in a)
+          assert all(x["duplicate"]==0 and x["sibling_fake"]==1 and x["target_exact_rows_unchanged"] for x in n)
+          assert all(x["fake"]==1 for x in c) and len(rows("QUOTE_ABORT_DIAGNOSTIC_COST_RESULT "))==1
+          print("QUOTE_ABORT_DIAGNOSTIC_RESULTS",len(b),len(n),len(a),len(c),"local certificate only, no retirement/rearm/order authority")
+          PY
+          test -z "$(git diff HEAD -- trader migrations tests)"
+  full-stock-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install exact isolated fixture dependencies
+        run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+      - name: Original SQLite and isolated PG stock suite, default diagnostic disabled
+        run: |
+          set -euo pipefail
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+          for pg in 0 1; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG="$pg" python tests/compact_core_v4_db/run_isolated.py 2>&1 | tee "$RUNNER_TEMP/stock-$pg.log"
+            grep -E '^Ran 758 tests' "$RUNNER_TEMP/stock-$pg.log"
+          done
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 python tests/compact_core_v4_ws_wire/run_wire_isolated.py
