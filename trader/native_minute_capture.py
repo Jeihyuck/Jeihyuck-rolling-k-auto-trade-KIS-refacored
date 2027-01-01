@@ -15,6 +15,7 @@ from threading import RLock,current_thread
 from time import monotonic_ns
 import json
 from uuid import uuid4,UUID
+from weakref import ref
 
 _KR_ENDPOINT="/uapi/domestic-stock/v1/quotations/inquire-time-itemchartprice"
 _US_ENDPOINT="/uapi/overseas-price/v1/quotations/inquire-time-itemchartprice"
@@ -125,10 +126,10 @@ class MinuteCaptureSnapshot:
 
 class _MinuteTransportStamp:
     """Private one-attempt transport association, discarded after use."""
-    __slots__=("capture","nonce","cursor","deadline_ns","response","parsed","ordinal","received","mono","used")
+    __slots__=("capture","nonce","cursor","deadline_ns","request","response","parsed","ordinal","received","mono","used")
     def __init__(self,capture,cursor,deadline_ns):
         self.capture=capture;self.nonce=object();self.cursor=cursor;self.deadline_ns=deadline_ns
-        self.response=None;self.parsed=None;self.ordinal=None;self.received=None;self.mono=None;self.used=False
+        self.request=None;self.response=None;self.parsed=None;self.ordinal=None;self.received=None;self.mono=None;self.used=False
 
     def arrive(self,response):
         # Called immediately after the existing GET transport returns;
@@ -138,11 +139,11 @@ class _MinuteTransportStamp:
         try:
             wall=datetime.now(timezone.utc);mono=monotonic_ns()
             with c._lock:
-                if c._active is not self.nonce:return
+                if c._active is not self.nonce or self.request is None:return
                 if (not _aware(wall) or type(mono) is not int or mono<0
                         or c._last_mono is not None and mono<c._last_mono
                         or c._last_wall is not None and wall<c._last_wall):
-                    c._status="CLOCK_UNPROVEN";return
+                    c._deny(self,"CLOCK_UNPROVEN");return
                 c._last_mono=mono;c._last_wall=wall
                 c._ordinal+=1
                 self.ordinal=c._ordinal;self.received=wall;self.mono=mono;self.response=response
@@ -153,7 +154,8 @@ class _MinuteTransportStamp:
     def parsed_response(self,response,data):
         # US returns parsed data rather than the response object. Associate
         # exact data identity only after the existing successful _get checks.
-        if current_thread() is self.capture._owner and not self.used and response is self.response and self.parsed is None:
+        if (current_thread() is self.capture._owner and self.capture._active is self.nonce
+                and not self.used and response is self.response and self.parsed is None):
             self.parsed=data
 
 
@@ -179,7 +181,7 @@ class NativeMinuteCapture:
             raise ValueError("bounded local minute diagnostic context required")
         self._market=market;self._symbol=symbol;self._exchange=exchange
         self._day=trading_date;self._scope=scope_digest;self._id=uuid4().hex
-        self._owner=current_thread();self._lock=RLock()
+        self._owner=current_thread();self._lock=RLock();self._client_ref=None
         self._attempt_cap=max_attempts;self._row_cap=max_rows;self._byte_cap=max_bytes;self._deadline_ns=deadline_monotonic_ns
         self._attempts=0;self._ordinal=0;self._rows=0;self._bytes=0
         self._last_mono=None;self._last_wall=None
@@ -189,10 +191,27 @@ class NativeMinuteCapture:
         with self._lock:
             return MinuteCaptureSnapshot(self._id,self._status,self._ordinal,self._latest,self._records)
 
-    def _begin(self,*,market,symbol,exchange,env,cursor,deadline_ns=None):
+    def _invalidate(self,client,market):
+        # At actual public source call entry (before original validation or
+        # token/rate/header work). No stale good diagnostic survives a failed
+        # new same-thread request. A different thread cannot mutate this capture.
+        if current_thread() is not self._owner:return
+        with self._lock:
+            self._latest=None;self._active=None;self._status="SOURCE_REQUEST_UNQUALIFIED"
+            if market!=self._market:
+                self._status="REQUEST_SCOPE_UNPROVEN";return
+            if self._client_ref is None:
+                try:self._client_ref=ref(client)
+                except TypeError:self._status="CLIENT_INSTANCE_UNPROVEN"
+            elif self._client_ref() is not client:
+                self._status="CLIENT_INSTANCE_UNPROVEN"
+
+    def _begin(self,*,client,market,symbol,exchange,env,cursor,deadline_ns=None):
         if current_thread() is not self._owner:return None
         with self._lock:
             self._latest=None;self._active=None
+            if self._client_ref is None or self._client_ref() is not client:
+                self._status="CLIENT_INSTANCE_UNPROVEN";return None
             if ((market,symbol,exchange)!=(self._market,self._symbol,self._exchange) or env!="practice"
                     or type(cursor) is not str
                     or (market=="KR" and (len(cursor)!=6 or not cursor.isascii() or not cursor.isdigit()))
@@ -225,6 +244,8 @@ class NativeMinuteCapture:
                 if (not exact or stamp.ordinal is None or not _aware(stamp.received)
                         or type(stamp.mono) is not int or stamp.response is None):
                     self._deny(stamp,"TRANSPORT_UNPROVEN");return
+                if type(getattr(stamp.response,"status_code",None)) is not int or stamp.response.status_code!=200:
+                    self._deny(stamp,"HTTP_STATUS_UNPROVEN");return
                 if not _response_id_valid(self._market,response_id):
                     self._deny(stamp,"RESPONSE_ID_UNPROVEN");return
                 rid=sha256(response_id.encode()).hexdigest()
@@ -294,11 +315,46 @@ def begin_minute_capture(capture,**context):
     except Exception:return None
 
 
-def stamp_minute_transport(stamp,*,method,path,response):
-    if (type(stamp) is _MinuteTransportStamp and method=="GET"
-            and path==(_KR_ENDPOINT if stamp.capture._market=="KR" else _US_ENDPOINT)):
-        stamp.arrive(response)
+def invalidate_minute_capture(capture,*,client,market):
+    if type(capture) is NativeMinuteCapture:
+        capture._invalidate(client,market)
 
+
+def _request_fields(stamp,*,client,method,path,params,headers):
+    c=stamp.capture
+    if (current_thread() is not c._owner or c._client_ref is None or c._client_ref() is not client
+            or c._active is not stamp.nonce or method!="GET" or type(params) is not dict or type(headers) is not dict):
+        return None
+    if c._market=="US":
+        if path!=_US_ENDPOINT or headers.get("tr_id")!="HHDFS76950200":return None
+        names=("SYMB","EXCD","NMIN","KEYB","PINC","NEXT","NREC")
+        values=tuple(params.get(k) for k in names)
+        expected=(c._symbol,{"NASDAQ":"NAS","NYSE":"NYS","AMEX":"AMS"}[c._exchange],"1",stamp.cursor,
+                  "1" if stamp.cursor else "0","1" if stamp.cursor else "")
+        if (any(type(v) is not str for v in values) or values[:6]!=expected or not values[6].isascii()
+                or not values[6].isdigit() or len(values[6])>3 or not 1<=int(values[6])<=120):return None
+        return values
+    if path!=_KR_ENDPOINT or headers.get("tr_id")!="FHKST03010200":return None
+    names=("fid_input_iscd","fid_cond_mrkt_div_code","fid_input_hour_1","fid_pw_data_incu_yn","fid_etc_cls_code")
+    values=tuple(params.get(k) for k in names)
+    return values if all(type(v) is str for v in values) and values==(c._symbol,"J",stamp.cursor,"Y","") else None
+
+
+def check_minute_request(stamp,**request):
+    if type(stamp) is not _MinuteTransportStamp:return
+    value=_request_fields(stamp,**request)
+    if value is None or stamp.request is not None:
+        stamp.capture._deny(stamp,"REQUEST_CONTEXT_UNPROVEN");return
+    stamp.request=value
+
+
+def stamp_minute_transport(stamp,*,response,**request):
+    if type(stamp) is not _MinuteTransportStamp:return
+    # Clock at transport return before further context parsing. A changed
+    # request can retain no usable receipt even though transport returned.
+    stamp.arrive(response)
+    if stamp.request is None or _request_fields(stamp,**request)!=stamp.request:
+        stamp.capture._deny(stamp,"REQUEST_CONTEXT_UNPROVEN")
 
 def bind_minute_parsed_response(stamp,response,data):
     if type(stamp) is _MinuteTransportStamp and stamp.capture._market=="US":

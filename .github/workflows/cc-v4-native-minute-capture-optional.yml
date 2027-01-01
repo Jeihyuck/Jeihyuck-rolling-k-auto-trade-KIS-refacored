@@ -70,7 +70,7 @@ jobs:
                   assert all(r["arm"]==a and r["n"]==n and r["base"]["actual_fake_gets"]==2*n+9
                       and r["base"]["shape_only_receipts"]==2*n and r["performance"]["calls"]==5*n
                       and len(r["timing"])==5*n and not r["order_authority"] and not r["current_source_authority"] and r["extra_gets"]==0
-                      and r["actual_total_fake_gets"]==7*n+9+(14 if a=="opt" else 0) for r in x)
+                      and r["actual_total_fake_gets"]==7*n+9+(24 if a=="opt" else 0) for r in x)
                   rows.extend(x)
               arms[a]=rows
           def stats(xs):
@@ -81,7 +81,7 @@ jobs:
               assert len(old)==len(default)==len(opt)==3
               for x,y,z in zip(old,default,opt):
                   assert x["base"]==y["base"]==z["base"] and x["performance"]==y["performance"]==z["performance"]
-                  assert not x["product_controls"] and not y["product_controls"] and len(z["product_controls"])==23
+                  assert not x["product_controls"] and not y["product_controls"] and len(z["product_controls"])==36
               groups={}
               for label,idx in (("wall_ms",0),("cpu_ms",1)):
                   v=[stats([q[idx] for row in arr for q in row["timing"]]) for arr in (old,default,opt)]

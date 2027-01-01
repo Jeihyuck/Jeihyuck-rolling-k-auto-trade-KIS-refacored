@@ -1883,6 +1883,13 @@ class KisAPI:
                         int(bool(is_kr_observer)),
                     )
                 try:
+                    if _minute_capture_stamp is not None:
+                        try:
+                            from trader.native_minute_capture import check_minute_request
+                            check_minute_request(_minute_capture_stamp, client=self, method=method.upper(), path=path_lower,
+                                                 params=kwargs.get("params"), headers=kwargs.get("headers"))
+                        except Exception:
+                            pass
                     resp = self.session.request(
                         method,
                         url,
@@ -1892,7 +1899,8 @@ class KisAPI:
                     if _minute_capture_stamp is not None:
                         try:
                             from trader.native_minute_capture import stamp_minute_transport
-                            stamp_minute_transport(_minute_capture_stamp, method=method.upper(), path=path_lower, response=resp)
+                            stamp_minute_transport(_minute_capture_stamp, client=self, method=method.upper(), path=path_lower,
+                                                   params=kwargs.get("params"), headers=kwargs.get("headers"), response=resp)
                         except Exception:
                             pass
                 except Exception as native_exc:
@@ -4062,6 +4070,12 @@ class KisAPI:
         - FID_PW_DATA_INCU_YN: 'Y'
         - FID_ETC_CLS_CODE: ''
         """
+        if minute_capture is not None:
+            try:
+                from trader.native_minute_capture import invalidate_minute_capture
+                invalidate_minute_capture(minute_capture, client=self, market="KR")
+            except Exception:
+                pass
         market_code = "J"
         iscd = code.strip().lstrip("A")
 
@@ -4090,23 +4104,23 @@ class KisAPI:
             native_max_attempts = max(1, min(3, int(attempts)))
             for attempt in range(1, native_max_attempts + 1):
                 try:
-                    stamp = None
+                    minute_stamp = None
                     if minute_capture is not None:
                         try:
                             from trader.native_minute_capture import begin_minute_capture, minute_capture_deadline
-                            stamp = begin_minute_capture(minute_capture, market="KR", symbol=iscd, exchange="KRX",
+                            minute_stamp = begin_minute_capture(minute_capture, client=self, market="KR", symbol=iscd, exchange="KRX",
                                 env=str(self.env or "").lower(), cursor=start_hhmm,
                                 deadline_ns=minute_capture_deadline(getattr(self, "_kr_stage_deadline", None)))
                         except Exception:
                             pass
-                    if stamp is None:
+                    if minute_stamp is None:
                         resp = self._safe_request(
                             "GET", url, headers=headers, params=params, timeout=(3.0, 7.0)
                         )
                     else:
                         resp = self._safe_request(
                             "GET", url, headers=headers, params=params, timeout=(3.0, 7.0),
-                            _minute_capture_stamp=stamp,
+                            _minute_capture_stamp=minute_stamp,
                         )
                     resp.raise_for_status()
                     data = resp.json()
@@ -4199,10 +4213,10 @@ class KisAPI:
                         except Exception as e:
                             logger.debug("[INTRADAY_ROW_SKIP] %s rec=%s err=%s", iscd, r, e)
 
-                    if stamp is not None and rows:
+                    if minute_stamp is not None and rows:
                         try:
                             from trader.native_minute_capture import record_minute_capture
-                            record_minute_capture(stamp, response=resp, rows=arr, response_id=native_http_observation_id)
+                            record_minute_capture(minute_stamp, response=resp, rows=arr, response_id=native_http_observation_id)
                         except Exception:
                             pass
                     rows.sort(key=lambda x: x["time"])

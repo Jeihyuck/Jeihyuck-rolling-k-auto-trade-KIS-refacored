@@ -440,6 +440,12 @@ class KisUSClient:
         """
         from datetime import datetime, timedelta, timezone
         from uuid import uuid4
+        if minute_capture is not None:
+            try:
+                from trader.native_minute_capture import invalidate_minute_capture
+                invalidate_minute_capture(minute_capture, client=self, market="US")
+            except Exception:
+                pass
         self._assert_not_offline("get_us_intraday_1m_page")
         symbol = str(symbol or "").strip().upper()
         if not symbol:
@@ -466,23 +472,23 @@ class KisUSClient:
             headers = self._build_headers("HHDFS76950200")
             if cursor:
                 headers["tr_cont"] = "N"
-            stamp = None
+            minute_stamp = None
             if minute_capture is not None:
                 try:
                     from trader.native_minute_capture import begin_minute_capture, minute_capture_deadline
-                    stamp = begin_minute_capture(minute_capture, market="US", symbol=symbol, exchange=exchange,
+                    minute_stamp = begin_minute_capture(minute_capture, client=self, market="US", symbol=symbol, exchange=exchange,
                         env=str(getattr(self, "_env", "")).lower(), cursor=cursor,
                         deadline_ns=minute_capture_deadline(getattr(self, "_stage_deadline", None)))
                 except Exception:
                     pass  # optional diagnostic metadata never changes the original GET
             requested_at = datetime.now(timezone.utc)
-            if stamp is None:
+            if minute_stamp is None:
                 response = self._get("/uapi/overseas-price/v1/quotations/inquire-time-itemchartprice",
                                      headers=headers, params=params, max_attempts_override=1)
             else:
                 response = self._get("/uapi/overseas-price/v1/quotations/inquire-time-itemchartprice",
                                      headers=headers, params=params, max_attempts_override=1,
-                                     _minute_capture_stamp=stamp)
+                                     _minute_capture_stamp=minute_stamp)
         finally:
             if deadline_monotonic is not None:
                 self._stage_deadline = previous_deadline
@@ -511,13 +517,13 @@ class KisUSClient:
                 next_key = ""
         logger.info("[US_ENTRY][MINUTE_PAGE] symbol=%s rows=%d cursor=%s next=%s tr_cont=%s",
                     symbol, len(rows), cursor or "LATEST", next_key or "END", cont or "UNKNOWN")
-        if stamp is None:
+        if minute_stamp is None:
             return {"rows": rows, "next_key": next_key, "requested_at": requested_at,
                     "observed_epoch": observed_at.timestamp(), "observation_id": str(uuid4())}
         response_id = str(uuid4())
         try:
             from trader.native_minute_capture import record_minute_capture
-            record_minute_capture(stamp, response=response, rows=rows, response_id=response_id,
+            record_minute_capture(minute_stamp, response=response, rows=rows, response_id=response_id,
                                   client_requested=requested_at, client_observed=observed_at)
         except Exception:
             pass
@@ -1665,11 +1671,19 @@ class KisUSClient:
                 
                 url = self._base_url + path
                 record_kis_http_call("GET", path)
+                if _minute_capture_stamp is not None:
+                    try:
+                        from trader.native_minute_capture import check_minute_request
+                        check_minute_request(_minute_capture_stamp, client=self, method="GET", path=path,
+                                             params=params, headers=headers)
+                    except Exception:
+                        pass
                 resp = requests.get(url, headers=headers, params=params, timeout=self._request_budget())
                 if _minute_capture_stamp is not None:
                     try:
                         from trader.native_minute_capture import stamp_minute_transport
-                        stamp_minute_transport(_minute_capture_stamp, method="GET", path=path, response=resp)
+                        stamp_minute_transport(_minute_capture_stamp, client=self, method="GET", path=path,
+                                               params=params, headers=headers, response=resp)
                     except Exception:
                         pass
                 resp.raise_for_status()

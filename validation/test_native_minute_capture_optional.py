@@ -134,6 +134,7 @@ def expected_payload(market,kind,first=True,symbol=None):
     elif kind=="foreign":rows[0]["pdno" if market=="KR" else "symb"]="FOREIGN"
     elif kind=="day":rows[0]["stck_bsop_date" if market=="KR" else "xymd"]="20261223"
     elif kind=="clock":rows[0]["stck_cntg_hour" if market=="KR" else "xhms"]="999999"
+    elif kind=="clock_type":rows[0]["stck_cntg_hour" if market=="KR" else "xhms"]=93500
     elif kind=="malformed":rows[0].pop("stck_hgpr" if market=="KR" else "high")
     elif kind=="empty":rows=[]
     elif kind=="reject":return dict(rt_cd="1",msg1="fixture rejected",output2=rows)
@@ -170,8 +171,11 @@ def run(market):
         body=expected_payload(market,kind,ctx["first"],symbol)
         if kind=="late":sleep(.03)
         resp=FakeResponse(body,{"tr_cont":"M" if market=="US" and ctx["first"] else ""})
+        if kind=="redirect":resp.status_code=302
         a=cap.at_return(market,symbol,"NASDAQ" if market=="US" else "KRX",cursor,body,resp.status_code)
-        transport.append((a,resp));return resp
+        transport.append((a,resp))
+        if kind=="request_change":params["SYMB" if market=="US" else "fid_input_iscd"]="CHANGED"
+        return resp
     def get_us(url,*,headers,params,timeout,**kw_):return fake_transport("GET",url,headers=headers,params=params,timeout=timeout,**kw_)
     def deny(*a,**kw_):raise AssertionError("no auth/order/other network")
     gate=SimpleNamespace(acquire=lambda **kw_:0.,set_global_cooldown=lambda *a,**kw_:None)
@@ -219,7 +223,7 @@ def run(market):
         else:normalized=None if result is None else [{k:v for k,v in row.items() if k!="_kis_http_observation_id"} for row in result]
         source_outputs.append(hashed(normalized))
         v=cap.qualify(a,original_id,obs.isoformat() if obs else None,deadline)
-        valid=kind in ("valid","performance","ticker","oversize") and control!="id_replay"
+        valid=kind in ("valid","performance","ticker","oversize","request_change") and control!="id_replay"
         assert (v is not None)==valid,(market,kind,control)
         assert len(cap.qualified)==accepted+int(valid)
         if not valid:invalid_outcomes[kind]="RETURNED_NATIVE" if result is not None else "ORIGINAL_REJECTED"
@@ -233,7 +237,7 @@ def run(market):
             product_controls[control]="IGNORED_WRONG_TYPE"
         if is_product:
             snap=pc.snapshot()
-            expected_record=valid and control not in ("owner","attempt_cap","row_cap","byte_cap","scope","clock_failure","capture_failure","oversize")
+            expected_record=valid and control not in ("owner","attempt_cap","row_cap","byte_cap","scope","clock_failure","capture_failure","oversize","clock_regression","client_reuse","request_change")
             if expected_record:
                 assert source_kwargs[-1] is True
                 assert len(snap.observations)==old_count+1 and snap.latest_observation==snap.observations[-1]
@@ -274,7 +278,7 @@ def run(market):
     setattr(api,source_name,wrapper)
     with ExitStack() as stack:
         if PRODUCT_ARM=="default":
-            for name in ("begin_minute_capture","stamp_minute_transport","bind_minute_parsed_response","record_minute_capture","monotonic_ns"):
+            for name in ("invalidate_minute_capture","begin_minute_capture","check_minute_request","stamp_minute_transport","bind_minute_parsed_response","record_minute_capture","minute_capture_deadline","monotonic_ns"):
                 disabled_probes.append(stack.enter_context(patch.object(product,name,side_effect=AssertionError("disabled capture work"))))
         stack.enter_context(patch.object(requests,"get",side_effect=get_us if market=="US" else deny))
         stack.enter_context(patch.object(requests,"post",side_effect=deny))
@@ -362,16 +366,83 @@ def run(market):
                 invoke(symbol,"valid",True,cursor,override=c,control="id_replay_first")
                 invoke(symbol,"valid",True,cursor,override=c,control="id_replay")
             assert c.snapshot().last_arrival_ordinal==2 and len(c.snapshot().observations)==1
-            assert len(calls)-controls_start==14
+            # Same original response but wrong selected request context at
+            # return, HTTP302 and non-string native clock cannot qualify.
+            invoke(symbol,"request_change",True,cursor,override=new_capture(symbol),control="request_change")
+            invoke(symbol,"redirect",True,cursor,override=new_capture(symbol),control="redirect")
+            invoke(symbol,"clock_type",True,cursor,override=new_capture(symbol),control="clock_type")
+            # UTC regression at capture stamp, after a prior valid arrival.
+            c=new_capture(symbol)
+            invoke(symbol,"valid",True,cursor,override=c,control="clock_regression_first")
+            older=c.snapshot().latest_observation.received_utc-timedelta(seconds=1)
+            class RegressedClock(datetime):
+                @classmethod
+                def now(cls,tz=None):return cls.fromtimestamp(older.timestamp(),tz=tz)
+            with patch.object(product,"datetime",RegressedClock):
+                invoke(symbol,"valid",True,cursor,override=c,control="clock_regression")
+            # Same owner thread, different original client instance.
+            c=new_capture(symbol)
+            invoke(symbol,"valid",True,cursor,override=c,control="client_first")
+            original_api=api
+            other=object.__new__(type(api));other.__dict__.update(api.__dict__)
+            other.__dict__.pop(source_name,None)
+            other_source=getattr(other,source_name)
+            def other_wrapper(*a,**kw_):
+                source_kwargs.append("_minute_capture_stamp" in kw_)
+                return other_source(*a,**kw_)
+            setattr(other,source_name,other_wrapper)
+            api=other
+            try:invoke(symbol,"valid",True,cursor,override=c,control="client_reuse")
+            finally:api=original_api
+            # Prior valid observation then original early errors, before GET.
+            # No stale latest, new ordinal, or extra fake request.
+            def early_failure(label,action):
+                c=new_capture(symbol)
+                invoke(symbol,"valid",True,cursor,override=c,control=label+"_first")
+                before=c.snapshot();count=len(calls)
+                try:action(c)
+                except (RuntimeError,ValueError):pass
+                else:raise AssertionError("expected original early failure")
+                after=c.snapshot()
+                assert len(calls)==count and after.latest_observation is None and after.observations==before.observations
+                assert after.last_arrival_ordinal==before.last_arrival_ordinal and after.last_status=="SOURCE_REQUEST_UNQUALIFIED"
+                product_controls[label]=after.last_status
+            def header_failure(c):
+                name="_build_headers" if market=="US" else "_headers"
+                with patch.object(api,name,side_effect=RuntimeError("fixture header failure")):
+                    if market=="US":api.get_us_intraday_1m_page(symbol,"NASDAQ",minute_capture=c)
+                    else:api.get_intraday_candles_today(symbol,start_hhmm=cursor,attempts=1,minute_capture=c)
+            early_failure("header_early",header_failure)
+            if market=="US":
+                def offline_failure(c):
+                    with patch.object(api,"_offline",True):api.get_us_intraday_1m_page(symbol,"NASDAQ",minute_capture=c)
+                early_failure("offline_or_limiter_early",offline_failure)
+                def bad_cursor(c):api.get_us_intraday_1m_page(symbol,"NASDAQ",before_key="invalid",minute_capture=c)
+                early_failure("cursor_or_symbol_early",bad_cursor)
+            else:
+                def limiter_failure(c):
+                    with patch.object(api._limiter,"wait",side_effect=RuntimeError("fixture limiter failure")):
+                        api.get_intraday_candles_today(symbol,start_hhmm=cursor,attempts=1,minute_capture=c)
+                early_failure("offline_or_limiter_early",limiter_failure)
+                def bad_symbol(c):
+                    try:api.get_intraday_candles_today(None,start_hhmm=cursor,attempts=1,minute_capture=c)
+                    except AttributeError as exc:raise RuntimeError("original bad symbol") from exc
+                early_failure("cursor_or_symbol_early",bad_symbol)
+            assert len(calls)-controls_start==24
             want=dict(attempt_cap="CAPTURE_CAPACITY",row_cap="CAPTURE_CAPACITY_OR_EMPTY",byte_cap="CAPTURE_CAPACITY",
                 scope="REQUEST_SCOPE_UNPROVEN",wrong_type="IGNORED_WRONG_TYPE",owner="REQUEST_SCOPE_ONLY",
                 clock_failure="CLOCK_UNPROVEN",capture_failure="ARRIVAL_UNQUALIFIED",oversize="ROW_UNPROVEN",
-                ticker="DIAGNOSTIC_CAPTURED",id_replay="RESPONSE_REPLAY")
+                ticker="DIAGNOSTIC_CAPTURED",id_replay="RESPONSE_REPLAY",request_change="REQUEST_CONTEXT_UNPROVEN",
+                redirect="HTTP_STATUS_UNPROVEN" if market=="US" else "ARRIVAL_UNQUALIFIED",clock_type="NATIVE_CLOCK_UNPROVEN",
+                clock_regression="CLOCK_UNPROVEN",client_reuse="CLIENT_INSTANCE_UNPROVEN",
+                header_early="SOURCE_REQUEST_UNQUALIFIED",offline_or_limiter_early="SOURCE_REQUEST_UNQUALIFIED",
+                cursor_or_symbol_early="SOURCE_REQUEST_UNQUALIFIED")
             for k,value in want.items():assert product_controls[k]==value,(k,product_controls)
         else:
             assert len(calls)==controls_start and not any(source_kwargs)
             for probe in disabled_probes:probe.assert_not_called()
-    assert len(limits)==len(calls)==len(source_kwargs)
+    assert len(source_kwargs)==len(calls)
+    assert len(limits)==len(calls)+(1 if PRODUCT_ARM=="opt" and market=="KR" else 0) # original limiter before header failure
     assert all(r.digest==sha256(r.raw_json.encode()).hexdigest() for a in cap.arrivals for r in a.rows)
     return dict(market=market,n=N,base=base,performance=perf_counts,timing=timings,
                 product_controls=product_controls,actual_total_fake_gets=len(calls),extra_gets=0,
