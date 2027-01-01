@@ -295,6 +295,11 @@ class IsolatedSettlementInbox:
             evidence.c.broker_order_no==obs.broker_order_no,evidence.c.confirmed_cumulative_qty==obs.cumulative_qty,
             evidence.c.evidence_type=="KIS_ORDER_CUMULATIVE_ACTUAL",
             *(applications.c[f]==getattr(obs,f) for f in scope_fields),*(evidence.c[f]==getattr(obs,f) for f in scope_fields)]
+        claim_params={}
+        if kr:
+            from .kr_current_receive_claim import eligible,claim_for_observation,parameters
+            if not eligible(identity,obs,True):return False
+            claim_params=parameters(identity,physical["symbol"],attempt_id,obs)
         if not kr:
             from .original_ack_identity import original_ack_aliases
             aliases=original_ack_aliases(obs.market,obs.broker_order_no)
@@ -307,7 +312,14 @@ class IsolatedSettlementInbox:
             where.extend([evidence.c.evidence_digest==obs.evidence_digest,
                 evidence.c.execution_price==obs.execution_price,evidence.c.execution_qty.is_(None)])
         with self.engine.connect() as conn:
-            row=conn.execute(sa.select(rr.c.body,rr.c.native_kr_book_proof).select_from(src).where(*where)).mappings().one_or_none()
+            stmt=sa.select(rr.c.body,rr.c.native_kr_book_proof).select_from(src).where(*where)
+            if kr:
+                # The common exact single attempt has no other action attempt
+                # at all. The full rare retry proof reads fresh on a miss.
+                row=conn.execute(stmt.where(claim_for_observation(g,single_only=True)),claim_params).mappings().one_or_none()
+                if row is None:
+                    row=conn.execute(stmt.where(claim_for_observation(g)),claim_params).mappings().one_or_none()
+            else:row=conn.execute(stmt).mappings().one_or_none()
         if row is None:return False
         if row["body"]!=body:
             raise SettlementConflict("ISOLATED_RECEIPT_DIGEST_CONFLICT")
@@ -334,8 +346,18 @@ class IsolatedSettlementInbox:
         elif not _skip_us_exact_replay and self._exact_terminal_us_standard_replay(identity,physical,attempt_id,observation,body,digest):return digest
         with self.engine.begin() as conn:
             self._locked_scope(conn,physical,identity.trading_epoch_id)
-            self._check_observation(conn,identity,physical,attempt_id,observation,receiving=True,native_proof=_native_kr_book_proof,body=body)
+            reservation=self._check_observation(conn,identity,physical,attempt_id,observation,receiving=True,native_proof=_native_kr_book_proof,body=body)
             row=conn.execute(sa.select(self.g.receipts).where(self.g.receipts.c.digest==digest)).mappings().one_or_none()
+            if row is not None and row["state"]=="APPLIED" and row["body"]==body:
+                from .kr_current_receive_claim import current_kind,eligible,current_claim_under_writer
+                # Only an exact current/higher native KR PB1 watermark is
+                # a candidate current claim certificate. Previously APPLIED
+                # lower watermarks and APPLIED drain retain historical audit.
+                if (current_kind(identity,observation) and reservation["filled"]<=observation.cumulative_qty
+                        and (not eligible(identity,observation,authoritative_fill)
+                        or not current_claim_under_writer(conn,self.g,identity=identity,symbol=symbol,
+                            attempt_id=attempt_id,obs=observation))):
+                    raise SettlementConflict("KR_CURRENT_NATIVE_RECEIVE_CLAIM_UNPROVEN")
             if row is None:
                 conn.execute(self.g.receipts.insert().values(**physical,attempt_id=attempt_id,digest=digest,body=body,state="PENDING",
                     native_kr_book_proof=_native_kr_book_proof))
