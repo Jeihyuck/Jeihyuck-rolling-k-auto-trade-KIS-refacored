@@ -1,0 +1,154 @@
+name: V4 KR BUY combined lower and wrapper validation
+on:
+  push:
+    branches: ["validation-cc-v4-kr-buy-combined-replay-0101"]
+permissions:
+  contents: read
+jobs:
+  native-kr-buy-drain:
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [0,1]
+        load: [5,10,15]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+
+      - name: Exact unchanged predecessor and candidate product
+        run: |
+          set -euo pipefail
+          BASE=d232515e7375610fc4e94e9bcbdd788dbb818827
+          git merge-base --is-ancestor "$BASE" HEAD
+          test "$(git diff --name-only "$BASE" HEAD -- trader migrations | wc -l)" = 2
+          test "$(git rev-parse HEAD:trader/compact_core_v4/buy_settlement_inbox.py)" = "$(git rev-parse 82687d64e18999683032d5c3b3f499c787573f41:trader/compact_core_v4/buy_settlement_inbox.py)"
+          test "$(git rev-parse HEAD:trader/compact_core_v4/kr_receipt_runtime.py)" = "$(git rev-parse fe280eb7c4c834ad1e77d74970633f0122668634:trader/compact_core_v4/kr_receipt_runtime.py)"
+          for f in trader/compact_core_v4/kr_buy_native_amount.py tests/compact_core_v4_db/test_kr_session_runtime.py tests/compact_core_v4_db/test_kr_infinite_add.py tests/compact_core_v4_db/run_isolated.py; do
+            test "$(git rev-parse HEAD:"$f")" = "$(git rev-parse "$BASE":"$f")"
+          done
+          git worktree add --detach "$RUNNER_TEMP/kr-buy-old" "$BASE"
+          git worktree add --detach "$RUNNER_TEMP/kr-buy-lower" 82687d64e18999683032d5c3b3f499c787573f41
+          cp tests/compact_core_v4_db/test_kr_buy_drain_projection.py "$RUNNER_TEMP/kr-buy-old/tests/compact_core_v4_db/"
+          cp tests/compact_core_v4_db/test_kr_buy_drain_projection.py "$RUNNER_TEMP/kr-buy-lower/tests/compact_core_v4_db/"
+          git -C "$RUNNER_TEMP/kr-buy-lower" diff --exit-code HEAD -- trader migrations
+          git -C "$RUNNER_TEMP/kr-buy-old" diff --exit-code HEAD -- trader migrations
+      - name: Actual same source old and new native receipt lifecycle
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/kr-buy-drain-run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          if os.environ["CC_V4_ISOLATED_PG"]=="1":
+              import sqlalchemy as sa
+              engine=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              with engine.connect() as c:
+                  name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+                  assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                  ip=ipaddress.IPv4Address(addr)
+                  assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+                  assert c.execute(sa.text("select count(*) from information_schema.tables where table_schema='public'")).scalar_one()==0
+              engine.dispose()
+          from test_kr_buy_drain_projection import KRBuyDrainCost
+          if os.environ["CC_V4_KR_BUY_DRAIN_MODE"]=="cost":
+              tests=[KRBuyDrainCost("test_native_buy_pending_and_repeated_receipt_load")]
+          else:
+              from test_kr_infinite_add import KRInfiniteAdd
+              tests=[KRBuyDrainCost("test_original_link_corruptions_and_live_pending_reread"),KRBuyDrainCost("test_exact_closed_query_fresh_bind_and_db_state")]
+              if os.environ["CC_V4_KR_BUY_DRAIN_LOAD"]=="5":
+                  tests.append(KRInfiniteAdd("test_native_add_partial_and_final_update_unit_once_atomically"))
+          r=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(tests))
+          assert r.testsRun==len(tests) and not r.skipped and r.wasSuccessful()
+          PY
+          run_arm () {
+            ARM=$1; MODE=$2; DIRECTORY="$GITHUB_WORKSPACE"
+            if [ "$ARM" = old ];then DIRECTORY="$RUNNER_TEMP/kr-buy-old";fi
+            if [ "$ARM" = lower ];then DIRECTORY="$RUNNER_TEMP/kr-buy-lower";fi
+            (
+              cd "$DIRECTORY"
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="${{ matrix.pg }}" V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_KR_BUY_DRAIN_LOAD="${{ matrix.load }}" CC_V4_KR_BUY_DRAIN_MODE="$MODE" python -B "$RUNNER_TEMP/kr-buy-drain-run.py"
+            )
+          }
+          run_arm old fences
+          run_arm lower fences
+          run_arm combined fences
+          # Balanced order: every arm occupies each slot once; vary starting
+          # order by load; no warm-pair deletion beyond original 2 samples.
+          for rep in 1 2 3;do
+            case $(( (rep + ${{ matrix.load }} / 5) % 3 )) in
+              0) ARMS="old lower combined";;
+              1) ARMS="lower combined old";;
+              2) ARMS="combined old lower";;
+            esac
+            for arm in $ARMS;do run_arm "$arm" cost | tee "$RUNNER_TEMP/kr-buy-$arm-$rep.log";done
+          done
+          python - "$RUNNER_TEMP" "${{ matrix.load }}" "${{ matrix.pg }}" <<'PY'
+          import ast,sys,math,statistics
+          from pathlib import Path
+          root=Path(sys.argv[1]);n=int(sys.argv[2]);pg=int(sys.argv[3])
+          def read(arm,rep):
+              rows=[ast.literal_eval(x.split("V4_KR_BUY_DRAIN_COST ",1)[1]) for x in (root/f"kr-buy-{arm}-{rep}.log").read_text().splitlines() if x.startswith("V4_KR_BUY_DRAIN_COST ")]
+              assert len(rows)==1 and rows[0]["n"]==n and rows[0]["orders"]==1 and rows[0]["duplicate"]==0
+              return rows[0]
+          phases=("partial_replay","full_before","terminal_replay")
+          arms={arm:[read(arm,r) for r in (1,2,3)] for arm in ("old","lower","combined")}
+          for a,b,c in zip(arms["old"],arms["lower"],arms["combined"]):
+              for phase in ("partial_apply","full_apply"):
+                  assert a[phase]["wrapper_sql"]==b[phase]["wrapper_sql"]==2 and c[phase]["wrapper_sql"]==1
+                  assert a[phase]["sql"]==b[phase]["sql"]==c[phase]["sql"]+1
+                  assert a[phase]["writes"]==b[phase]["writes"]==c[phase]["writes"] and a[phase]["locked"]==b[phase]["locked"]==c[phase]["locked"]
+              for phase in phases:
+                  assert a[phase]["samples"]==b[phase]["samples"]==c[phase]["samples"]==30
+                  assert a[phase]["wrapper_sql"]==b[phase]["wrapper_sql"]==60 and c[phase]["wrapper_sql"]==30
+                  assert a[phase]["sql"]==b[phase]["sql"]==c[phase]["sql"]+30
+                  assert a[phase]["writes"]==b[phase]["writes"]==c[phase]["writes"] and a[phase]["locked"]==b[phase]["locked"]==c[phase]["locked"]
+          def stats(rows,selected):
+              xs=sorted(x for r in rows for phase in selected for x in r[phase]["samples_ms"])
+              assert len(xs)==90*len(selected) and all(math.isfinite(x) and x>0 for x in xs)
+              return dict(mean=statistics.mean(xs),p50=statistics.median(xs),p95=xs[math.ceil(.95*len(xs))-1],max=xs[-1],
+                          sql=sum(r[p]["sql"] for r in rows for p in selected),wrapper_sql=sum(r[p]["wrapper_sql"] for r in rows for p in selected),
+                          writes=sum(r[p]["writes"] for r in rows for p in selected),locked=sum(r[p]["locked"] for r in rows for p in selected))
+          gates=[]
+          for selected in (("partial_replay",),("full_before",),("terminal_replay",),phases):
+              a,b,c=(stats(arms[key],selected) for key in ("old","lower","combined"))
+              old_ok=c["mean"]<=a["mean"] and c["p95"]<=a["p95"]
+              inc_ok=c["mean"]<=b["mean"] and c["p95"]<=b["p95"]
+              gates.append(old_ok and inc_ok)
+              print("V4_KR_BUY_COMBINED_PAIRED",dict(n=n,pg=pg,phase=selected,old=a,lower=b,combined=c,
+                    baseline_mean_pct=(c["mean"]/a["mean"]-1)*100,baseline_p95_pct=(c["p95"]/a["p95"]-1)*100,
+                    incremental_mean_pct=(c["mean"]/b["mean"]-1)*100,incremental_p95_pct=(c["p95"]/b["p95"]-1)*100,
+                    gate=old_ok and inc_ok))
+          print("V4_KR_BUY_COMBINED_PERFORMANCE",dict(n=n,pg=pg,strict=all(gates),gates=gates))
+          # Actual native PG incremental mean and P95 must both improve at
+          # every phase and aggregate. No exclusions/waivers. SQLite reported
+          # separately, with exact safety and query-count assertions above.
+          if pg:assert all(gates)
+          PY
+      - name: Full existing isolated regression (no gate changes)
+        if: ${{ always() && matrix.load == 5 }}
+        run: |
+          set -euo pipefail
+          LOG="$RUNNER_TEMP/kr-buy-drain-full.log"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="${{ matrix.pg }}" V4_DISPOSABLE_CI_SCHEMA=1 python tests/compact_core_v4_db/run_isolated.py > "$LOG" 2>&1 || { tail -180 "$LOG"; exit 1; }
+          tail -45 "$LOG"

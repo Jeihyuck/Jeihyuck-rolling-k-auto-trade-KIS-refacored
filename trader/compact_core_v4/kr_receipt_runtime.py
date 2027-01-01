@@ -35,6 +35,7 @@ class IsolatedKRReceiptRuntime:
         self.lane_key=decision_inbox.key(scope,Lane.PB1_PROTECTION)
         self.infinite_key=decision_inbox.key(scope,Lane.INFINITE_PROTECTION)
         self._sell_receipt_projection=self._build_sell_receipt_projection()
+        self._buy_receipt_projection=self._build_buy_receipt_projection() if buy_outcomes is not None else None
 
     def discover_pending(self, *, cursor=None, attempt_limit=4, receipt_limit=32,
                          current_only=False):
@@ -101,7 +102,7 @@ class IsolatedKRReceiptRuntime:
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError) as exc:
             raise SettlementConflict("KR_RECEIPT_NATIVE_INTENT_UNPROVEN") from exc
 
-    def _linked_buy(self,*,identity,symbol,attempt_id,client_key):
+    def _buy_scope(self,*,identity,symbol,attempt_id,client_key):
         infinite=(isinstance(identity,SemanticActionIdentity) and identity.strategy_owner=="KR_INFINITE"
                   and symbol=="122630" and identity.action.startswith("BUY:KR_INFINITE:UNIT:"))
         if (self.buy_outcomes is None or not isinstance(identity,SemanticActionIdentity)
@@ -109,6 +110,10 @@ class IsolatedKRReceiptRuntime:
                 or identity.trading_epoch_id!=self.scope.epoch or identity.trade_date!=self.scope.trading_date
                 or not (infinite or identity.strategy_owner=="PB1" and symbol!="122630")):
             raise SettlementConflict("KR_BUY_RECEIPT_SCOPE_UNPROVEN")
+        return infinite
+
+    def _linked_buy(self,*,identity,symbol,attempt_id,client_key):
+        infinite=self._buy_scope(identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key)
         o,r,j,e=self.buy_outcomes,self.buy.buy.reserved,self.g.dispatch_journal,self.events
         stmt=sa.select(o,j.c.kr_native_intent,j.c.token_digest,r.c.native_infinite_buy_proof).select_from(
             o.join(r,o.c.attempt_id==r.c.attempt_id).join(j,j.c.attempt_id==r.c.attempt_id)
@@ -120,6 +125,10 @@ class IsolatedKRReceiptRuntime:
             j.c.status.in_(("POSSIBLE_SEND","FAKE_ACK_LOST","FAKE_ACK_OBSERVED")),e.c.state=="DONE",
             e.c.digest==o.c.digest,e.c.lane_key==(self.infinite_key if infinite else self.entry_key),e.c.symbol==symbol)
         with self.engine.connect() as c:row=c.execute(stmt).mappings().one_or_none()
+        return self._validate_buy_link(row,identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key,infinite=infinite)
+
+    @staticmethod
+    def _validate_buy_link(row,*,identity,symbol,attempt_id,client_key,infinite):
         try:
             if infinite:
                 from .kr_infinite_add import freeze_infinite_buy_intent
@@ -156,10 +165,44 @@ class IsolatedKRReceiptRuntime:
         return self.buy.receive(identity=identity,symbol=symbol,attempt_id=attempt_id,observation=obs,
             authoritative_fill=True,_native_kr_book_proof=proof)
 
-    def drain_buy(self,digest,*,lock_timeout_ms=None):
+    def _build_buy_receipt_projection(self):
+        """One fresh ordinary BUY wrapper snapshot. The lower inbox is unchanged."""
+        f,o,r,j,e=self.g.receipts,self.buy_outcomes,self.buy.buy.reserved,self.g.dispatch_journal,self.events
+        src=(f.outerjoin(o,sa.and_(o.c.attempt_id==f.c.attempt_id,f.c.symbol!="122630"))
+            .outerjoin(r,sa.and_(r.c.attempt_id==o.c.attempt_id,r.c.action_key==o.c.action_key,
+                r.c.client_key==o.c.client_key,r.c.market==f.c.market,r.c.account==f.c.account,
+                r.c.symbol==f.c.symbol,r.c.native_kr_order_required.is_(True),
+                o.c.qty==r.c.qty,o.c.price_micros==r.c.price_micros))
+            .outerjoin(j,sa.and_(j.c.attempt_id==r.c.attempt_id,j.c.action_key==r.c.action_key,
+                j.c.writer_term==r.c.writer_term,j.c.status.in_(("POSSIBLE_SEND","FAKE_ACK_LOST","FAKE_ACK_OBSERVED"))))
+            .outerjoin(e,sa.and_(e.c.identity==o.c.identity,e.c.state=="DONE",e.c.digest==o.c.digest,
+                e.c.symbol==f.c.symbol,e.c.lane_key==self.entry_key)))
+        return sa.select(f,o.c.identity,o.c.digest,o.c.qty,o.c.price_micros,o.c.native_evidence,
+            o.c.native_kr_buy_proof,o.c.native_kr_buy_digest,o.c.action_key,o.c.client_key,r.c.attempt_id,r.c.native_infinite_buy_proof,
+            j.c.attempt_id,j.c.kr_native_intent,j.c.token_digest,e.c.identity).select_from(src).where(
+                f.c.digest==sa.bindparam("receipt_digest"),f.c.market=="KR",f.c.account==self.account)
+
+    def _read_buy_receipt_projection(self,digest):
+        f=self.g.receipts
+        if self._buy_receipt_projection is None:
+            with self.engine.connect() as c:
+                row=c.execute(sa.select(f).where(f.c.digest==digest,f.c.market=="KR",
+                    f.c.account==self.account)).mappings().one_or_none()
+            return row,None
+        o,r,j,e=self.buy_outcomes,self.buy.buy.reserved,self.g.dispatch_journal,self.events
         with self.engine.connect() as c:
-            row=c.execute(sa.select(self.g.receipts).where(self.g.receipts.c.digest==digest,
-                self.g.receipts.c.market=="KR",self.g.receipts.c.account==self.account)).mappings().one_or_none()
+            row=c.execute(self._buy_receipt_projection,{"receipt_digest":digest}).mappings().one_or_none()
+        if row is None:return None,None
+        receipt={col.name:row[col] for col in f.c}
+        if any(row[col] is None for col in (o.c.identity,r.c.attempt_id,j.c.attempt_id,e.c.identity)):
+            return receipt,None
+        link={col.name:row[col] for col in (o.c.identity,o.c.digest,o.c.qty,o.c.price_micros,o.c.native_evidence,
+            o.c.native_kr_buy_proof,o.c.native_kr_buy_digest,o.c.action_key,o.c.client_key,r.c.native_infinite_buy_proof,
+            j.c.kr_native_intent,j.c.token_digest)}
+        return receipt,link
+
+    def drain_buy(self,digest,*,lock_timeout_ms=None):
+        row,link=self._read_buy_receipt_projection(digest)
         try:
             body=row["body"];d=dict(body["identity"]);d["trade_date"]=date.fromisoformat(d["trade_date"])
             identity=SemanticActionIdentity(**d);obs=body["observation"]
@@ -169,7 +212,17 @@ class IsolatedKRReceiptRuntime:
                 raise ValueError("native exact BUY receipt required")
         except (KeyError,TypeError,ValueError,AttributeError) as exc:
             raise SettlementConflict("KR_BUY_RECEIPT_DIGEST_SCOPE_UNPROVEN") from exc
-        self._linked_buy(identity=identity,symbol=row["symbol"],attempt_id=row["attempt_id"],client_key=obs["client_order_key"])
+        if identity.strategy_owner!="PB1" or self._buy_receipt_projection is None:
+            # Dedicated/inapplicable paths retain their original separate link lookup.
+            self._linked_buy(identity=identity,symbol=row["symbol"],attempt_id=row["attempt_id"],client_key=obs["client_order_key"])
+        else:
+            infinite=self._buy_scope(identity=identity,symbol=row["symbol"],attempt_id=row["attempt_id"],client_key=obs["client_order_key"])
+            if (link is None or link["action_key"]!=identity.action_key or link["client_key"]!=obs["client_order_key"]):
+                raise SettlementConflict("KR_BUY_RECEIPT_NATIVE_INTENT_UNPROVEN")
+            self._validate_buy_link(link,identity=identity,symbol=row["symbol"],attempt_id=row["attempt_id"],
+                client_key=obs["client_order_key"],infinite=infinite)
+        # The lower inbox always rereads the receipt and revalidates its own
+        # original locks/native amount/economics; never pass a projected row.
         return self.buy.drain(digest,lock_timeout_ms=lock_timeout_ms)
 
     def bind_sell_ack(self,*,identity,symbol,attempt_id,client_key,receipt):
