@@ -1,0 +1,101 @@
+name: KR shared full native book repeated proof baseline (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-kr-shared-native-full-book-baseline-0102"]
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact approved native source and previous actual fixtures
+        run: |
+          set -euo pipefail
+          git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts
+          test "$(git hash-object trader/compact_core_v4/kr_receipt_runtime.py)" = fadbf107e8a5cffeff230a01e9f10c737a34b37a
+          test "$(git hash-object trader/compact_core_v4/kr_sell_native_amount.py)" = 02d9efbdfc3b3914d12223eba3d68bac3478a8ba
+          test "$(git hash-object trader/compact_core_v4/kr_buy_native_amount.py)" = 45c7bfc45337b31c2362f8ef4870eb2312138270
+          test "$(git hash-object validation/test_native_final_send_profile.py)" = 90aa7331a578ca20dbea62876c0f1ec60f3ffc3f
+          test "$(git hash-object validation/validation_native_writer_blocked_transport.py)" = 021a0b8e5e41aa085eea0c52ef83d91765f04f87
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Same current native orders across all predeclared full-book history cohorts
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/profile-run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.IPv4Address(addr)
+                      assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          from itertools import permutations
+          from test_kr_shared_native_full_book_baseline_0102 import SellBook,BuyBook
+          orders=list(permutations((0,100,1000)))+[(0,100,1000)]
+          for slot,extras in enumerate(orders):
+              for extra in extras:
+                  os.environ.update(KR_BOOK_NOISE=str(extra),KR_BOOK_SLOT=str(slot))
+                  reset_disposable()
+                  result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([SellBook("test_raw_shared_book")]))
+                  assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          if os.environ["CC_V4_SEND_BLOCK_LOAD"]=="5":
+              for extra in (0,100,1000):
+                  os.environ.update(KR_BOOK_NOISE=str(extra),KR_BOOK_SLOT="6")
+                  reset_disposable()
+                  result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([BuyBook("test_raw_buy_book")]))
+                  assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          PY
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/validation" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_SEND_BLOCK_LOAD="${{ matrix.load }}" python -B "$RUNNER_TEMP/profile-run.py" | tee "$RUNNER_TEMP/shared.log"
+          python - "$RUNNER_TEMP/shared.log" "${{ matrix.load }}" <<'PY'
+          import json,statistics,sys
+          rows=[json.loads(x.split("KR_SHARED_BOOK_BASELINE ",1)[1]) for x in open(sys.argv[1]) if "KR_SHARED_BOOK_BASELINE {" in x]
+          buys=[json.loads(x.split("KR_SHARED_BUY_BOOK_BASELINE ",1)[1]) for x in open(sys.argv[1]) if "KR_SHARED_BUY_BOOK_BASELINE {" in x]
+          n=int(sys.argv[2]);assert len(rows)==21 and len(buys)==(3 if n==5 else 0)
+          assert all(r["n"]==r["fake"]==n and r["duplicate"]==0 and r["qty"]==10*n and r["gross"]==940*n and r["receipts"]==r["evidence"]==2*n for r in rows)
+          result={}
+          for extra in (0,100,1000):
+              plain=[r for r in rows if r["extra"]==extra and not r["instrumented"]];profile=[r for r in rows if r["extra"]==extra and r["instrumented"]]
+              assert {r["slot"] for r in plain}==set(range(6)) and len(profile)==1 and profile[0]["faults"]==6
+              ks=("partial_receive","partial_repeat_receive","full_receive","full_repeat_receive","late_partial_receive")
+              def sums(r,phases):return sum(x[0] for p in phases for x in r["trace"]["elapsed"][p])
+              result[extra]={"whole":{"mean":statistics.mean(r["whole_ms"] for r in plain),"p95":max(r["whole_ms"] for r in plain),"raw":[r["whole_ms"] for r in plain]},
+                  "receipt":{"mean":statistics.mean(r["receipt_ms"] for r in plain),"p95":max(r["receipt_ms"] for r in plain),"raw":[r["receipt_ms"] for r in plain]},
+                  "receive":{"mean":statistics.mean(sums(r,ks) for r in plain),"p95":max(sums(r,ks) for r in plain),"raw":[sums(r,ks) for r in plain]},
+                  "profile_full_hash_sum":sum(x[0] for k in ks for x in profile[0]["trace"]["full_hash_ms"][k]),
+                  "profile_order_no_calls":{k:profile[0]["trace"]["calls"][k] for k in ks},
+                  "plain_receive_sql":[sum(r["trace"]["sql"][k]["sql"] for k in ks) for r in plain]}
+          print("KR_SHARED_BOOK_COST "+json.dumps(dict(n=n,result=result,buy_controls=len(buys))),flush=True)
+          PY
