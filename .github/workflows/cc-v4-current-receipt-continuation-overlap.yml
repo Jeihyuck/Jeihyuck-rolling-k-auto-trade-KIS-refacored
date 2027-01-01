@@ -1,0 +1,118 @@
+name: Native receipt continuation new-window overlap evidence
+on:
+  push:
+    branches: ["validation-cc-v4-current-receipt-continuation-overlap-0101"]
+permissions:
+  contents: read
+jobs:
+  baseline:
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Exact actual approved source and actual isolated source fixtures
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests)" = trader/compact_core_v4/recovery_cadence.py
+          git diff --exit-code 45821fa54f297352533f01c9bef68f5111df517d HEAD -- trader migrations tests validation/test_current_receipt_burst_continuation.py
+          test "$(git rev-parse HEAD:validation/validation_native_writer_blocked_transport.py)" = "$(git rev-parse 323ef045a3102b7bd4db949bc2d066879e56e271:tests/compact_core_v4_db/validation_native_writer_blocked_transport.py)"
+          test "$(git rev-parse HEAD:validation/test_native_final_send_profile.py)" = 90aa7331a578ca20dbea62876c0f1ec60f3ffc3f
+      - name: Predeclared identical wall-offset current and sibling concurrency (3 alternating pairs)
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/old" f128d23fc7a48d1f5a4cf8191dd8df6ae662e94a
+          cp validation/test_current_receipt_burst_continuation.py validation/test_current_receipt_continuation_overlap.py "$RUNNER_TEMP/old/validation/"
+          git -C "$RUNNER_TEMP/old" diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests
+          cat > "$RUNNER_TEMP/profile-run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.IPv4Address(addr)
+                      assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          from test_current_receipt_continuation_overlap import ContinuationOverlap
+          for name in ("test_kr_normal_overlap","test_us_normal_overlap","test_kr_locked_overlap","test_us_locked_overlap"):
+              reset_disposable()
+              result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([ContinuationOverlap(name)]))
+              assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          PY
+          root="$PWD"
+          run_arm(){
+            arm="$1";rep="$2";dir="$root"
+            if [ "$arm" = old ];then dir="$RUNNER_TEMP/old";fi
+            (cd "$dir" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$dir:$dir/tests/compact_core_v4_db:$dir/validation" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_SEND_BLOCK_LOAD="${{ matrix.load }}" CC_V4_BURST_ARM="$arm" python -B "$RUNNER_TEMP/profile-run.py") | tee "$RUNNER_TEMP/overlap-$rep-$arm.log"
+          }
+          for rep in 1 2 3;do
+            if [ "$rep" = 2 ];then order="candidate old";else order="old candidate";fi
+            for arm in $order;do run_arm "$arm" "$rep";done
+          done
+          python - "$RUNNER_TEMP" "${{ matrix.load }}" <<'PY'
+          import ast,sys,math,statistics
+          from pathlib import Path
+          p=Path(sys.argv[1]);n=int(sys.argv[2]);groups={};fail=[]
+          for arm in ("old","candidate"):
+              rows=[]
+              for k in range(1,4):
+                  x=[ast.literal_eval(l.split("CURRENT_CONTINUATION_OVERLAP ",1)[1]) for l in (p/f"overlap-{k}-{arm}.log").read_text().splitlines() if l.startswith("CURRENT_CONTINUATION_OVERLAP ")]
+                  assert len(x)==4 and {(r["market"],r["controlled"]) for r in x}=={(m,c) for m in ("KR","US") for c in (False,True)}
+                  assert all(r["arm"]==arm and r["n"]==n and r["orders"]==n+1 and r["settled_qty"]==10*(n+1) and r["duplicate"]==0 and r["historical_rows_unchanged"] for r in x)
+                  assert all(r["current_status"]==("RAN" if arm=="candidate" else "NOT_DUE") for r in x)
+                  assert all(r["actual_sibling_writer_block"]==(r["controlled"] and arm=="candidate") for r in x)
+                  rows.extend(x)
+              groups[arm]=rows
+          def stats(xs):
+              xs=sorted(xs);assert all(math.isfinite(x) and x>=0 for x in xs)
+              return dict(mean=statistics.mean(xs),p95=xs[math.ceil(.95*len(xs))-1],max=xs[-1],n=len(xs))
+          for market in ("KR","US"):
+              for controlled in (False,True):
+                  a,b=([r for r in groups[x] if r["market"]==market and r["controlled"]==controlled] for x in ("old","candidate"))
+                  assert len(a)==len(b)==3
+                  metrics={}
+                  for key in ("current_start_ms","sibling_start_ms","claim_ms","reserve_ms","arm_ms","dispatch_ms","quote_to_fake_ms",
+                      "quote_to_ready_receipts_ms","quote_to_final_receipt_ms","remaining_burst_ms"):
+                      x,y=stats([r[key] for r in a]),stats([r[key] for r in b])
+                      metrics[key]=[x,y]
+                      if key in ("quote_to_fake_ms","quote_to_ready_receipts_ms","quote_to_final_receipt_ms","remaining_burst_ms") and (y["mean"]>x["mean"] or y["p95"]>x["p95"]):fail.append((market,controlled,key))
+                  print("CURRENT_CONTINUATION_OVERLAP_PAIRED",dict(n=n,market=market,controlled=controlled,metrics=metrics,
+                      actual_overlap=[r["current_window_overlap"] for r in b],actual_block=[r["actual_sibling_writer_block"] for r in b],
+                      hold_old=[r["injected_hold_ms"] for r in a],hold_candidate=[r["injected_hold_ms"] for r in b],
+                      pages_old=[r["pages"] for r in a],pages_candidate=[r["pages"] for r in b]))
+          print("CURRENT_CONTINUATION_OVERLAP_STRICT",dict(n=n,failures=fail))
+          # Independent new-window evidence. Prior strict candidate failures
+          # remain unchanged; no substitute acceptance gate.
+          if fail:raise SystemExit(9)
+          PY
