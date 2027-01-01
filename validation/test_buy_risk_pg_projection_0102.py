@@ -270,8 +270,17 @@ class BuyRiskSentinelControls(RiskPreIOTests):
 from threading import Thread,Event
 from time import monotonic,sleep
 class BuyRiskWriterWait(BuyRiskSentinelControls):
+    def tearDown(self):
+        # Original lower fixture does not own settlement metadata. This
+        # isolated probe creates the exact application/evidence tables only.
+        try:applications.metadata.drop_all(self.engine,tables=[evidence,applications],checkfirst=True)
+        finally:super().tearDown()
     def test_fresh_after_actual_writer_wait(self):
         self.make()
+        applications.metadata.create_all(self.engine,tables=[evidence,applications])
+        with self.engine.connect() as db:
+            assert db.execute(sa.select(sa.func.count()).select_from(applications)).scalar_one()==0
+            assert db.execute(sa.select(sa.func.count()).select_from(evidence)).scalar_one()==0
         mode=os.environ["CC_V4_BUY_RISK_MODE"];phase=os.environ["CC_V4_BUY_RISK_PHASE"]
         assert mode in ("custody","receipt","peer") and phase in ("arm","send")
         g,b=self.g,self.buy;key=dict(market="US",account=self.account)
