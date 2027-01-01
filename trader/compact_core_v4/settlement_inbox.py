@@ -65,6 +65,24 @@ class IsolatedSettlementInbox:
         self.engine=gateway.engine
         self._cash_gate=cash_gate
         self._tqqq_stage_tables=tqqq_stage_tables
+        # Immutable SQL syntax only; the finalizer must reread the current
+        # writer and custody in the same economic transaction, after writes.
+        w,c=gateway.writer,gateway.custody
+        physical={k:sa.bindparam("final_scope_"+k,type_=c.c[k].type) for k in ("market","account","symbol")}
+        self._final_locked_scope_query=sa.select(w.c.epoch,c.c.symbol).select_from(
+            w.join(c,sa.and_(w.c.market==c.c.market,w.c.account==c.c.account))).where(
+            gateway._where(w,{k:v for k,v in physical.items() if k!="symbol"}),
+            gateway._where(c,physical)).with_for_update(of=(w,c))
+
+    def _recheck_final_locked_scope(self,conn,physical,epoch):
+        # Only called on the exact still-active transaction whose apply
+        # callback already acquired writer then custody. No lock-order change:
+        # both rows are already locked. This is a fresh post-write read, not
+        # a cached scope/custody value or permission.
+        row=conn.execute(self._final_locked_scope_query,
+            {"final_scope_"+k:v for k,v in physical.items()}).one_or_none()
+        if row is None or row.epoch!=epoch:
+            raise SettlementConflict("ISOLATED_WRITER_OR_CUSTODY_SCOPE_UNPROVEN")
 
     def _physical(self, identity, symbol):
         return dict(market=identity.market,account=identity.account_id,symbol=symbol)
@@ -365,8 +383,13 @@ class IsolatedSettlementInbox:
                     self._locked_scope(conn,physical,identity.trading_epoch_id)
                     self._check_observation(conn,identity,physical,attempt,obs,native_proof=receipt["native_kr_book_proof"],body=body)
             return receipt["state"]
+        locked_positive_apply=None
+        ordinary=(identity.market=='KR' and identity.strategy_owner=='PB1' and physical['symbol']!='122630'
+                  or identity.market=='US' and identity.strategy_owner=='US_STANDARD' and physical['symbol']!='TQQQ')
         def apply(conn, observation, decision):
+            nonlocal locked_positive_apply
             custody=self._locked_scope(conn,physical,identity.trading_epoch_id)
+            locked_tx=conn.get_transaction() if ordinary and conn.dialect.name=='postgresql' and decision.qty_delta>0 else None
             r=self._check_observation(conn,identity,physical,attempt,observation,native_proof=receipt["native_kr_book_proof"],body=body)
             if r["filled"]+decision.qty_delta!=observation.cumulative_qty or custody["holding"]<decision.qty_delta or (r["terminal"] and decision.qty_delta):
                 raise SettlementConflict("ISOLATED_FILL_DELTA_CONFLICT")
@@ -414,6 +437,8 @@ class IsolatedSettlementInbox:
             reason = (custody["uncertain_reason"] or "UNCLASSIFIED_CUSTODY_FENCE") if custody["uncertain"] else "FILL_REQUIRES_FRESH_CUSTODY"
             conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(holding=remaining,orderable=min(custody["orderable"],remaining),uncertain=True,
                        uncertain_reason=reason,revision=custody["revision"]+1))
+            if locked_tx is not None and conn.get_transaction() is locked_tx and locked_tx.is_active and conn.in_transaction():
+                locked_positive_apply=(conn,locked_tx)
         # Receipt acknowledgement now commits with native evidence, custody,
         # cash and watermark. Legacy PENDING after a former split commit can
         # still replay through the same immutable evidence key.
@@ -422,7 +447,13 @@ class IsolatedSettlementInbox:
             self._locked_scope(conn,physical,identity.trading_epoch_id)
             self._check_observation(conn,identity,physical,attempt,observation,native_proof=receipt["native_kr_book_proof"],body=body)
         def finalize(conn,observation,replayed):
-            self._locked_scope(conn,physical,identity.trading_epoch_id)
+            if (not replayed and locked_positive_apply is not None
+                    and locked_positive_apply[0] is conn
+                    and conn.get_transaction() is locked_positive_apply[1]
+                    and locked_positive_apply[1].is_active and conn.in_transaction()):
+                self._recheck_final_locked_scope(conn,physical,identity.trading_epoch_id)
+            else:
+                self._locked_scope(conn,physical,identity.trading_epoch_id)
             _finalize_receipt(conn,self.g.receipts,receipt,replayed=replayed)
         settle_atomic(self.engine,obs,apply,validate_replay=validate_replay if standard_us_numeric_receipt(
             obs.market,obs.strategy_owner,obs.broker_order_no) else None,finalize_receipt=finalize,prepare_transaction=prepare)

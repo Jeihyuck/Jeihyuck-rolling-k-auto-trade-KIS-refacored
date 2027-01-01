@@ -7,6 +7,7 @@ from collections import defaultdict,Counter
 from contextlib import ExitStack
 from time import perf_counter_ns,thread_time_ns
 from unittest.mock import patch
+import os
 import sqlalchemy as sa
 from test_native_final_send_profile import ActualProfile
 from trader.compact_core_v4.settlement_inbox import IsolatedSettlementInbox
@@ -41,17 +42,20 @@ class ReceiptProfile(ActualProfile):
                         cpu=(thread_time_ns()-cpu)/1e6,counts=dict(counts),sql_ms=sum(sql_ms)))
                     if p=="pending_apply":
                         rows=self.locked_scope[p][scope_index:]
-                        self.pending_scope_pairs.append(dict(calls=len(rows),same_conn=len({x["connection"] for x in rows})==1,sql=sum(x["sql"] for x in rows)))
+                        self.pending_scope_pairs.append(dict(calls=len(rows),same_conn=len({x["connection"] for x in rows})==1,
+                            same_tx=len({x["transaction"] for x in rows})==1 and all(x["active_tx"] for x in rows),
+                            sql=sum(x["sql"] for x in rows),lock_sql=sum(x["lock_sql"] for x in rows),kinds=[x["kind"] for x in rows]))
                     phase[0]=None
             return run
-        def scope_wrap(fn):
+        def scope_wrap(fn,kind):
             def run(owner,conn,physical,epoch):
                 p=phase[0]
-                wall=perf_counter_ns();cpu=thread_time_ns();q=counts["sql"]
+                wall=perf_counter_ns();cpu=thread_time_ns();q=counts["sql"];lq=counts["lock_sql"];txn=conn.get_transaction()
                 try:return fn(owner,conn,physical,epoch)
                 finally:
                     if p is not None:self.locked_scope[p].append(dict(wall=(perf_counter_ns()-wall)/1e6,
-                        cpu=(thread_time_ns()-cpu)/1e6,sql=counts["sql"]-q,connection=id(conn)))
+                        cpu=(thread_time_ns()-cpu)/1e6,sql=counts["sql"]-q,lock_sql=counts["lock_sql"]-lq,connection=id(conn),
+                        transaction=id(txn),active_tx=txn is not None and txn.is_active and conn.in_transaction(),kind=kind))
             return run
         cls=type(self.rt.receipts);kr=self.scope.market=="KR"
         names=(("bind_sell_ack" if kr else "bind_ack","ack"),("receive_sell" if kr else "receive","receive"),
@@ -61,7 +65,9 @@ class ReceiptProfile(ActualProfile):
         try:
             with ExitStack() as st:
                 for attr,name in names:st.enter_context(patch.object(cls,attr,wrapper(name,getattr(cls,attr))))
-                st.enter_context(patch.object(IsolatedSettlementInbox,"_locked_scope",scope_wrap(IsolatedSettlementInbox._locked_scope)))
+                st.enter_context(patch.object(IsolatedSettlementInbox,"_locked_scope",scope_wrap(IsolatedSettlementInbox._locked_scope,"ordinary_lock")))
+                if hasattr(IsolatedSettlementInbox,"_recheck_final_locked_scope"):
+                    st.enter_context(patch.object(IsolatedSettlementInbox,"_recheck_final_locked_scope",scope_wrap(IsolatedSettlementInbox._recheck_final_locked_scope,"joined_reread")))
                 super().settle(link,i)
         finally:
             sa.event.remove(self.engine,"before_cursor_execute",before);sa.event.remove(self.engine,"after_cursor_execute",after)
@@ -73,8 +79,11 @@ class ReceiptProfile(ActualProfile):
         # No APPLIED duplicate may write or acquire economic row locks.
         self.assertTrue(all(x["counts"].get("dml",0)==x["counts"].get("lock_sql",0)==0 for x in self.receipt_samples["applied_duplicate"]))
         self.assertEqual(2*n,len(self.pending_scope_pairs))
-        self.assertTrue(all(x==dict(calls=2,same_conn=True,sql=4) for x in self.pending_scope_pairs))
+        joined=os.environ.get("CC_V4_RECEIPT_JOIN_EXPECT")=="1"
+        expect=dict(calls=2,same_conn=True,same_tx=True,sql=3 if joined else 4,lock_sql=3 if joined else 4,
+            kinds=["ordinary_lock","joined_reread" if joined else "ordinary_lock"])
+        self.assertTrue(all(x==expect for x in self.pending_scope_pairs),self.pending_scope_pairs)
         print("NATIVE_RECEIPT_PHASE_PROFILE",dict(market=self.scope.market,n=n,pending_scope_pairs=self.pending_scope_pairs,
-            phases=dict(self.receipt_samples),locked_scope={p:[{k:v for k,v in x.items() if k!="connection"} for x in vals] for p,vals in self.locked_scope.items()}),flush=True)
+            phases=dict(self.receipt_samples),locked_scope={p:[{k:v for k,v in x.items() if k not in ("connection","transaction")} for x in vals] for p,vals in self.locked_scope.items()}),flush=True)
     def test_kr_receipt_profile(self):self.run_profile("KR")
     def test_us_receipt_profile(self):self.run_profile("US")
