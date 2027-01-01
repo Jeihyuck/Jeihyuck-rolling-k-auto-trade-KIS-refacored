@@ -79,7 +79,7 @@ def _not_secondary_stage(record, meta):
     )
 
 
-def native_identity(row, trade_date):
+def native_identity(row, trade_date, *, allow_secondary=False):
     """Exact, full cumulative receipt; omitted remaining is not manufactured.
 
     KIS can omit remaining_qty even when requested==cumulative. This only
@@ -98,7 +98,7 @@ def native_identity(row, trade_date):
             or str(row.get("side") or "").upper() != "SELL"
             or str(row.get("status") or "").upper() in
                 {"CANCELLED", "CANCELED", "REJECTED", "FAILED", "EXPIRED", "PARTIALLY_FILLED", "OPEN"}
-            or not _not_secondary_stage(row, m)):
+            or (not allow_secondary and not _not_secondary_stage(row, m))):
         return None
     no = str(row.get("order_no") or "")
     sym = str(row.get("symbol") or "").upper()
@@ -306,21 +306,25 @@ def capture_after_atomic_settlement(conn, *, scope, action_key, price, order_met
     canonical economic settlement or turn a failed write into success.
     """
     captured = _capture.get()
-    if captured is None or not isinstance(scope, USCompletedFillScope):
+    from trader.us.execution.stage4_non_tp_fill_witness import (NonTpTerminalScope, classify_order, enabled, valid_economic_snapshot)
+    generic = isinstance(scope, NonTpTerminalScope)
+    if captured is None or not (isinstance(scope, USCompletedFillScope) or (generic and enabled())):
         return
-    if not action_key or not _not_secondary_stage({}, order_meta):
+    if (not action_key or (generic and classify_order({}, order_meta) != scope.kind)
+            or (not generic and not _not_secondary_stage({}, order_meta))):
         return
     try:
         with conn.begin_nested():
             px = _price(price)
             row = _read(conn, [(scope, action_key, px)]).get(scope.client_order_key)
-            if row and _valid(row["proof"], scope, action_key, px):
+            validator = valid_economic_snapshot if generic else _valid
+            if row and validator(row["proof"], scope, action_key, px):
                 captured.append(TerminalReceiptWitness(scope, action_key, str(px), row["digest"]))
     except Exception as exc:
         logger.warning("[US_STAGE4][TERMINAL_CAPTURE_UNAVAILABLE] type=%s", type(exc).__name__)
 
 
-def _eligible_rows(rows, trade_date):
+def _eligible_rows(rows, trade_date, *, allow_secondary=False):
     """A duplicate/unknown broker alias must not disappear in selective replay."""
     if not rows or len(rows) > 64:
         return {}
@@ -337,13 +341,21 @@ def _eligible_rows(rows, trade_date):
         counts[alias[index]] = counts.get(alias[index], 0) + 1
     return {index: ident for index, row in enumerate(rows)
             if counts[alias[index]] == 1
-            and (ident := native_identity(row, trade_date)) is not None}
+            and (ident := native_identity(row, trade_date, allow_secondary=allow_secondary)) is not None}
+
+
+def _compatible_native(witness, row, trade_date):
+    from trader.us.execution.stage4_non_tp_fill_witness import NonTpTerminalScope, source_compatible
+    generic = isinstance(witness.scope, NonTpTerminalScope)
+    return (native_identity(row, trade_date, allow_secondary=generic) is not None
+            and (not generic or source_compatible(witness.scope, row)))
 
 
 def match_capture(captured, rows, trade_date):
     """Bind each atomically committed DB witness to its original native row."""
     from trader.us.execution.stage4_fill_memo import fills_digest
-    candidates = _eligible_rows(rows, trade_date)
+    from trader.us.execution.stage4_non_tp_fill_witness import NonTpTerminalScope
+    candidates = _eligible_rows(rows, trade_date, allow_secondary=any(isinstance(w.scope, NonTpTerminalScope) for w in captured))
     if not candidates or not captured:
         return ()
     try:
@@ -352,7 +364,8 @@ def match_capture(captured, rows, trade_date):
         if len(by_identity) != len(captured):
             return ()
         return tuple(replace(by_identity[ident], receipt_digest=fills_digest([rows[index]]))
-                     for index, ident in candidates.items() if ident in by_identity)
+                     for index, ident in candidates.items() if ident in by_identity
+                     and _compatible_native(by_identity[ident], rows[index], trade_date))
     except (ValueError, TypeError, InvalidOperation):
         return ()
 
@@ -381,7 +394,8 @@ def verify_current_receipts(witnesses, rows, *, trade_date, scope):
                    or w.scope.account_id != scope.get("account_id")
                    or w.scope.trading_epoch_id != scope.get("trading_epoch_id") for w in witnesses)):
         return {}
-    candidates = _eligible_rows(rows, trade_date)
+    from trader.us.execution.stage4_non_tp_fill_witness import NonTpTerminalScope
+    candidates = _eligible_rows(rows, trade_date, allow_secondary=any(isinstance(w.scope, NonTpTerminalScope) for w in witnesses))
     if not candidates:
         return {}
     aliases = {(str(row["symbol"]).upper(), normalize_us_order_no(row["order_no"]))
@@ -392,7 +406,8 @@ def verify_current_receipts(witnesses, rows, *, trade_date, scope):
         by_identity = {(w.scope.symbol, w.scope.broker_order_no, w.scope.quantity,
                         _price(w.price)): w for w in witnesses}
         matched = {index: by_identity[ident] for index, ident in candidates.items()
-                   if ident in by_identity and by_identity[ident].receipt_digest == fills_digest([rows[index]])}
+                   if ident in by_identity and by_identity[ident].receipt_digest == fills_digest([rows[index]])
+                   and _compatible_native(by_identity[ident], rows[index], trade_date)}
         matched = _exclude_conflicting_symbol(matched, rows)
         if not matched:
             return {}

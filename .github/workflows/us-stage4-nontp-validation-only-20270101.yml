@@ -1,0 +1,189 @@
+name: US 20270101 non-TP terminal receipt validation only
+on:
+  push:
+    branches: [validation-us-stage4-nontp-20270101]
+permissions:
+  contents: read
+concurrency:
+  group: stage4-nontp-validation-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  exact-functional:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: us_claim_replay
+        ports: [5432/tcp]
+        options: >-
+          --health-cmd "pg_isready -U fixture -d us_claim_replay"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      US_COMPLETED_CLAIM_TEST_PG: "1"
+      KIS_ENV: practice
+      STRATEGY_ENV: practice
+      DRY_RUN: "1"
+      LIVE_TRADING_ENABLED: "0"
+      DISABLE_REAL_TRADING: "1"
+      ALLOW_REAL_ORDER: "0"
+      US_KIS_ORDER_ALLOWED: "0"
+      PYTHONPATH: "."
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Isolated local fixture port (test-only helper)
+        env:
+          FIXTURE_PORT: ${{ job.services.postgres.ports['5432'] }}
+        run: |
+          [[ "$FIXTURE_PORT" =~ ^[0-9]+$ ]]
+          echo "PBCORE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:$FIXTURE_PORT/us_claim_replay" >> "$GITHUB_ENV"
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          p=Path("tests/us/test_us_stage4_completed_claim_replay_20261231.py")
+          s=p.read_text();old="127.0.0.1:55441/us_claim_replay"
+          assert s.count(old)==1
+          p.write_text(s.replace(old,"127.0.0.1:"+os.environ["FIXTURE_PORT"]+"/us_claim_replay"))
+          PY
+      - run: python -m pip install -r requirements.txt pytest psycopg[binary] psycopg2-binary
+      - name: Socket guard
+        run: |
+          cat > "$RUNNER_TEMP/isolate.py" <<'PY'
+          import sys
+          def guard(event,args):
+              if event=="socket.getaddrinfo" and args[0] not in {"127.0.0.1","localhost","::1"}:raise RuntimeError("External resolution prohibited")
+              if event=="socket.connect" and isinstance(args[1],tuple) and args[1][0] not in {"127.0.0.1","localhost","::1"}:raise RuntimeError("External socket prohibited")
+          sys.addaudithook(guard)
+          import pytest
+          raise SystemExit(pytest.main(sys.argv[1:]))
+          PY
+      - run: python "$RUNNER_TEMP/isolate.py" -q -s tests/us/test_us_stage4_non_tp_witness_20270101.py -k "not mixed_worker_runtime"
+  same-input-current-worker:
+    needs: exact-functional
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: us_claim_replay
+        ports: [5432/tcp]
+        options: >-
+          --health-cmd "pg_isready -U fixture -d us_claim_replay"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      US_COMPLETED_CLAIM_TEST_PG: "1"
+      KIS_ENV: practice
+      STRATEGY_ENV: practice
+      DRY_RUN: "1"
+      LIVE_TRADING_ENABLED: "0"
+      DISABLE_REAL_TRADING: "1"
+      ALLOW_REAL_ORDER: "0"
+      US_KIS_ORDER_ALLOWED: "0"
+      PYTHONPATH: "."
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Isolated local fixture port (test-only helper)
+        env:
+          FIXTURE_PORT: ${{ job.services.postgres.ports['5432'] }}
+        run: |
+          [[ "$FIXTURE_PORT" =~ ^[0-9]+$ ]]
+          echo "PBCORE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:$FIXTURE_PORT/us_claim_replay" >> "$GITHUB_ENV"
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          p=Path("tests/us/test_us_stage4_completed_claim_replay_20261231.py")
+          s=p.read_text();old="127.0.0.1:55441/us_claim_replay"
+          assert s.count(old)==1
+          p.write_text(s.replace(old,"127.0.0.1:"+os.environ["FIXTURE_PORT"]+"/us_claim_replay"))
+          PY
+      - run: python -m pip install -r requirements.txt pytest psycopg[binary] psycopg2-binary
+      - name: Socket guard
+        run: |
+          cat > "$RUNNER_TEMP/isolate.py" <<'PY'
+          import sys
+          def guard(event,args):
+              if event=="socket.getaddrinfo" and args[0] not in {"127.0.0.1","localhost","::1"}:raise RuntimeError("External resolution prohibited")
+              if event=="socket.connect" and isinstance(args[1],tuple) and args[1][0] not in {"127.0.0.1","localhost","::1"}:raise RuntimeError("External socket prohibited")
+          sys.addaudithook(guard)
+          import pytest
+          raise SystemExit(pytest.main(sys.argv[1:]))
+          PY
+      - run: python "$RUNNER_TEMP/isolate.py" -q -s tests/us/test_us_stage4_non_tp_witness_20270101.py::test_non_tp_current_mixed_worker_runtime
+  unchanged-tp:
+    needs: exact-functional
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: us_claim_replay
+        ports: [5432/tcp]
+        options: >-
+          --health-cmd "pg_isready -U fixture -d us_claim_replay"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      US_COMPLETED_CLAIM_TEST_PG: "1"
+      KIS_ENV: practice
+      STRATEGY_ENV: practice
+      DRY_RUN: "1"
+      LIVE_TRADING_ENABLED: "0"
+      DISABLE_REAL_TRADING: "1"
+      ALLOW_REAL_ORDER: "0"
+      US_KIS_ORDER_ALLOWED: "0"
+      PYTHONPATH: "."
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Isolated local fixture port (test-only helper)
+        env:
+          FIXTURE_PORT: ${{ job.services.postgres.ports['5432'] }}
+        run: |
+          [[ "$FIXTURE_PORT" =~ ^[0-9]+$ ]]
+          echo "PBCORE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:$FIXTURE_PORT/us_claim_replay" >> "$GITHUB_ENV"
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          p=Path("tests/us/test_us_stage4_completed_claim_replay_20261231.py")
+          s=p.read_text();old="127.0.0.1:55441/us_claim_replay"
+          assert s.count(old)==1
+          p.write_text(s.replace(old,"127.0.0.1:"+os.environ["FIXTURE_PORT"]+"/us_claim_replay"))
+          PY
+      - run: python -m pip install -r requirements.txt pytest psycopg[binary] psycopg2-binary
+      - name: Socket guard
+        run: |
+          cat > "$RUNNER_TEMP/isolate.py" <<'PY'
+          import sys
+          def guard(event,args):
+              if event=="socket.getaddrinfo" and args[0] not in {"127.0.0.1","localhost","::1"}:raise RuntimeError("External resolution prohibited")
+              if event=="socket.connect" and isinstance(args[1],tuple) and args[1][0] not in {"127.0.0.1","localhost","::1"}:raise RuntimeError("External socket prohibited")
+          sys.addaudithook(guard)
+          import pytest
+          raise SystemExit(pytest.main(sys.argv[1:]))
+          PY
+      - run: python "$RUNNER_TEMP/isolate.py" -q -s tests/us/test_us_stage4_completed_claim_replay_20261231.py tests/us/test_us_stage4_terminal_witness_20261231.py tests/us/test_us_stage4_native_attribution_20261231.py

@@ -8060,6 +8060,7 @@ def mark_order_filled_by_reconcile(
             )
         claim_error = None
         completed_scope = None
+        non_tp_scope = None
         if not _skip_claim_update:
             # This optional witness is built ONLY after the native fill,
             # accounting invariant and exact TP synchronization in this
@@ -8083,6 +8084,30 @@ def mark_order_filled_by_reconcile(
                     attempt_id=str(merged["submit_attempt_id"]),trade_date=td,
                     symbol=sym,stage=stage,broker_order_no=on,quantity=cumulative,
                 )
+            # Separate full terminal economic proof for known non-TP SELL.
+            # The claim update remains the original canonical path (no TP
+            # claim optimization or secondary state authority reused).
+            if (completed_scope is None and original_scope and side_u=="SELL"
+                    and evidence=="KIS_ORDER_CUMULATIVE_ACTUAL"
+                    and os.getenv("WSL_RUN_MARKET","").upper()=="US"
+                    and os.getenv("KIS_ENV")=="practice"
+                    and source=="save_fills_kis_actual" and merged.get("source_endpoint")=="KIS_INQUIRE_CCNL"
+                    and merged.get("is_synthetic") is False and status=="FILLED"
+                    and observed_cumulative==cumulative==requested==int(order.get("qty_requested") or 0)
+                    and not stage and merged.get("forward_management_not_original_buy") is not True
+                    and not merged.get("us_legacy_forward_management_version")
+                    and str(merged.get("position_lifecycle_id") or "")==original_scope["position_cycle_id"]
+                    and resolved_client_order_key and merged.get("submit_attempt_id") and on):
+                from trader.us.execution.stage4_non_tp_fill_witness import (
+                    NonTpTerminalScope, classify_order, enabled,
+                )
+                kind = classify_order(order, merged) if enabled() else ""
+                if kind:
+                    non_tp_scope = NonTpTerminalScope(
+                        **original_scope, client_order_key=resolved_client_order_key,
+                        attempt_id=str(merged["submit_attempt_id"]), trade_date=td,
+                        symbol=sym, broker_order_no=on, quantity=cumulative, kind=kind,
+                    )
             optional_scope = ({"_verified_us_terminal_sell_scope":completed_scope}
                               if completed_scope is not None else {})
             claim_error = _record_actual_fill_execution_claim(
@@ -8104,9 +8129,9 @@ def mark_order_filled_by_reconcile(
                 broker_order_no=on, quantity=cumulative,
                 requested=requested, order_meta=merged, source=source,
             )
-            if completed_scope is not None:
+            if completed_scope is not None or non_tp_scope is not None:
                 from trader.us.execution.stage4_terminal_fill_witness import capture_after_atomic_settlement
-                capture_after_atomic_settlement(conn, scope=completed_scope,
+                capture_after_atomic_settlement(conn, scope=completed_scope or non_tp_scope,
                     action_key=str(merged.get("execution_action_key") or ""),
                     price=price, order_meta=merged)
         return result
