@@ -5,6 +5,7 @@ from datetime import date, datetime, timezone
 from dataclasses import replace
 import os
 import random
+import uuid
 from unittest.mock import patch
 
 import pytest
@@ -61,10 +62,24 @@ def seed_non_tp(e, holdings, *, closed=True, defect=None):
         """),{"e":EPOCH,"td":TD,"state":repos._json_param({"lifecycle":life})})
         for n,(sym,exit_type,family,action_label,qty) in enumerate(GROUPS):
             auth = {"US_SWING_EXIT_MODE":"V3_ACTIVE_PRACTICE","US_SWING_V3_DEPLOY_APPROVED":"1"} if family=="PROFIT_DEFENSE_PARTIAL" else {"US_SWING_EXIT_MODE":"LEGACY_V2"}
+            from trader.us.decision_evidence_5w1h import build_decision_evidence
+            entry={}
+            # Native V3 original signed BUY decision including actual 5W1H.
+            # Older V2 receipts retain explicit typed order scope without an
+            # invented historical BUY decision.
+            if family=="PROFIT_DEFENSE_PARTIAL":
+                evidence_symbol="SYNWRONG" if defect=="wrong_5w1h_symbol" and n==2 else sym
+                evidence=build_decision_evidence(decision_id=f"synthetic-entry-{sym}",side="BUY",
+                    strategy_owner="US_STANDARD",symbol=evidence_symbol,
+                    decision_at=TD+"T14:30:00+00:00",policy_version="fixture-v3",
+                    code_sha="f"*40,position_lifecycle_id="ENTRY:US_STANDARD:"+evidence_symbol,
+                    decision_reason="synthetic confirmed entry",facts={},thresholds={},
+                    market_context={},sizing={})
+                entry={"entry_decision_evidence_5w1h":evidence,"entry_decision_evidence_sha256":evidence["sha256"]}
             with patch.dict(os.environ, auth):
                 contract = build_us_entry_exit_contract({"symbol":sym,"strategy_owner":"US_STANDARD",
                     "position_action":"NEW_POSITION_BUY","book":"SWING_BOOK",
-                    "horizon":"SWING_CARRY","exit_policy":"US_SWING_DEFAULT"})
+                    "horizon":"SWING_CARRY","exit_policy":"US_SWING_DEFAULT",**entry})
             if defect=="wrong_signed_symbol" and n==2:
                 from trader.us.entry_exit_contract import _sha, verify_us_entry_exit_contract
                 contract=deepcopy(contract)
@@ -105,11 +120,44 @@ def seed_non_tp(e, holdings, *, closed=True, defect=None):
                 VALUES (:action,'practice',:a,'US',:e,:p,:cycle,'US_STANDARD',:cycle,:label,:instance,
                     :qty,0,:qty,0,:attempt,'IN_FLIGHT',:td,0)
             """),p)
+            prior=n==0
+            if prior:
+                c.execute(sa.text("""
+                    INSERT INTO us_execution_attempts(attempt_id,action_key,attempt_no,requested_qty,client_order_key,
+                               cumulative_filled_qty,attempt_state,authoritative)
+                    VALUES ('SYNTH-PRIOR-ATTEMPT',:action,1,:qty,'SYNTH-PRIOR-CLIENT',NULL,'ABANDONED_PRE_SUBMIT',TRUE)
+                """),p)
+                for event in ("BROKER_CLAIM_PREPARED","BROKER_SUBMIT_STARTED","BROKER_SUBMIT_ABORTED_PRE_IO"):
+                    event_id=str(uuid.uuid4())
+                    assert repos.append_us_order_event({
+                        "event_id":event_id,"trade_date":TD,"event_type":event,
+                        "event_timestamp":TD+"T15:00:00+00:00","session":"am",
+                        "session_run_id":"fixture","tick_id":"fixture","trading_epoch_id":EPOCH,
+                        "client_order_key":"SYNTH-PRIOR-CLIENT","submit_attempt_id":"SYNTH-PRIOR-ATTEMPT",
+                        "symbol":sym,"side":"SELL","requested_qty":qty,
+                        "raw_broker_order_no":None,"canonical_broker_order_no":None,
+                        "position_lifecycle_id":CYCLE[sym],"position_cycle_id":CYCLE[sym],"portfolio_epoch_id":PORT,
+                        "broker_account_hash":FP,"profit_capture_stage":None,"cumulative_filled_qty":None,
+                        "payload":{"strategy_owner":"US_STANDARD"},"idempotency_key":event_id,
+                    },_conn=c)
+            if prior and defect=="wrong_prior_ack_client":
+                event_id=str(uuid.uuid4())
+                assert repos.append_us_order_event({
+                    "event_id":event_id,"trade_date":TD,"event_type":"BROKER_ACK_RECEIVED",
+                    "event_timestamp":TD+"T15:01:00+00:00","session":"am",
+                    "session_run_id":"fixture","tick_id":"fixture","trading_epoch_id":EPOCH,
+                    "client_order_key":"SYNTH-WRONG-PRIOR-CLIENT","submit_attempt_id":"SYNTH-PRIOR-ATTEMPT",
+                    "symbol":sym,"side":"SELL","requested_qty":qty,
+                    "raw_broker_order_no":"99999","canonical_broker_order_no":"99999",
+                    "position_lifecycle_id":CYCLE[sym],"position_cycle_id":CYCLE[sym],"portfolio_epoch_id":PORT,
+                    "broker_account_hash":FP,"profit_capture_stage":None,"cumulative_filled_qty":None,
+                    "payload":{"strategy_owner":"US_STANDARD","broker_status":"ACK"},"idempotency_key":event_id,
+                },_conn=c)
             c.execute(sa.text("""
                 INSERT INTO us_execution_attempts(attempt_id,action_key,attempt_no,requested_qty,client_order_key,
                            cumulative_filled_qty,attempt_state,authoritative)
-                VALUES (:attempt,:action,1,:qty,:key,NULL,'ACKED',FALSE)
-            """),p)
+                VALUES (:attempt,:action,:attempt_no,:qty,:key,NULL,'ACKED',FALSE)
+            """),{**p,"attempt_no":2 if prior else 1})
             c.execute(sa.text("""
                 INSERT INTO us_orders(trade_date,client_order_key,symbol,exchange,side,qty_requested,qty_filled,
                     avg_price_usd,order_no,status,env,dry_run,account_id,trading_epoch_id,portfolio_epoch_id,
@@ -273,7 +321,7 @@ def test_non_tp_first_partial_receipt_and_legacy_fence(pg_engine, monkeypatch, t
                    {"exit_family":"HARD_STOP"},{"exit_type":"unknown"}):
         assert classify_order({},dict(meta,**update))==""
 
-@pytest.mark.parametrize("defect,index",[("wrong_soft_instance",0),("missing_v3_source",2),("wrong_signed_symbol",2)])
+@pytest.mark.parametrize("defect,index",[("wrong_soft_instance",0),("missing_v3_source",2),("wrong_signed_symbol",2),("wrong_5w1h_symbol",2),("wrong_prior_ack_client",0)])
 def test_non_tp_original_router_lineage_fences(pg_engine,monkeypatch,tmp_path,defect,index):
     prepare(pg_engine,monkeypatch,tmp_path)
     monkeypatch.setenv("US_STAGE4_TERMINAL_RECEIPT_WITNESS","1")
@@ -304,11 +352,31 @@ def test_non_tp_typed_source_alias_and_closed_clock(pg_engine,monkeypatch,tmp_pa
     assert set(current)==set(range(4))
     assert closed_secondary_indices(current,trade_date=TD,scope=scope)=={0}
     for key in ("account_id","trading_epoch_id","portfolio_epoch_id","position_cycle_id",
-                "position_lifecycle_id","strategy_owner","env","exit_family"):
+                "position_lifecycle_id","strategy_owner","env","market","account_key","trading_env","exit_family"):
         bad=deepcopy(rows)
         bad[0]["meta"][key]="wrong-typed-identity"
         assert not source_compatible(current[0].scope,bad[0])
         assert set(verify_current_receipts(ws,bad,trade_date=TD,scope=scope))=={2}
+    # The native prior attempt was authoritatively abandoned. Adding a
+    # separate ACK with its exact attempt ID but wrong client must invalidate
+    # the whole same-symbol current receipt group, not hide from client join.
+    event_id=str(uuid.uuid4())
+    with pg_engine.begin() as c:
+        assert repos.append_us_order_event({
+            "event_id":event_id,"trade_date":TD,"event_type":"BROKER_ACK_RECEIVED",
+            "event_timestamp":TD+"T15:01:00+00:00","session":"am",
+            "session_run_id":"fixture","tick_id":"fixture","trading_epoch_id":EPOCH,
+            "client_order_key":"SYNTH-WRONG-PRIOR-CLIENT","submit_attempt_id":"SYNTH-PRIOR-ATTEMPT",
+            "symbol":"SYNAAA","side":"SELL","requested_qty":2,
+            "raw_broker_order_no":"99999","canonical_broker_order_no":"99999",
+            "position_lifecycle_id":CYCLE["SYNAAA"],"position_cycle_id":CYCLE["SYNAAA"],"portfolio_epoch_id":PORT,
+            "broker_account_hash":FP,"profit_capture_stage":None,"cumulative_filled_qty":None,
+            "payload":{"strategy_owner":"US_STANDARD","broker_status":"ACK"},"idempotency_key":event_id,
+        },_conn=c)
+    assert set(verify_current_receipts(ws,rows,trade_date=TD,scope=scope))=={2}
+    with pg_engine.begin() as c:
+        c.execute(sa.text("DELETE FROM us_order_events WHERE event_id=:id"),{"id":event_id})
+    assert set(verify_current_receipts(ws,rows,trade_date=TD,scope=scope))==set(range(4))
     # Actual extra inactive numeric alias with a distinct client is not an
     # exact original fill even if quantities and prices are otherwise valid.
     with pg_engine.begin() as c:

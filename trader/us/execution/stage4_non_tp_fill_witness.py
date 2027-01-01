@@ -92,9 +92,16 @@ def source_compatible(scope, record):
     expected = {"account_id": scope.account_id, "broker_account_hash": scope.account_id,
                 "trading_epoch_id": scope.trading_epoch_id, "portfolio_epoch_id": scope.portfolio_epoch_id,
                 "position_cycle_id": scope.position_cycle_id, "position_lifecycle_id": scope.position_cycle_id,
-                "strategy_owner": "US_STANDARD", "sleeve_id": "US_STANDARD", "env": "practice"}
+                "strategy_owner": "US_STANDARD", "sleeve_id": "US_STANDARD", "env": "practice",
+                "trading_env":"practice", "market":"US"}
     if any(str(source[key]) != str(value) for source in (record, meta)
            for key, value in expected.items() if source.get(key) not in (None, "")):
+        return False
+    if any(src.get("account_key") not in (None, "") and hashlib.sha256(str(src["account_key"]).encode()).hexdigest() != scope.account_id
+           for src in (record, meta)):
+        return False
+    if any(src.get("us_v2_v3_forward_handoff") is not None or src.get("us_legacy_forward_management_version")
+           or src.get("forward_management_not_original_buy") is True for src in (record, meta)):
         return False
     families = {str(v).strip().upper() for v in
                 (record.get("exit_family"), meta.get("exit_family")) if v not in (None, "")}
@@ -111,7 +118,7 @@ def source_compatible(scope, record):
     return True
 
 
-def _contract_symbol_consistent(contract, symbol):
+def _contract_symbol_consistent(contract, symbol, cycle):
     # Older signed policy schemas omit explicit symbol; original order scope
     # binds them. If explicit identity exists, reject every contradiction.
     if not isinstance(contract, dict):
@@ -122,12 +129,25 @@ def _contract_symbol_consistent(contract, symbol):
     proof = provenance.get("entry_identity_proof") or {}
     if not isinstance(proof, dict):
         return False
-    decision = provenance.get("entry_decision_evidence_5w1h") or {}
-    if not isinstance(decision, dict):
-        return False
+    decision = provenance.get("entry_decision_evidence_5w1h")
+    digest = provenance.get("entry_decision_evidence_sha256")
+    if decision is not None or digest is not None:
+        from trader.us.decision_evidence_5w1h import verify_decision_evidence
+        if not isinstance(decision, dict) or not verify_decision_evidence(decision):
+            return False
+        what, who = decision.get("what"), decision.get("who")
+        if (not isinstance(what, dict) or not isinstance(who, dict)
+                or what.get("symbol") != symbol or what.get("side") != "BUY"
+                or what.get("position_lifecycle_id") not in (cycle, "ENTRY:US_STANDARD:"+symbol)
+                or not what.get("decision_id") or who.get("strategy_owner") != "US_STANDARD"
+                or digest != decision["sha256"]):
+            return False
+    # A legacy contract without 5W1H remains eligible only via its original
+    # typed persisted order scope; absent evidence must never be synthesized.
     return all(str(x).upper() == symbol for x in
                (contract.get("symbol"), provenance.get("symbol"),
-                proof.get("symbol"), decision.get("symbol")) if x not in (None, ""))
+                proof.get("symbol"), (decision or {}).get("symbol")) if x not in (None, ""))
+
 
 
 def _original_router_identity(order, meta, scope):
@@ -144,7 +164,7 @@ def _original_router_identity(order, meta, scope):
             or meta.get("forward_management_not_original_buy") is True):
         return None
     original = meta.get("entry_exit_contract")
-    if not _contract_symbol_consistent(original, scope.symbol):
+    if not _contract_symbol_consistent(original, scope.symbol, scope.position_cycle_id):
         return None
     if scope.kind == "PROFIT_DEFENSE_PARTIAL":
         signed = meta.get("v3_signed_entry_contract")
@@ -153,7 +173,7 @@ def _original_router_identity(order, meta, scope):
                 or not isinstance(signed, dict) or not verify_us_entry_exit_contract(signed)
                 or signed.get("version") != US_SWING_V3_CONTRACT_VERSION
                 or signed.get("sha256") != source_sha or original.get("sha256") != source_sha
-                or not _contract_symbol_consistent(signed, scope.symbol)):
+                or not _contract_symbol_consistent(signed, scope.symbol, scope.position_cycle_id)):
             return None
     # Mandatory original epoch above prevents any active-epoch fallback.
     intent = {**order, "meta":meta, "symbol":scope.symbol, "side":"SELL",
@@ -303,7 +323,11 @@ def valid_economic_snapshot(row, scope, action, price):
             or not all(type(a.get("requested_qty")) is int and a["requested_qty"] > 0 for a in attempts)):
         return False
     prior_keys = {a["client_order_key"] for a in attempts[:-1]}
-    if not _prior_no_send(attempts[:-1], [e for e in row["events"] if e.get("client_order_key") in prior_keys], scope):
+    prior_ids = {a["attempt_id"]: a["client_order_key"] for a in attempts[:-1]}
+    if any(e.get("submit_attempt_id") in prior_ids and e.get("client_order_key") != prior_ids[e["submit_attempt_id"]]
+           for e in row["events"]):
+        return False
+    if not _prior_no_send(attempts[:-1], [e for e in row["events"] if e.get("client_order_key") in prior_keys or e.get("submit_attempt_id") in prior_ids], scope):
         return False
     if not all(_current_event_consistent(e, scope) for e in row["events"]):
         return False

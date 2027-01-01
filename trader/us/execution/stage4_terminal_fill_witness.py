@@ -239,6 +239,8 @@ SELECT k.client_order_key,
          (SELECT client_order_key FROM us_execution_attempts WHERE action_key=k.action_key)
          OR client_order_key=k.client_order_key
          OR submit_attempt_id=k.attempt_id
+         OR (k.stage='' AND submit_attempt_id IN
+              (SELECT attempt_id FROM us_execution_attempts WHERE action_key=k.action_key))
      ORDER BY event_id
  ) j) AS events,
  ARRAY(SELECT row_to_json(s)::text FROM (
