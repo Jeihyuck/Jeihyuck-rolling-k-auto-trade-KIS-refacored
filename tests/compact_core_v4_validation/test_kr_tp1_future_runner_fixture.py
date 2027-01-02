@@ -17,7 +17,7 @@ from trader.compact_core_v4.decision_events import Scope,DecisionWorkset,Lane
 from trader.compact_core_v4.kr_session_runtime import IsolatedKRSessionRuntime
 from trader.compact_core_v4.native_ws_ingress import NativeWSIngress,NativeSubscription
 from trader.compact_core_v4.ws_owner import WSOwner,WSPhase
-from tests.compact_core_v4.test_native_ws_ingress import ack as ws_ack
+from tests.compact_core_v4.test_native_ws_ingress import ack as ws_ack,kr_trade
 from trader.compact_core_v4.kr_tp_stage_ledger import read_stage_ledger,stage_identity
 from trader.settlement.core import SettlementConflict
 from trader.settlement.schema import applications
@@ -27,6 +27,27 @@ from kr_tp1_typed_downstream_fixture import StageExecutionFixture
 from kr_tp1_future_runner_fixture import KRFutureRunnerFixture,FUTURE_SPECS
 
 class KRFutureNativeRunner(KRDownstreamNativeFixture):
+    def future_wire(self,*,native_date,bid,ask,volume,vwap):
+        # A newly constructed synthetic native frame on the new owner,
+        # not a relabelled original event. The stock helper has an explicit
+        # 20261224 wire date and remains untouched for the prior lifecycle.
+        fields=kr_trade(self.symbol).split("^")
+        fields[1]=self.now.astimezone(ZoneInfo("Asia/Seoul")).strftime("%H%M%S")
+        fields[2]=ask;fields[6]=vwap;fields[10]=ask;fields[11]=bid;fields[13]=volume
+        fields[33]=native_date
+        return "0|H0STCNT0|1|"+"^".join(fields)
+
+    def ws_trade(self,*,volume="12345",vwap="19",bid="24",ask="25"):
+        if self.scope.trading_date!=date(2026,12,29):
+            return super().ws_trade(volume=volume,vwap=vwap,bid=bid,ask=ask)
+        actual=self.ws_ingress.ingest(self.ws_owner,self.future_wire(native_date="20261229",bid=bid,ask=ask,
+            volume=volume,vwap=vwap),received_at=self.now)
+        self.assertEqual(("TRADE",1),(actual.status,len(actual.quotes)))
+        quote=actual.quotes[0]
+        self.assertEqual(self.scope,quote.event.scope)
+        self.assertEqual(date(2026,12,29),quote.event.source_at.astimezone(ZoneInfo("Asia/Seoul")).date())
+        return quote
+
     def test_actual_future_native_runner_partial_and_final(self):
         # Execute the actual previously green full prior-day lifecycle and
         # preserve same-day true original Runner HOLD; no date relabel.
@@ -47,8 +68,11 @@ class KRFutureNativeRunner(KRDownstreamNativeFixture):
         self.assertTrue(self.ws_gate.acquire(self.ws_owner,phase=WSPhase.TRADE_AM,subscriber_enabled=True,
             native_network_allowed=True,verified_owner=True))
         self.ws_ingress=NativeWSIngress(self.ws_gate,self.ws_owner,[NativeSubscription(self.symbol)])
-        self.ws_ingress.record_sent(self.ws_owner,"H0STCNT0",self.symbol)
-        self.ws_ingress.ingest(self.ws_owner,ws_ack("H0STCNT0",self.symbol),received_at=self.now)
+        self.assertTrue(self.ws_ingress.record_sent(self.ws_owner,"H0STCNT0",self.symbol))
+        self.assertEqual("ACK",self.ws_ingress.ingest(self.ws_owner,ws_ack("H0STCNT0",self.symbol),received_at=self.now).status)
+        wrong=self.ws_ingress.ingest(self.ws_owner,self.future_wire(native_date="20261224",bid="29",ask="30",
+            volume="12359",vwap="19"),received_at=self.now)
+        self.assertEqual(("NO_VERIFIED_TRADE",()),(wrong.status,wrong.quotes))
         work=DecisionWorkset(self.scope,frozenset({self.symbol}),frozenset(),frozenset(),frozenset())
         self.rt=IsolatedKRSessionRuntime(gateway=self.g,cash_gate=self.buy,
             protection_window=window(self.scope,"protection_day"),entry_window=None,workset=work,clock=lambda:self.now,writer_term=1)
