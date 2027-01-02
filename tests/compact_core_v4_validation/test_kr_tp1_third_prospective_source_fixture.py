@@ -2,6 +2,7 @@
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import Mock
 import json,os,sys,subprocess
 import sqlalchemy as sa
 from test_kr_tp1_third_final_fixture import KRActualThirdFinal
@@ -10,6 +11,8 @@ from kr_tp1_selected_retry_fixture import SPEC
 from kr_tp1_selected_cancel_fixture import ATTEMPT,FillCapture,one
 from kr_tp1_third_prospective_source_fixture import ProspectiveThird,PHASES
 from trader.settlement.core import SettlementConflict
+from trader.compact_core_v4.kr_sell_native_amount import raw_rows_digest
+from tp1_common_orderless_continuation import dump,digest
 
 class KRThirdProspectiveSource(KRActualThirdFinal):
     def tearDown(self):
@@ -49,19 +52,29 @@ class KRThirdProspectiveSource(KRActualThirdFinal):
             self.assertEqual(before,self.source_snapshot())
             permit=m.preio.arm_selected(THIRD_SPEC.attempt,snapshot);self.assertIsNotNone(permit)
             self.assertEqual("FAKE_ACK_OBSERVED",m.preio.dispatch_selected(permit,self.transport))
-            ack,book=self.third_sources(m,2,26);m.acks[THIRD_SPEC.stage]=ack;m.books[THIRD_SPEC.stage]=book
+            ack,book=self.third_sources(m,2,26)
             bound=dict(identity=e.identity,symbol=self.symbol,attempt_id=THIRD_SPEC.attempt,client_key=THIRD_SPEC.client)
             # Independent virtual observations after actual fake original
             # ACK/book responses; these are not exchange fill timestamps.
             self.now+=timedelta(seconds=1)
+            ack_reader=Mock(return_value=ack);ack=src.capture_source("ACK",ack_reader);ack_reader.assert_called_once_with()
             def bind():
-                with src.observed_source():return m.receipts.bind_sell_ack(**bound,receipt=ack)
+                with src.observed_source("ACK"):return m.receipts.bind_sell_ack(**bound,receipt=ack)
+            original_odno=ack.response["output"]["ODNO"];ack.response["output"]["ODNO"]="0000000799"
+            try:
+                with self.assertRaises(SettlementConflict):bind()
+            finally:ack.response["output"]["ODNO"]=original_odno
             self.expect_rollback("ACK",bind)
             self.assertEqual(1,self.count(src.table));self.assertEqual("ACK_BOUND_NO_DISPATCH",bind())
             before=self.source_snapshot();self.assertEqual("ACK_ALREADY_BOUND",bind());self.assertEqual(before,self.source_snapshot())
             self.now+=timedelta(seconds=1)
+            book_reader=Mock(return_value=book);book=src.capture_source("PENDING",book_reader);book_reader.assert_called_once_with()
             def receive(b=book):
-                with src.observed_source():return m.receipts.receive_sell(**bound,broker_order_no=THIRD_SPEC.odno,book=b)
+                with src.observed_source("PENDING"):return m.receipts.receive_sell(**bound,broker_order_no=THIRD_SPEC.odno,book=b)
+            original_amount=book.rows[-1]["tot_ccld_amt"];book.rows[-1]["tot_ccld_amt"]="53"
+            try:
+                with self.assertRaises(SettlementConflict):receive()
+            finally:book.rows[-1]["tot_ccld_amt"]=original_amount
             before=self.source_snapshot()
             with self.engine.begin() as c:
                 raw=one(c,src.table,attempt_id=THIRD_SPEC.attempt,phase="ACK")
@@ -111,7 +124,34 @@ class KRThirdProspectiveSource(KRActualThirdFinal):
         script=Path(__file__).resolve().with_name("kr_tp1_third_prospective_cold_inspect.py")
         arg="--pg" if self.engine.dialect.name=="postgresql" else str(Path(self.tmp.name)/"gateway.sqlite")
         env={k:os.environ[k] for k in ("PATH","HOME","PYTHONPATH","CC_V4_ISOLATED_PG","US_KIS_GLOBAL_RATE_GOVERNOR","PYTHON_DOTENV_DISABLED")}
-        child=subprocess.run([sys.executable,str(script),arg],env=env,capture_output=True,text=True,timeout=60,check=True)
+        argv=[sys.executable,str(script),arg]
+        # Actual cold child must reject independently a coherently rehashed
+        # source-only raw wrong account and wrong final native side. Restore
+        # exact source chain; original native receipt and economics untouched.
+        with self.engine.connect() as c:
+            saved_pending=one(c,src.table,attempt_id=THIRD_SPEC.attempt,phase="PENDING")
+            saved_terminal=one(c,src.table,attempt_id=THIRD_SPEC.attempt,phase="TERMINAL")
+        for target,reason in (("scope","COLD_RAW_BOOK_SCOPE_UNPROVEN"),("side","COLD_RAW_NATIVE_ROW_UNPROVEN")):
+            pb=json.loads(saved_pending["body"]);tb=json.loads(saved_terminal["body"])
+            raw=pb["payload"]["raw_book"]
+            if target=="scope":raw["account"]="e"*64
+            else:
+                raw["rows"][-1]["sll_buy_dvsn_cd"]="02";raw["rows_sha256"]=raw_rows_digest(tuple(raw["rows"]))
+                proof=pb["payload"]["native_kr_book_proof"];proof["data"]["book_rows_sha256"]=raw["rows_sha256"]
+                proof["digest"]=raw_rows_digest(proof["data"]);tb["payload"]["native_book_proof_digest"]=proof["digest"]
+            pd=digest(pb);tb["prior_digest"]=pd
+            with self.engine.begin() as c:
+                c.execute(src.table.update().where(src.table.c.phase=="PENDING").values(body=dump(pb),digest=pd))
+                c.execute(src.table.update().where(src.table.c.phase=="TERMINAL").values(body=dump(tb),digest=digest(tb)))
+            try:
+                negative=subprocess.run(argv,env=env,capture_output=True,text=True,timeout=60,check=False)
+                self.assertNotEqual(0,negative.returncode);self.assertIn(reason,negative.stderr)
+            finally:
+                with self.engine.begin() as c:
+                    c.execute(src.table.update().where(src.table.c.phase=="PENDING").values(**dict(saved_pending)))
+                    c.execute(src.table.update().where(src.table.c.phase=="TERMINAL").values(**dict(saved_terminal)))
+            self.assertEqual(before,self.source_snapshot())
+        child=subprocess.run(argv,env=env,capture_output=True,text=True,timeout=60,check=True)
         result=json.loads(child.stdout.strip().splitlines()[-1])
         self.assertNotEqual(os.getpid(),result["pid"]);self.assertEqual(os.getpid(),result["ppid"])
         self.assertEqual("PROSPECTIVE_RAW_SOURCE_RETAINED_AUDIT_ONLY",result["status"])
@@ -122,4 +162,5 @@ class KRThirdProspectiveSource(KRActualThirdFinal):
         result.pop("pid");result.pop("ppid")
         print("KR_TP1_THIRD_PROSPECTIVE_RAW_CAPTURE",json.dumps(result|dict(fault_rollback_phases=list(PHASES),
             exact_replays_no_new_row=True,no_retrofill=True,original_economics_unchanged=True,
+            cold_coherent_raw_scope_and_side_rejected=True,prospective_callback_raw_mutation_denied=True,
             actual_candidate_fake_posts=3,real_orders=0,actual_process_restart_authorized=False),sort_keys=True))

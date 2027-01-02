@@ -4,6 +4,7 @@ real order, fourth or product adoption.
 """
 from contextlib import contextmanager,ExitStack
 from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import asdict
 from datetime import datetime
 import json
@@ -43,6 +44,7 @@ class ProspectiveThird:
         self.meta.create_all(self.g.engine)
         self.fault=ContextVar("prospective_third_fault",default=None)
         self.source_clock=ContextVar("prospective_third_original_source_clock",default=None)
+        self.retained_inputs={}
         self.active=False
 
     def prefix(self,c):
@@ -70,7 +72,9 @@ class ProspectiveThird:
             # a changed query/response to overwrite it, never retrofit.
             need(len(vals)>index)
             b,d=vals[index]
-            need(b["payload"]==payload and datetime.fromisoformat(b["captured_at"])<=now)
+            retained_clock=datetime.fromisoformat(b["captured_at"])
+            need(b["payload"]==payload and retained_clock<=now)
+            if phase=="ACK":need(retained_clock>=datetime.fromisoformat(payload["raw_ack"]["received_at"]))
             return d
         need(len(vals)==index)
         prev=vals[-1][1] if vals else None
@@ -132,8 +136,9 @@ class ProspectiveThird:
         need(self.active and identity==m.identity and physical==m.physical and attempt_id==THIRD_SPEC.attempt
             and client_key==THIRD_SPEC.client and m.retention.get()[0]=="ACK")
         self.admission(c)
-        now=self.source_clock.get()
-        need(now==m.fx.now and now>=m.retention.get()[1].received_at)
+        observed=self.source_clock.get()
+        need(observed is not None and observed[0]=="ACK" and observed[2]==dump(raw_ack(m.retention.get()[1])))
+        now=observed[1];need(now<=m.fx.now and now>=m.retention.get()[1].received_at)
         self.store(c,"ACK",self.ack_payload(c,verified_native),inserted=inserted,when=now)
 
     def pending_payload(self,c,receipt,obs):
@@ -145,6 +150,8 @@ class ProspectiveThird:
         saved=vals[1][0]["payload"]
         need(saved["raw_ack"]==raw_ack(raw) and saved["native_receipt_digest"]==ack["native_receipt_digest"]==got.receipt_digest
             and saved["native_proof_digest"]==ack["proof_digest"]==got.proof_digest and got.intent==j["kr_native_intent"]
+            and saved["native_received_at"]==ack["native_received_at"]==got.received_at
+            and datetime.fromisoformat(vals[1][0]["captured_at"])>=raw.received_at
             and got.dispatch_token_digest==j["token_digest"] and saved["original_journal_token"]==j["token_digest"])
         body,identity,actual,attempt,physical=_decode_sell_receipt(receipt,receipt["digest"])
         need(identity==m.identity and actual==obs and attempt==THIRD_SPEC.attempt and physical==m.physical
@@ -159,7 +166,9 @@ class ProspectiveThird:
         m=self.m
         need(self.active and identity==m.identity and physical==m.physical and attempt_id==THIRD_SPEC.attempt
             and m.retention.get()[0]=="RECEIVE" and m.retention.get()[1]==m.books.get(THIRD_SPEC.stage))
-        now=self.source_clock.get();need(now==m.fx.now and now>=m.acks[THIRD_SPEC.stage].received_at)
+        observed=self.source_clock.get()
+        need(observed is not None and observed[0]=="PENDING" and observed[2]==dump(raw_book(m.retention.get()[1])))
+        now=observed[1];need(now<=m.fx.now and now>=m.acks[THIRD_SPEC.stage].received_at)
         rr=one(c,self.g.receipts,digest=digest)
         need(rr is not None and rr["body"]==body and rr["native_kr_book_proof"]==native_proof
             and (rr["state"]=="PENDING" if inserted else rr["state"] in ("PENDING","APPLIED")))
@@ -228,10 +237,33 @@ class ProspectiveThird:
         return (c.engine is self.g.engine and c.in_transaction()
             and self.m.receipts.sell.receipt_call.get()==(self.m.identity,self.m.symbol,attempt))
 
+    def capture_source(self,phase,provider):
+        # Retain exactly the independent fake native callback response and
+        # local clock at return, before any later parsing/binding. Never
+        # restamp on receipt retry or reconstruct from a stored digest.
+        m=self.m
+        need(self.active and phase in ("ACK","PENDING") and phase not in self.retained_inputs and callable(provider))
+        raw=deepcopy(provider());clock=m.fx.now
+        if phase=="ACK":
+            need(type(raw) is RetainedKRAck and raw.received_at<=clock)
+            encoded=dump(raw_ack(raw));m.acks[THIRD_SPEC.stage]=raw
+        else:
+            need(type(raw) is NativeKRSellBook and "ACK" in self.retained_inputs
+                and raw.rows_sha256==raw_rows_digest(raw.rows))
+            encoded=dump(raw_book(raw));m.books[THIRD_SPEC.stage]=raw
+        self.retained_inputs[phase]=(phase,clock,encoded)
+        return raw
+
     @contextmanager
-    def observed_source(self):
-        need(self.source_clock.get() is None)
-        token=self.source_clock.set(self.m.fx.now)
+    def observed_source(self,phase):
+        try:
+            value=self.retained_inputs[phase];m=self.m
+            encoded=dump(raw_ack(m.acks[THIRD_SPEC.stage])) if phase=="ACK" else dump(raw_book(m.books[THIRD_SPEC.stage]))
+            need(self.source_clock.get() is None and phase in ("ACK","PENDING") and value[0]==phase and value[2]==encoded
+                and value[1]<=m.fx.now)
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError) as exc:
+            raise SettlementConflict("FIXTURE_PROSPECTIVE_SOURCE_CALLBACK_CAPTURE_UNPROVEN") from exc
+        token=self.source_clock.set(value)
         try:yield
         finally:self.source_clock.reset(token)
 
