@@ -255,7 +255,7 @@ def validate_stage(data,*,item,enrollment,ordinal,prior):
         and data["deadline"]==(min(e.source_at,e.observed_at)+timedelta(seconds=5)).isoformat()
         and data["source_generation"]==e.generation and data["source_sequence"]==e.sequence and str(item.quote.bid)==data["current_bid"] and str(item.quote.ask)==data["current_ask"]
         and (ordinal==1 or data["event_observed_at"]==e.observed_at.isoformat()),"exact historical stage quote/deadline/source scope")
-    need(d["prior"]==prior,"same prior feature, no reclassification")
+    need((d["prior"]==prior if ordinal==1 else ordinal in (2,3) and d["prior"] is None),"exact original first prior feature or original continuation has no reclassification input")
     wr=d["writer"];br=d["binding_row"];inv=d["custody"];poll=d["poll"];sc=e.scope;account=hash_text(sc.account);ident=tp1_identity(sc,data["cycle"]);acct=inv["account_source_proof"]
     need((wr["market"],wr["account"],wr["epoch"],wr["term"])==("US",account,sc.epoch,d["term"])
          and (br["market"],br["account"],br["epoch"],br["owner"],br["lifecycle"],br["symbol"])==("US",account,sc.epoch,"US_STANDARD",data["cycle"],e.symbol)

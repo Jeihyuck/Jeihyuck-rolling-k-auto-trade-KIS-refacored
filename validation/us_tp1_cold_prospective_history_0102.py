@@ -58,7 +58,7 @@ PINS=(
     ("trader.compact_core_v4.us_entry_advisory","trader/compact_core_v4/us_entry_advisory.py","39d614be123875c7e088986aaa54ead1b185e75d"),
     ("trader.compact_core_v4.original_ack_identity","trader/compact_core_v4/original_ack_identity.py","a9362a4cc604fe986dbbccde05c8119ab66f3deb"),
     ("trader.compact_core_v4.native_quote_generation_fence","trader/compact_core_v4/native_quote_generation_fence.py","83687176949139aeaf51cc3c95c1b24a6f916efb"),
-    ("us_tp1_prospective_history_0102","validation/us_tp1_prospective_history_0102.py","b51b200902006adfef0ff7e7982e55361226d76c"),
+    ("us_tp1_prospective_history_0102","validation/us_tp1_prospective_history_0102.py","45efb02dfc2ec9822dcc1fd2f54a0e88a3b0f662"),
     ("trader.compact_core_v4.native_ws_ingress","trader/compact_core_v4/native_ws_ingress.py","656cc6e7a26c5b9ac72686868169a5198d788593"),
     ("trader.compact_core_v4.native_ws_trade","trader/compact_core_v4/native_ws_trade.py","05af8272235eb3b73dfd9c54faedb0362b13c134"),
     ("trader.compact_core_v4.us_tp1_prior_daily","trader/compact_core_v4/us_tp1_prior_daily.py","03e78f47595868ac3c5eda66ec5681275760ed75"),
