@@ -20,9 +20,10 @@ from trader.settlement.schema import applications,evidence
 from trader.compact_core_v4.settlement_inbox import _decode_sell_receipt
 
 class PriorApplyMode:
+    use_fresh_union=False
     def setUp(self):
         super().setUp()
-        self.prior_reports=[];cm=installed(self.prior_reports);cm.__enter__()
+        self.prior_reports=[];cm=installed(self.prior_reports,use_fresh_union=self.use_fresh_union);cm.__enter__()
         self.addCleanup(cm.__exit__,None,None,None)
 
 class KRPriorApplyNativeControls(PriorApplyMode,KRActualThirdFinal):
@@ -40,15 +41,19 @@ class KRPriorApplyProfile(PriorApplyMode,KRThirdNativeProfile):
         self.assertGreater(own["post_dml_original_checks"],0)
         self.assertEqual(0,replay["reused_prior_only"]);self.assertFalse(replay["final_pre_economic_guard"])
         self.assertGreater(replay["outside_original_checks"],0)
+        self.assertEqual(self.use_fresh_union,own["fresh_union_enabled"])
+        self.assertEqual(own["raw_guards"] if self.use_fresh_union else 0,own["fresh_union_reads"])
+        self.assertEqual(0,replay["fresh_union_reads"])
         self.assertEqual(12,len(prof.records));self.assertEqual(1,sum(x["fake_posts"] for x in prof.records))
         print("KR_TP1_THIRD_PRIOR_APPLY_PROFILE",json.dumps(dict(engine=self.engine.dialect.name,
-            sample=getattr(self,"sample","independent"),mode="GUARDED_PRIOR_PREFIX_ONLY_NATIVE_APPLY",
+            sample=getattr(self,"sample","independent"),mode=("FRESH_TYPED_UNION_PRIOR_PREFIX_NATIVE_APPLY" if self.use_fresh_union else "GUARDED_PRIOR_PREFIX_ONLY_NATIVE_APPLY"),
             real_orders=0,candidate_fake_posts=1,callback_times_inclusive_non_additive=True,
             first_two_setup_excluded=True,total_wall_ms=sum(x["wall_ms"] for x in prof.records),
             total_queries=sum(x["queries"] for x in prof.records),boundaries=prof.records,
             native_receipt_windows=self.prior_reports),sort_keys=True))
 
 class KRPriorApplyFaults(KRActualThirdFinal):
+    use_fresh_union=False
     def pending_third(self):
         claim,hp,snapshot,cutoff,reader=self.fixture_third();m=self.third;e=self.executor
         with m.installed():
@@ -120,7 +125,7 @@ class KRPriorApplyFaults(KRActualThirdFinal):
                                 position_mutations.append(True)
                             return result
                         stack.enter_context(patch.object(self,"position",new=MethodType(position,self)))
-                    stack.enter_context(m.installed());stack.enter_context(installed(report,fault=fault))
+                    stack.enter_context(m.installed());stack.enter_context(installed(report,fault=fault,use_fresh_union=self.use_fresh_union))
                     with self.assertRaises((SettlementConflict,ValueError)):m.receipts.drain_sell(rr)
             finally:m.second.cancel2=original_source;m.second.cap=original_cap
             self.assertEqual(1,len(seen),(kind,seen));self.assertEqual(1,len(report))
@@ -128,7 +133,7 @@ class KRPriorApplyFaults(KRActualThirdFinal):
             self.assertFalse(report[0]["final_pre_economic_guard"],kind)
             self.assertEqual(before,self.exact_third_snapshot(),kind)
         report=[]
-        with m.installed(),installed(report):
+        with m.installed(),installed(report,use_fresh_union=self.use_fresh_union):
             self.assertEqual("APPLIED",m.receipts.drain_sell(rr))
             h=self.custody();self.assertEqual((0,True),(h["holding"],h["uncertain"]))
             m.closed[THIRD_SPEC.stage]=FillCapture(rr,book,ack,self.now,h["snapshot_id"],h["revision"])
@@ -143,9 +148,20 @@ class KRPriorApplyFaults(KRActualThirdFinal):
         self.assertGreater(own["post_dml_original_checks"],0);self.assertGreater(own["native_nonlock_dml_after_guard"],0)
         self.assertFalse(replay["final_pre_economic_guard"]);self.assertEqual(0,replay["reused_prior_only"])
         self.assertGreater(replay["outside_original_checks"],0)
+        self.assertEqual(own["raw_guards"] if self.use_fresh_union else 0,own["fresh_union_reads"])
+        self.assertEqual(0,replay["fresh_union_reads"])
         self.assertEqual(["a","stop",ATTEMPT,SPEC.attempt,THIRD_SPEC.attempt],self.transport.requests)
-        print("KR_TP1_PRIOR_APPLY_MUTATION_CONTROLS",json.dumps(dict(exact_negative_count=9,
+        print("KR_TP1_PRIOR_APPLY_MUTATION_CONTROLS",json.dumps(dict(exact_negative_count=9,fresh_union_mode=self.use_fresh_union,
             prior_dml_raw_and_source_projection_held=True,actual_transient_own_app_evidence_mutation_held=True,
             last_pre_economic_guard_mutation_held=True,late_bound_position_callback_raw_mutation_held=True,exact_native_rollback=True,final_holding=0,
             actual_applied_replay_unchanged=True,native_receipt_windows=report,real_orders=0,
             order_authorized=False,stage_authorized=False),sort_keys=True))
+
+class KRFusedPriorApplyNativeControls(KRPriorApplyNativeControls):
+    use_fresh_union=True
+
+class KRFusedPriorApplyProfile(KRPriorApplyProfile):
+    use_fresh_union=True
+
+class KRFusedPriorApplyFaults(KRPriorApplyFaults):
+    use_fresh_union=True

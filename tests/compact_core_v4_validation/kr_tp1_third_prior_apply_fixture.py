@@ -18,10 +18,12 @@ from kr_tp1_second_partial_cancel_fixture import KRSecondPartialCancelFixture
 from kr_tp1_third_snapshot_fixture import tables,refs,source_state
 from tp1_common_exact_raw_fingerprint import _primitive,_normalized_columns,_fingerprint_rows
 from tp1_common_orderless_continuation import digest
+from kr_tp1_typed_raw_union_fixture import FreshTypedUnion
 
 ORIGINAL_DRAIN=SelectedThirdReceipt.drain_sell
 REPORT=ContextVar("kr_prior_prefix_report",default=None)
 FAULT=ContextVar("kr_prior_prefix_fault",default=None)
+USE_FRESH_UNION=ContextVar("kr_prior_prefix_fresh_raw_union",default=False)
 
 def exact_source_refs(m):
     registry=m.e.registry;p=m.second.prior
@@ -50,6 +52,8 @@ class PrefixWindow:
         self.columns=tuple(_normalized_columns(t) for t,_ in self.tables)
         self.owner=get_ident();self.ctx=None;self.conn=None;self.tx=None;self.nested=None
         self.entry=None;self.reading=False;self.disabled=False;self.final_guard=False
+        self.use_fresh_union=USE_FRESH_UNION.get();need(type(self.use_fresh_union) is bool)
+        self.projection=None;self.projection_anchor=None;self.fused_reads=0
         self.reads=0;self.checks=0;self.hits=0;self.outside=0;self.post_dml=0;self.first_dmls=0
         self.sqlite_locks=tuple((t,t.update().where(self.g._where(t,k)).values({col:t.c[col]}))
             for t,k,col in ((self.g.writer,m.account,"term"),(self.g.custody,m.physical,"holding")))
@@ -110,9 +114,21 @@ class PrefixWindow:
         # for the callback-free retained-source comparison after last SELECT.
         positions=deepcopy([m.fx.position(i) for i in (0,2,3,5,10)])
         source_before=source_state(m,captured_positions=positions)
-        parts=[]
+        parts=[];fused=None;fused_fps=None
+        if self.use_fresh_union:
+            # Schema-only known table plan, compiled lazily INSIDE the
+            # measured original apply guard. Every guard reads fresh rows
+            # from one independently validated statement, never a row cache.
+            if self.projection is None:
+                self.projection=FreshTypedUnion(self.engine,self.tables)
+                q=self.projection;self.projection_anchor=(q,q.statement,q.plans,q.slot_types,q.slot_keys)
+            q=self.projection
+            need(type(q) is FreshTypedUnion and q.engine is self.engine and q.tables is self.tables
+                and all(a is b for a,b in zip((q,q.statement,q.plans,q.slot_types,q.slot_keys),self.projection_anchor)))
+            fused,fused_fps=q.read(c,latest,with_fingerprints=True);self.fused_reads+=1
+            need(set(fused)==set(fused_fps)=={t.name for t,_ in latest})
         for (t,bound),(cols,pk) in zip(latest,self.columns):
-            rows=[dict(x) for x in c.execute(sa.select(t).limit(bound+1)).mappings().all()]
+            rows=fused[t.name] if self.use_fresh_union else [dict(x) for x in c.execute(sa.select(t).limit(bound+1)).mappings().all()]
             need(len(rows)<=bound)
             if t is g.custody:
                 key={k:h[k] for k in pk}
@@ -124,7 +140,10 @@ class PrefixWindow:
                 owner=[x for x in rows if all(x[k]==v for k,v in m.physical.items())]
                 need(len(owner)==1 and owner[0]["epoch"]==m.scope.epoch and owner[0]["owner"]=="PB1"
                     and owner[0]["lifecycle"]==m.identity.lifecycle_id)
-            parts.append((t.name,len(rows),_fingerprint_rows(rows,cols,pk,t.name)))
+            # Fused reader calls the identical original type-tagged
+            # _fingerprint_rows on each reconstructed complete table.
+            fp=fused_fps[t.name] if self.use_fresh_union else _fingerprint_rows(rows,cols,pk,t.name)
+            parts.append((t.name,len(rows),fp))
         self.active_context(c)
         need(source_state(m,captured_positions=positions)==source_before)
         self.reads+=1
@@ -204,7 +223,8 @@ class PrefixWindow:
         return dict(original_prior_checks_in_apply=self.checks,reused_prior_only=self.hits,
             outside_original_checks=self.outside,post_dml_original_checks=self.post_dml,raw_guards=self.reads,
             final_pre_economic_guard=self.final_guard,native_nonlock_dml_after_guard=self.first_dmls,
-            no_own_proof_cache=True,no_cross_mutation_cache=True,no_replay_cache=True)
+            fresh_union_enabled=self.use_fresh_union,fresh_union_reads=self.fused_reads,
+            projection_schema_only=True,no_previous_raw_row_reuse=True,no_own_proof_cache=True,no_cross_mutation_cache=True,no_replay_cache=True)
 
 def optimized_drain(receipt,receipt_digest,**kw):
     m=receipt.x
@@ -219,15 +239,15 @@ def optimized_drain(receipt,receipt_digest,**kw):
             return ORIGINAL_DRAIN(receipt,receipt_digest,**kw)
     finally:
         sa.event.remove(m.g.engine,"before_cursor_execute",window.observe)
-        window.entry=None
+        window.entry=None;window.projection=None;window.projection_anchor=None
         report=REPORT.get()
         if report is not None:report.append(window.report())
 
 @contextmanager
-def installed(report=None,*,fault=None):
-    need(REPORT.get() is None and FAULT.get() is None)
-    t=REPORT.set(report);f=FAULT.set(fault)
+def installed(report=None,*,fault=None,use_fresh_union=False):
+    need(REPORT.get() is None and FAULT.get() is None and USE_FRESH_UNION.get() is False and type(use_fresh_union) is bool)
+    t=REPORT.set(report);f=FAULT.set(fault);u=USE_FRESH_UNION.set(use_fresh_union)
     try:
         with patch.object(SelectedThirdReceipt,"drain_sell",new=optimized_drain):
             yield
-    finally:FAULT.reset(f);REPORT.reset(t)
+    finally:USE_FRESH_UNION.reset(u);FAULT.reset(f);REPORT.reset(t)
