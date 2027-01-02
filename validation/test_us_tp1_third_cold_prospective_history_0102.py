@@ -1353,7 +1353,7 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
                         retained_cancel_pair_and_economics="PROVEN_FROM_RETAINED",retained_prior_raw_fingerprint="PROVEN_FROM_RETAINED",
                         retained_pending_third_native_book_link="PROVEN_FROM_RETAINED",
                         historical_buy_owner_raw="PROVEN_FROM_PROSPECTIVE_RETAINED",historical_target_daily_and_policy="PROVEN_FROM_PROSPECTIVE_RETAINED",
-                        historical_stage_contexts=3,retained_context_negatives=9,source_authenticated=False,cold_reconstructed=False,
+                        historical_stage_contexts=3,retained_context_negatives=11,source_authenticated=False,cold_reconstructed=False,
                         order_authorized=False,stage_completed=False,actual_orders=0),cold_result)
                     self.assertEqual(before_rec3,full_snapshot())
                     print("US_TP1_COLD_PROSPECTIVE_HISTORY_PARENT "+json.dumps(dict(load=n,worker_exit=cold.returncode,full_snapshot_unchanged=True,

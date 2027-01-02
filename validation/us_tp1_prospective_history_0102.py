@@ -25,6 +25,7 @@ from trader.compact_core_v4.us_tp1_native_buy_review import ProspectiveUSReviewP
 from trader.compact_core_v4.us_tp1_policy_review import ReviewScope,ReviewContract,verify_review
 from trader.compact_core_v4.us_standard_tp1_native_fixture import _fixture_value,tp1_identity
 from trader.compact_core_v4.balance_custody_evidence import account_balance_current,account_source_digest
+from trader.compact_core_v4.recovery_sources import CustodyRow,balance_rows_digest
 from trader.compact_core_v4.us_standard_tp1_native_fixture import FixtureCurrent
 from tp1_common_typed_contract_bridge import _parse
 
@@ -173,20 +174,34 @@ def verify_daily(value):
     need(f is not None and f.digest==d["expected_feature_digest"],"exact retained fake prior source")
     return PriorFeatureFixture(f,d["exchange"],d["owner_digest"],f.digest,d["basis_identity"])
 
-def target_capture(*,claim,holdings,decision,inventory,body,writer,binding_row,capture_at,original_now,position,evidence,risk,runner,prior,daily,history,gate,owner):
+def account_history(inv,poll,sc,ident,term,at):
+    src=inv["account_source_proof"];roster=poll["verified_roster"];rows=tuple(CustodyRow(*r) for r in roster["rows"])
+    need(len({r.symbol for r in rows})==len(rows) and all(type(r.symbol) is str and bool(r.symbol) and type(r.holding) is int
+         and type(r.orderable) is int and 0<=r.orderable<=r.holding for r in rows)
+         and balance_rows_digest(rows)==roster["rows_sha256"]==src["rows_sha256"]
+         and [r for r in rows if r.symbol==inv["symbol"]]==[CustodyRow(inv["symbol"],inv["holding"],inv["orderable"])]
+         and (poll["market"],poll["account"],poll["verified_token"],poll["verified_source_digest"],poll["failures"],poll["next_ms"],poll["active_token"],poll["lease_until_ms"])==
+            ("US",ident.account_id,src["source_token"],src["source_digest"],0,0,None,None)
+         and roster["observed"]==src["observed"]
+         and account_source_digest(sc,term,src["source_token"],src["observed"],src["rows_sha256"])==src["source_digest"]
+         and account_balance_current(inv,sc,ident,term,lambda:at),"exact historical original account source roster/clock")
+    return True
+
+def target_capture(*,claim,holdings,decision,inventory,body,writer,binding_row,poll,capture_at,original_now,position,evidence,risk,runner,prior,daily,history,gate,owner):
     need(body["event_id"]==claim.identity and body["event_digest"]==encode(claim.item)[1] and body["custody_revision"]==inventory["revision"]
          and body["snapshot_id"]==inventory["snapshot_id"] and (body["holding"],body["orderable"])==(inventory["holding"],inventory["orderable"])
          and capture_at==original_now and writer["term"]==claim.term and verify_daily(daily)==prior,"exact current target writer")
+    need(account_history(inventory,poll,claim.scope,tp1_identity(claim.scope,body["key"]["cycle"]),claim.term,capture_at),"actual current target account source")
     data=dict(event_id=claim.identity,event_digest=encode(claim.item)[1],decision_at=original_now,holdings=holdings,position=position,
         evidence=evidence,risk=risk,runner=runner,prior_daily=daily,wire=history.capture(gate,owner,claim.item.quote),
-        inventory=dict(inventory),writer=dict(writer),binding_row=dict(binding_row),capture_at=capture_at,term=claim.term,
+        inventory=dict(inventory),writer=dict(writer),binding_row=dict(binding_row),poll=dict(poll),capture_at=capture_at,term=claim.term,
         decision=vars(decision),claim_token_digest=hash_text(claim.token))
     return {"historical_source":seal("US_HISTORICAL_FIRST_TARGET_FIXTURE_V1",data)}
 
 def validate_target(body,*,original_item,enrollment):
     try:
         d=open_seal(body["historical_source"],"US_HISTORICAL_FIRST_TARGET_FIXTURE_V1")
-        need(set(d)=={"event_id","event_digest","decision_at","holdings","position","evidence","risk","runner","prior_daily","wire","inventory","writer","binding_row","capture_at","term","decision","claim_token_digest"} and is_sha(d["claim_token_digest"]),"exact historical target schema and claim digest only")
+        need(set(d)=={"event_id","event_digest","decision_at","holdings","position","evidence","risk","runner","prior_daily","wire","inventory","writer","binding_row","poll","capture_at","term","decision","claim_token_digest"} and is_sha(d["claim_token_digest"]),"exact historical target schema and claim digest only")
         need(event_identity(original_item)==d["event_id"]==body["event_id"] and encode(original_item)[1]==d["event_digest"]==body["event_digest"],"original target quote")
         prior=verify_daily(d["prior_daily"]);binding=_parse(enrollment.binding_json);ctx=enrollment.context
         need(verify_wire(d["wire"],original_item.quote)==verify_wire(binding["historical_native_wire"],ctx.quote),"same historical original BUY owner throughout explicit fixture")
@@ -199,7 +214,8 @@ def validate_target(body,*,original_item,enrollment):
              and (br["market"],br["account"],br["epoch"],br["owner"],br["lifecycle"],br["symbol"])==("US",account,sc.epoch,"US_STANDARD",scope.cycle,ctx.symbol)
              and (inv["market"],inv["account"],inv["symbol"])==("US",account,ctx.symbol) and inv["snapshot_id"].startswith("account-balance-")
              and account_balance_current(inv,sc,ident,d["term"],lambda:d["capture_at"])
-             and acct["source_digest"]==account_source_digest(sc,d["term"],acct["source_token"],acct["observed"],acct["rows_sha256"]),"exact historical writer/binding/custody source and decision time")
+             and acct["source_digest"]==account_source_digest(sc,d["term"],acct["source_token"],acct["observed"],acct["rows_sha256"])
+             and account_history(inv,d["poll"],sc,ident,d["term"],d["capture_at"]),"exact historical writer/binding/custody source and decision time")
         need(type(h) is HoldingProof and h.scope==original_item.event.scope and h.account_proven is True and (inv["snapshot_id"],inv["revision"],inv["holding"],inv["orderable"],inv["uncertain"])==
             (body["snapshot_id"],body["custody_revision"],body["holding"],body["orderable"],False),"retained actual first custody")
         applied=AppliedBuyFixture(enrollment.verified_applied_qty,enrollment.verified_applied_notional,enrollment.receipt_digest,
@@ -214,6 +230,7 @@ def stage_capture(ctx,data,*,writer,custody,binding,poll,history,gate,owner):
     need(type(ctx) is FixtureCurrent and data["event_id"]==ctx.claim.identity and data["event_digest"]==encode(ctx.claim.item)[1]
          and data["current_context_digest"]==hash_text(_dump(_fixture_value(ctx))) and data["claim_token_digest"]==hash_text(ctx.claim.token),
          "actual native current proof preimage at original writer")
+    need(account_history(custody,poll,ctx.claim.scope,tp1_identity(ctx.claim.scope,data["cycle"]),ctx.term,ctx.now),"actual current stage account source")
     payload=dict(event_id=ctx.claim.identity,event_digest=encode(ctx.claim.item)[1],decision_at=ctx.now,holdings=ctx.holdings,position=ctx.position,
         evidence=ctx.evidence,risk=ctx.risk,runner=ctx.runner,prior=ctx.prior,wire=history.capture(gate,owner,ctx.claim.item.quote),
         snapshot_id=ctx.snapshot_id,term=ctx.term,claim_token_digest=data["claim_token_digest"],original_full_context_digest=data["current_context_digest"],
@@ -248,6 +265,7 @@ def validate_stage(data,*,item,enrollment,ordinal,prior):
          and (poll["market"],poll["account"],poll["verified_token"],poll["verified_source_digest"],poll["failures"],poll["next_ms"],poll["active_token"],poll["lease_until_ms"])==
              ("US",account,acct["source_token"],acct["source_digest"],0,0,None,None),
          "exact historical stage custody and account source, not current")
+    need(account_history(inv,poll,sc,ident,d["term"],d["decision_at"]),"exact historical stage roster")
     if ordinal>1:need((inv["revision"],acct["source_digest"],acct["observed"])==(data["custody_revision"],data["account_source_digest"],data["account_source_observed_at"]),"exact original stage source anchors")
     if ordinal==3:
         from tp1_common_locked_continuation import _primitive
