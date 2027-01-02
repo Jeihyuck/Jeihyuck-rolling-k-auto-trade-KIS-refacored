@@ -91,6 +91,8 @@ class KRSelectedCancelFixture(KRActualSelectiveFake):
             proof=x.proof(source,cap,a)
             self.assertEqual("FIXTURE_SELECTED_CANCEL_PROOF_REQUIRED",IsolatedCancelRecovery(self.g).apply(
                 identity=e.identity,symbol=self.symbol,attempt_id=ATTEMPT,proof=proof))
+            self.assertEqual("FIXTURE_SELECTED_CANCEL_PROOF_REQUIRED",IsolatedCancelRecovery(self.g)._apply(
+                identity=e.identity,symbol=self.symbol,attempt_id=ATTEMPT,proof=proof,budget=None))
             def mutated(fn):
                 raw=json.loads(source.raw_pages_json);fn(raw);t=dump(raw)
                 return replace(source,raw_pages_json=t,raw_pages_digest=hash_text(t))
@@ -100,6 +102,9 @@ class KRSelectedCancelFixture(KRActualSelectiveFake):
                 mutated(lambda x:x["pages"][0]["rows"][3].update(odno="777")),
                 mutated(lambda x:x["pages"][0]["rows"][3].update(pdno="000660")),
                 mutated(lambda x:x["pages"][0]["rows"][3].update(tot_ccld_qty="1")),
+                mutated(lambda x:x["pages"][0]["rows"][3].update(avg_prvs="1")),
+                mutated(lambda x:x["pages"][0]["rows"][3].update(ord_dvsn_cd="00")),
+                mutated(lambda x:x["pages"][0]["rows"][3].update(unknown_alias="3")),
                 mutated(lambda x:x.update(all_exchanges=False)),
                 mutated(lambda x:x["pages"][0].update(continuation="MORE")),
                 mutated(lambda x:x["pages"][0]["rows"].append(dict(x["pages"][0]["rows"][-1])))]
@@ -166,7 +171,15 @@ class KRSelectedCancelFixture(KRActualSelectiveFake):
         h=self.custody();bp=h["account_source_proof"]
         current=ContinuationCustodyAudit("KR",e.identity.account_id,self.scope.epoch,e.identity.lifecycle_id,self.symbol,
             h["snapshot_id"],h["revision"],0,0,native.observed_at,self.now,timedelta(seconds=30),False,False,True,0,bp["source_digest"])
-        self.assertEqual("STAGE_PROOF_UNPROVEN",stage_diagnostic(root,audit,replace(current,holding=1,orderable=1)).status)
+        for bad in (replace(current,holding=1,orderable=1),replace(current,orderable=1),
+                replace(current,now=current.observed_at+timedelta(seconds=31)),
+                replace(current,now=current.observed_at-timedelta(seconds=1)),
+                replace(current,unreflected_local_reserved=1),replace(current,source_digest="invalid"),
+                replace(current,unresolved=True)):
+            self.assertEqual("STAGE_PROOF_UNPROVEN",stage_diagnostic(root,audit,bad).status)
+        for bad in (replace(audit,diagnostic_qty=1),replace(audit,terminal_chain_digest=None),
+                replace(audit,remaining_target=1),replace(audit,stage_completed=True)):
+            self.assertEqual("STAGE_PROOF_UNPROVEN",stage_diagnostic(root,bad,current).status)
         # Isolated read-only decision table for KEEP25. This deliberately does
         # not claim a genuine actual candidate KEEP25 fill or a TP2 proof.
         b=json.loads(root.target_body);b.update(classification="KEEP25",target_qty=1)

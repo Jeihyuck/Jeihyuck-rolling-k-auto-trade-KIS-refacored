@@ -15,7 +15,7 @@ import sqlalchemy as sa
 from kr_tp1_selective_fake_execution_fixture import KIND,ROOT,need,ClosedPriorRootsReadOnly
 from tp1_common_orderless_continuation import (StageTargetRoot,NativeCancelSourceFixture,StageAttemptTerminalAudit,
     StageActionAudit,ContinuationCustodyAudit,ContinuationAudit,audit_continuation,generic_cancel_row_is_source_proof,
-    dump,digest,hash_text)
+    dump,digest,hash_text,is_sha,qty,clock,amount,text)
 from trader.compact_core_v4.cancel_recovery import IsolatedCancelRecovery,TerminalCancellationEvidence,CancellationCustodyWitness
 from trader.compact_core_v4.kr_ack_evidence import RetainedKRAck,verify_original_ack
 from trader.compact_core_v4.kr_sell_native_amount import NativeKRSellBook,raw_rows_digest,verify_native_kr_book_proof
@@ -84,17 +84,28 @@ def stage_diagnostic(root,audit,custody):
     """Consumes orderless *already verified fixture* audit, never a native stage certificate."""
     try:
         if (type(root) is not StageTargetRoot or not root.valid() or type(audit) is not ContinuationAudit
-                or type(custody) is not ContinuationCustodyAudit or audit.order_authorized or audit.stage_completed):
+                or type(custody) is not ContinuationCustodyAudit or audit.order_authorized is not False or audit.stage_completed is not False):
             return StageDiagnostic("STAGE_PROOF_UNPROVEN")
         i=root.identity
-        if (custody.market,custody.account,custody.epoch,custody.cycle,custody.symbol)!=(i.market,i.account_id,i.trading_epoch_id,i.lifecycle_id,root.symbol):
+        if ((custody.market,custody.account,custody.epoch,custody.cycle,custody.symbol)!=(i.market,i.account_id,i.trading_epoch_id,i.lifecycle_id,root.symbol)
+                or not text(custody.snapshot_id) or not qty(custody.revision) or not qty(custody.holding) or not qty(custody.orderable)
+                or custody.orderable>custody.holding or not clock(custody.observed_at) or not clock(custody.now)
+                or not root.first_event_observed_at<custody.observed_at<=custody.now
+                or type(custody.max_age) is not timedelta or not timedelta(0)<custody.max_age<=timedelta(seconds=30)
+                or custody.now-custody.observed_at>custody.max_age or custody.unreflected_local_reserved!=0
+                or type(custody.unreflected_local_reserved) is not int or custody.uncertain is not False or custody.unresolved is not False
+                or custody.reflection_proven is not True or not is_sha(custody.source_digest)
+                or not all(qty(v) for v in (audit.confirmed_stage_fill,audit.remaining_target,audit.diagnostic_qty))
+                or not 0<audit.confirmed_stage_fill<=root.target_qty or audit.remaining_target!=root.target_qty-audit.confirmed_stage_fill
+                or custody.holding!=root.initial_holding-audit.confirmed_stage_fill or not amount(audit.cumulative_notional)
+                or audit.cumulative_notional<=0 or not is_sha(audit.terminal_chain_digest)):
             return StageDiagnostic("STAGE_PROOF_UNPROVEN")
-        if audit.status=="REMAINDER_AUDIT_ONLY" and audit.confirmed_stage_fill<root.target_qty:
+        if (audit.status=="REMAINDER_AUDIT_ONLY" and audit.confirmed_stage_fill<root.target_qty
+                and audit.diagnostic_qty==min(audit.remaining_target,custody.holding,custody.orderable)):
             return StageDiagnostic("TP1_INCOMPLETE_NO_DOWNSTREAM")
         b=json.loads(root.target_body)
         if not (audit.status=="TARGET_ECONOMICS_REACHED_AUDIT_ONLY" and audit.confirmed_stage_fill==root.target_qty
-                and audit.remaining_target==0 and custody.uncertain is False and custody.unresolved is False
-                and custody.reflection_proven is True and custody.holding==root.initial_holding-root.target_qty):
+                and audit.remaining_target==audit.diagnostic_qty==0):
             return StageDiagnostic("STAGE_PROOF_UNPROVEN")
         if custody.holding==0 and b["classification"]=="FULL":
             return StageDiagnostic("FULL_CLOSED_NO_DOWNSTREAM")
@@ -244,7 +255,9 @@ class KRFixtureCancellationAudit:
             and type(page["rows"]) is list and len(page["rows"])==4 and page["rows"][:2]==list(cap.book.rows[:2]))
         rows=page["rows"];need(len({canonical_no(v["odno"]) for v in rows})==4)
         parent,child=rows[2:];old=cap.book.rows[-1]
-        need(canonical_no(parent["odno"])==PARENT and canonical_no(child["odno"])==CHILD
+        need(set(parent)==set(old)|{"cnc_cfrm_qty","cncl_yn"} and set(child)==set(parent)|{"orgn_odno"}
+            and all(child[k]==parent[k] for k in parent if k not in {"odno","ord_qty","tot_ccld_qty","tot_ccld_amt","avg_prvs","ord_tmd"})
+            and canonical_no(parent["odno"])==PARENT and canonical_no(child["odno"])==CHILD
             and canonical_no(child["orgn_odno"])==PARENT and child["odno"]!=parent["odno"]
             and all(parent[k]==old[k] for k in old if k not in {"rmn_qty","cncl_cfrm_qty","cnc_cfrm_qty","cncl_yn"})
             and parent["cncl_yn"]=="Y" and cancel_qty(parent)==source.cancelled and q(parent,"rmn_qty")==0
@@ -253,7 +266,7 @@ class KRFixtureCancellationAudit:
             and child["pdno"]==e.symbol and child["ord_dt"]==parent["ord_dt"] and child["market"]=="J"
             and child["sll_buy_dvsn_cd"]=="01" and child["cncl_yn"]=="Y"
             and q(child,"ord_qty")==source.cancelled and q(child,"tot_ccld_qty")==q(child,"rmn_qty")==q(child,"rjct_qty")==0
-            and cancel_qty(child)==source.cancelled and Decimal(child["tot_ccld_amt"])==0
+            and cancel_qty(child)==source.cancelled and Decimal(child["tot_ccld_amt"])==Decimal(child["avg_prvs"])==0 and child["ord_dvsn_cd"]==parent["ord_dvsn_cd"]=="01"
             and raw_clock(parent)<raw_clock(child)<=source.observed_at and cap.observed<=raw_clock(child))
         return True
 
