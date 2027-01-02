@@ -54,7 +54,7 @@ from us_tp1_native_cancel_fixture import (raw_order,read_fake_book,verify_book,e
 from us_tp1_prospective_history_0102 import (HistoricalWireCapture,attach_buy,verify_buy,freeze_daily,target_capture,validate_target,stage_capture,open_seal,seal)
 from us_tp1_history_paired_profiler_0102 import ThirdBoundaryProfiler
 from us_str05_held_minute_source_0102 import row as held_row,capture as capture_held,verified_store,next_full_minute,HeldMinuteCapture
-from us_str05_typed_decision_0102 import read_selected_decision
+from us_str05_typed_decision_0102 import read_selected_decision,SelectedTerminalBuyLocalWitness,TerminalBuyLocalSeal
 from tempfile import TemporaryDirectory
 
 class NativeUSOrdinal2Completion(PreparedLifecycle):
@@ -204,7 +204,10 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
                  original_buy.verified_applied_notional,original_buy.price_basis))
         self.assertFalse(original_buy.order_authorized)
         binding=json.loads(original_buy.binding_json);self.assertEqual(base,binding["base_payload"])
-        terminal_observed_at=self.runtime._gate.clock() # actual local verified terminal receipt observation, not exchange fill timestamp
+        with self.engine.begin() as db:
+            local_witness=SelectedTerminalBuyLocalWitness.capture(db,self.runtime,enrollment_table=probe.table,buy_identity=ident,
+                receipt_digest=rec,symbol=symbol,verify_historical_buy=verify_historical,snapshot="postbuy-holding",term=1)
+        terminal_observed_at=local_witness.observed_at # actual local verified receipt observation, not exchange fill timestamp
         self.now+=timedelta(minutes=2)
         roster=dict(identity=ident,symbol=symbol,attempt_id="a",client_key="a",receipt_digest=rec,
                     custody_snapshot_id="postbuy-holding",capacity_per_symbol=4,term=1)
@@ -285,7 +288,7 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
             runner=runner|{"verified_high":float(first.high)}
             params=dict(rt=self.runtime,reg=reg,claim=c,holdings=hp,position=position,evidence=evidence,risk=risk,
                 runner=runner,gate=self.proof_gate,owner=owner,peak=peak_cap,current=current_cap,db_path=path,
-                terminal_observed_at=terminal_observed_at,snapshot=snap,term=1,basis=BASIS)
+                local_witness=local_witness,local_seal=local_witness.seal,snapshot=snap,term=1,basis=BASIS)
             def snapshot():
                 with self.engine.connect() as db:
                     tables=list(self.g.metadata.tables.values())+[applications,settlement_evidence,reg.targets,reg.native_enrollment,
@@ -315,7 +318,10 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
             # Same source payload but coherent wrong scope, retrospective
             # peak substitution, duplicates/forming/gap native raw rows.
             data=json.loads(current_cap.body);data["symbol"]="WRONG";bad_scope=HeldMinuteCapture(dump(data),dg(data))
-            bad_sources=[dict(current=bad_scope),dict(peak=current_cap)]
+            altered=json.loads(local_witness.seal.body)
+            altered["terminal_local_observed_at"]=(terminal_observed_at-timedelta(minutes=1)).isoformat()
+            forged_text=dump(altered);forged_seal=TerminalBuyLocalSeal(forged_text,sha256(forged_text.encode()).hexdigest())
+            bad_sources=[dict(current=bad_scope),dict(peak=current_cap),dict(local_seal=forged_seal)]
             for raw in ([first_raw,first_raw,current_raw],[first_raw,held_row(self.us,first_start+timedelta(minutes=2),close_px)],
                         [current_raw]):
                 cap=capture_held(self.us,symbol=symbol,now=self.now,rows=raw)
@@ -338,6 +344,31 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
             finally:self.now=old_now
             self.assertEqual(prior_state,snapshot())
             self.assertEqual(result,decide())
+            # Coherently hashed, but orphan original target/enrollment/cash
+            # source rows in the actual same-writer transaction are denied.
+            for orphan in ("TARGET","ENROLLMENT","CASH_REFRESH"):
+                with self.engine.begin() as db:
+                    sp=db.begin_nested()
+                    try:
+                        if orphan=="TARGET":
+                            key=dict(market="US",account=ident.account_id,owner="US_STANDARD",cycle="orphan-str05-fixture",stage="TP1")
+                            body=dump(dict(key=key,symbol=symbol,fixture_only=True,contract_sha=binding["candidate_sha"]))
+                            db.execute(reg.targets.insert().values(**key,symbol=symbol,contract_sha=binding["candidate_sha"],
+                                       body=body,digest=sha256(body.encode()).hexdigest()))
+                        elif orphan=="ENROLLMENT":
+                            old=dict(db.execute(sa.select(reg.native_enrollment)).mappings().one());body=json.loads(old["body"])
+                            body["identity"]["lifecycle_id"]="orphan-str05-fixture";body["attempt_id"]="orphan-str05-attempt"
+                            body=dump(body)
+                            db.execute(reg.native_enrollment.insert().values(**(old|{"cycle":"orphan-str05-fixture","attempt_id":"orphan-str05-attempt",
+                                "body":body,"digest":sha256(body.encode()).hexdigest()})))
+                        else:
+                            old=dict(db.execute(sa.select(self.runtime._cash_gate.cash_refreshes)).mappings().one())
+                            db.execute(self.runtime._cash_gate.cash_refreshes.insert().values(**(old|{"attempt_id":"orphan-str05-refresh",
+                                "snapshot_id":"orphan-str05-cash-snapshot"})))
+                        self.assertEqual("STR05_TYPED_INPUT_UNPROVEN",read_selected_decision(db,**params).status,orphan)
+                    finally:sp.rollback()
+                self.assertEqual(prior_state,snapshot())
+            self.assertEqual(result,decide())
             # Original actual durable completed-minute conflict quarantine
             # after exact prior source: never auto-restore conflict.
             from trader.us.entry_timing.opening_observer import open_store,persist_bars,load_bars
@@ -355,6 +386,7 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
             print("US_STR05_TYPED_DECISION_GATE "+json.dumps(dict(load=n,case=case,decision_status=result.status,target=result.target_qty,
                 first_observed_peak=True,current_completed_native=True,actual_buy_qty=4,actual_buy_cost=str(cost),
                 gross_cost_basis="ACTUAL_BUY_FILL_NOTIONAL_BEFORE_FEE",native_source_observations=2,
-                old_contract_preserved=True,source_mutation_denied=len(bad_sources),context_priority_denied=len(neg),
-                stale_denied=True,actual_conflict_quarantine_denied=True,all_pg_state_unchanged=True,
+                old_contract_preserved=True,original_tp_priority_checked=True,source_mutation_denied=len(bad_sources),context_priority_denied=len(neg),
+                stale_denied=True,actual_conflict_quarantine_denied=True,coherent_local_observation_time_denied=True,
+                coherent_orphan_roots_denied=3,all_pg_state_unchanged=True,
                 fake_buy=1,fake_sell=0,actual_orders=0,order_authorized=False,stage_completed=False),sort_keys=True),flush=True)

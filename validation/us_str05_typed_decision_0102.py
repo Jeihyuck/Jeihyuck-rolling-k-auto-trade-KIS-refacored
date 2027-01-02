@@ -22,7 +22,7 @@ from trader.compact_core_v4.holding_ownership import HoldingProof
 from trader.compact_core_v4.us_tp1_native_target import AppliedBuyFixture,_original_clear
 from trader.compact_core_v4.us_tp1_policy_review import (FirstObservation,GivebackObservation,ReviewScope,ReviewContract,
     verify_review,first_tp_review,giveback_review,choose_review)
-from trader.us.market_state_overlay import resolve_profit_capture_stage_quantity
+from trader.us.market_state_overlay import resolve_profit_capture_stage_quantity,build_profit_capture_intents
 from trader.us.entry_timing.opening_observer import load_bars
 from trader.settlement.schema import applications,evidence as settlement_evidence
 from tp1_common_locked_continuation import PriorTerminalRoot,LinkedAttempt,BoundedLinkedInventory,_receipt_economics,IncompleteInventory,_primitive
@@ -44,6 +44,81 @@ class STR05DecisionAudit:
     order_authorized:bool=False
 
 @dataclass(frozen=True)
+class TerminalBuyLocalSeal:
+    body:str
+    digest:str
+
+@dataclass(frozen=True)
+class SelectedTerminalBuyLocalWitness:
+    """Explicit selected fixture retained observation, not exchange fill time
+    or cold/runtime source authentication. Captured only at actual original
+    terminal receipt readback while writer/custody held."""
+    seal:TerminalBuyLocalSeal
+    buy_identity:SemanticActionIdentity
+    enrollment_table:object
+    receipt_digest:str
+    symbol:str
+    engine:object
+    verify_historical_buy:object
+
+    @property
+    def observed_at(self):
+        return datetime.fromisoformat(json.loads(self.seal.body)["terminal_local_observed_at"])
+
+    @classmethod
+    def capture(cls,c,rt,*,enrollment_table,buy_identity,receipt_digest,symbol,verify_historical_buy,snapshot,term):
+        g=rt._gateway;sc=rt._scope;phys=dict(market="US",account=buy_identity.account_id,symbol=symbol)
+        require(c.engine is g.engine and c.in_transaction() and c.dialect.name=="postgresql"
+            and buy_identity.market=="US" and buy_identity.action=="ENTRY" and buy_identity.env=="practice"
+            and buy_identity==SemanticActionIdentity("practice",sha256(sc.account.encode()).hexdigest(),"US",sc.epoch,
+                "US_STANDARD",buy_identity.lifecycle_id,"ENTRY",sc.trading_date),"exact original prospective BUY scope")
+        w=g._locked(c,g.writer,dict(market="US",account=buy_identity.account_id),"term")
+        v=g._locked(c,g.custody,phys,"holding")
+        owner=c.execute(sa.select(g.binding.c.owner,g.binding.c.lifecycle).where(
+             g._where(g.binding,dict(**phys,epoch=sc.epoch))).limit(2)).all()
+        require(w is not None and w["epoch"]==sc.epoch and w["term"]==term==rt._writer_term and v is not None
+            and v["snapshot_id"]==snapshot and v["uncertain"] is False and owner==[("US_STANDARD",buy_identity.lifecycle_id)],
+            "same original terminal BUY writer/custody/owner")
+        buy=read_typed_enrollment(c,runtime=rt,enrollment_table=enrollment_table,identity=buy_identity,
+                 symbol=symbol,receipt_digest=receipt_digest,verify_historical_adapter=verify_historical_buy)
+        require(buy.status=="TYPED_TERMINAL_BUY_COMMITMENT_AUDIT_ONLY" and not buy.order_authorized
+            and buy.verified_applied_qty==v["holding"]==v["orderable"],"actual terminal original BUY receipt readback")
+        observed=rt._gate.clock()
+        require(observed>=buy.context.decision_at and observed.tzinfo is not None,"actual local BUY observation clock")
+        roots=cls._read_immutable(c,rt,enrollment_table,buy)
+        body=dump(dict(kind="US_STR05_SELECTED_TERMINAL_BUY_LOCAL_OBSERVATION",market="US",account=buy_identity.account_id,
+            epoch=sc.epoch,cycle=buy_identity.lifecycle_id,symbol=symbol,term=term,terminal_local_observed_at=observed.isoformat(),
+            original_buy_receipt=receipt_digest,original_buy_enrollment=buy.enrollment_digest,original_buy_event=buy.context.bar_event_id,
+            original_immutable_roots=roots,local_custody_snapshot=snapshot,local_custody_revision=v["revision"],
+            fixture_only=True,exchange_fill_timestamp_proven=False,order_authorized=False))
+        return cls(TerminalBuyLocalSeal(body,sha256(body.encode()).hexdigest()),buy_identity,enrollment_table,
+                   receipt_digest,symbol,g.engine,verify_historical_buy)
+
+    @staticmethod
+    def _read_immutable(c,rt,enrollment_table,buy):
+        g=rt._gateway;i=buy.context.identity;k=dict(market=i.market,account=i.account_id,owner=i.strategy_owner,cycle=i.lifecycle_id)
+        rows=(one(c,g,enrollment_table,k),one(c,g,g.receipts,dict(digest=buy.receipt_digest)),
+              one(c,g,rt._inbox.events,dict(identity=buy.context.bar_event_id)))
+        require(all(x is not None for x in rows),"exact original immutable local BUY observation roots")
+        return dg(_primitive(tuple(dict(x) for x in rows)))
+
+    def verify(self,c,rt,reg,seal,buy,*,term):
+        g=rt._gateway;sc=rt._scope;i=self.buy_identity;b=json.loads(seal.body)
+        require(type(self) is SelectedTerminalBuyLocalWitness and type(seal) is TerminalBuyLocalSeal
+            and seal==self.seal and dump(b)==seal.body and sha256(seal.body.encode()).hexdigest()==seal.digest
+            and c.engine is self.engine is g.engine and c.in_transaction()
+            and reg.buy_identity==i and reg.native_enrollment is self.enrollment_table
+            and reg.original_receipt_digest==self.receipt_digest and reg.buy_symbol==self.symbol
+            and reg.verify_historical_buy is self.verify_historical_buy and buy.context.identity==i
+            and all(b[k]==v for k,v in dict(kind="US_STR05_SELECTED_TERMINAL_BUY_LOCAL_OBSERVATION",market="US",account=i.account_id,
+                epoch=sc.epoch,cycle=i.lifecycle_id,symbol=self.symbol,term=term,original_buy_receipt=buy.receipt_digest,
+                original_buy_enrollment=buy.enrollment_digest,original_buy_event=buy.context.bar_event_id,
+                fixture_only=True,exchange_fill_timestamp_proven=False,order_authorized=False).items())
+            and b["original_immutable_roots"]==self._read_immutable(c,rt,self.enrollment_table,buy)
+            and self.observed_at>=buy.context.decision_at,"same retained selected local original terminal BUY observation")
+        return self.observed_at
+
+@dataclass(frozen=True)
 class SingleBuyAuditScope:
     identity:SemanticActionIdentity
     symbol:str
@@ -59,11 +134,20 @@ def _closed_single_buy(c,rt,reg,identity,symbol,buy):
     def only(tab):
         rows=full(tab,1);require(len(rows)==1,"exact selected root inventory "+tab.name);return rows[0]
     a=only(g.actions);t=only(g.attempts);br=only(rt._cash_gate.reserved);ack=only(g.ack_bindings)
+    en=only(reg.native_enrollment);refresh=only(rt._cash_gate.cash_refreshes);cash=only(rt._cash_gate.cash);poll=only(g.balance_poll_state)
+    i=ctx.identity
+    require(en["market"]=="US" and en["account"]==i.account_id and en["owner"]=="US_STANDARD" and en["cycle"]==i.lifecycle_id
+            and en["attempt_id"]==aid and en["digest"]==buy.enrollment_digest and en["contract_sha"]==buy.candidate_sha
+            and refresh["attempt_id"]==aid and refresh["market"]=="US" and refresh["account"]==i.account_id
+            and refresh["snapshot_id"]!=refresh["previous_snapshot_id"] and bool(refresh["proof_digest"])
+            and cash["market"]=="US" and cash["account"]==i.account_id and cash["epoch"]==i.trading_epoch_id
+            and cash["snapshot_id"]==refresh["snapshot_id"] and cash["uncertain"] is False
+            and poll["market"]=="US" and poll["account"]==i.account_id,"exact one original BUY enrollment/cash refresh/current cash")
     journal=only(g.dispatch_journal);bo=only(rt._buy.outcomes)
     require(a["action_key"]==ctx.identity.action_key and t["attempt_id"]==br["attempt_id"]==ack["attempt_id"]==
         journal["attempt_id"]==bo["attempt_id"]==aid and t["action_key"]==br["action_key"]==journal["action_key"]==bo["action_key"]==a["action_key"],
         "exact original selected BUY physical linkage")
-    for tab in (g.reservations,rt._sell.outcomes,g.cancel_proofs,g.local_no_send,g.tqqq_cancel_proofs,g.tqqq_exit_proofs,
+    for tab in (reg.targets,rt._cash_gate.sell_cash_refreshes,g.reservations,rt._sell.outcomes,g.cancel_proofs,g.local_no_send,g.tqqq_cancel_proofs,g.tqqq_exit_proofs,
                 g.us_runner_proofs,g.us_runner_quote_refresh,g.us_standard_tp1_proofs,g.us_standard_tp1_second_proofs,g.us_standard_tp1_third_proofs):
         require(not full(tab,0),"no other selected economic or stage root")
     rs=full(g.receipts,32);ev=full(settlement_evidence,32);apps=full(applications,1)
@@ -78,10 +162,10 @@ def _closed_single_buy(c,rt,reg,identity,symbol,buy):
     _receipt_economics(inventory,root,(prior,),())
     return tuple((t.name,tuple(full(t,256 if t is rt._inbox.events else 32))) for t in
          (g.actions,g.attempts,rt._cash_gate.reserved,g.ack_bindings,g.dispatch_journal,rt._buy.outcomes,
-          g.receipts,applications,settlement_evidence,rt._cash_gate.cash_refreshes,reg.native_enrollment,reg.targets,rt._inbox.events))
+          g.receipts,applications,settlement_evidence,rt._cash_gate.cash_refreshes,rt._cash_gate.cash,rt._cash_gate.sell_cash_refreshes,g.balance_poll_state,reg.native_enrollment,reg.targets,rt._inbox.events))
 
 def read_selected_decision(c,*,rt,reg,claim,holdings,position,evidence,risk,runner,gate,owner,
-                           peak,current,db_path,terminal_observed_at,snapshot,term,basis):
+                           peak,current,db_path,local_witness,local_seal,snapshot,term,basis):
     fail=lambda why:STR05DecisionAudit(why)
     try:
         g=rt._gateway;sc=rt._scope;item=claim.item;event=item.event;symbol=event.symbol;now=rt._gate.clock()
@@ -107,6 +191,8 @@ def read_selected_decision(c,*,rt,reg,claim,holdings,position,evidence,risk,runn
         require(buy.status=="TYPED_TERMINAL_BUY_COMMITMENT_AUDIT_ONLY" and not buy.order_authorized
             and buy.verified_applied_qty==inv["holding"] and buy.verified_applied_notional>0
             and buy.price_basis=="ACTUAL_BUY_FILL_NOTIONAL_BEFORE_FEE","exact single original terminal BUY gross economics")
+        require(type(local_witness) is SelectedTerminalBuyLocalWitness and type(local_seal) is TerminalBuyLocalSeal,"exact retained selected local observation capability")
+        terminal_observed_at=local_witness.verify(c,rt,reg,local_seal,buy,term=term)
         closed=_closed_single_buy(c,rt,reg,ident,symbol,buy)
         binding=json.loads(buy.binding_json);p=binding["candidate_payload"];base=binding["base_payload"]
         revscope=ReviewScope(**p["scope"]);review=ReviewContract(json.dumps(p,sort_keys=True,separators=(",",":"),ensure_ascii=False,allow_nan=False),binding["candidate_sha"])
@@ -148,6 +234,15 @@ def read_selected_decision(c,*,rt,reg,claim,holdings,position,evidence,risk,runn
         shared=resolve_profit_capture_stage_quantity(holding_qty=qty,sell_fraction=.50,
                 runner_min_remain_pct=float(base["management"]["profit_capture"]["runner_min_remain_pct"]))
         mark=item.quote.bid;event_digest=encode(item)[1];pe=first.close*qty-cost
+        # Actual original signed profit-capture overlay, same verified cost
+        # and native decision price; existing TP is never shadowed by STR05.
+        original_position=dict(position,current_price=float(mark),broker_avg_price=float(entry),
+            broker_avg_price_source="kis_pchs_avg_pric",broker_avg_price_currency="USD",broker_avg_price_asof=now.isoformat(),
+            balance_source="kis_balance_authoritative",authoritative_positions=True,
+            resolved_quote_asof=event.source_at.isoformat(),resolved_quote_source="KIS_WEBSOCKET_COLLECTOR")
+        old_tp=build_profit_capture_intents([original_position],{"profit_capture_enabled":True},now=now,
+            profit_capture_state={symbol:{}},defer_pending_until_claim=True,decision_clock=lambda:now)
+        if old_tp:return fail("STR05_ORIGINAL_TP_PRIORITY")
         tp=first_tp_review(review=review,base_contract=base,observation=FirstObservation(revscope,review.digest,
               claim.identity,event_digest,now,event.source_at,event.observed_at,mark,entry,qty,inv["orderable"],basis,
               None,None,AGE,"NOT_TRIGGERED","CLEAR",True,True,True))
@@ -158,7 +253,8 @@ def read_selected_decision(c,*,rt,reg,claim,holdings,position,evidence,risk,runn
         # Final independent original current source/semantic debt and event.
         require(locked_scope(c,rt,ident,symbol,term,snapshot)==initial and _stage_debt(c,rt,ident,symbol,inv)==debt
             and dict(one(c,g,rt._inbox.events,dict(identity=claim.identity)))==dict(ev)
-            and _closed_single_buy(c,rt,reg,ident,symbol,buy)==closed and store_current(),
+            and _closed_single_buy(c,rt,reg,ident,symbol,buy)==closed
+            and local_witness.verify(c,rt,reg,local_seal,buy,term=term)==terminal_observed_at and store_current(),
             "final exact original current writer/claim/no debt/source")
         final=rt._gate.clock()
         require(rt._native_quote_fence.read_bound_observation(gate,owner,symbol,now=final,max_source_age=AGE,max_observed_age=AGE,
@@ -169,6 +265,7 @@ def read_selected_decision(c,*,rt,reg,claim,holdings,position,evidence,risk,runn
         require(0<selected.target_qty<=shared and selected.target_qty<qty,"exact isolated shared partial capacity")
         body=dump(dict(kind="US_STR05_TYPED_DECISION_AUDIT_ONLY",scope=revscope.payload(),buy_enrollment=buy.enrollment_digest,
             original_buy_receipt=buy.receipt_digest,terminal_buy_local_observed=terminal_observed_at.isoformat(),
+            original_local_observation_seal=local_seal.digest,
             peak_source=peak.digest,current_source=current.digest,candidate_contract=review.digest,legacy_contract=base["sha256"],
             gross_price_basis=buy.price_basis,advisory=json.loads(selected.evidence_body),order_authorized=False,
             source_authenticated=False,stage_completed=False))
