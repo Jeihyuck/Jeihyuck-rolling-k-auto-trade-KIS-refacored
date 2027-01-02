@@ -125,6 +125,14 @@ def _extract_input_field_name(error_msg: str) -> str:
 # ---------------------------------------------------------------------------
 # Token cache (in-process)
 # ---------------------------------------------------------------------------
+def _safe_header_text(value) -> bool:
+    # KIS app credentials and bearer tokens are local header material.
+    # Never forward whitespace/control/non-ASCII or malformed Unicode into
+    # a requests error whose repr could expose it.
+    return (type(value) is str and 0 < len(value) <= 64 * 1024
+            and all(33 <= ord(c) <= 126 for c in value))
+
+
 @dataclass(frozen=True, repr=False)
 class _TokenOwner:
     env: str
@@ -136,11 +144,17 @@ class _TokenOwner:
     def key(self) -> str:
         # Versioned, nonreversible local cache namespace. Never log the
         # digest, raw app pair or bearer token.
-        body = json.dumps(
-            ["us-kis-token-owner-v2", self.env, self.base_url, self.app_key],
-            ensure_ascii=False, separators=(",", ":"),
-        ).encode("utf-8")
-        return hmac.new(self.app_secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
+        try:
+            if not all(_safe_header_text(v) for v in
+                       (self.env, self.base_url, self.app_key, self.app_secret)):
+                raise ValueError("invalid credential encoding")
+            body = json.dumps(
+                ["us-kis-token-owner-v2", self.env, self.base_url, self.app_key],
+                ensure_ascii=True, separators=(",", ":"),
+            ).encode("ascii")
+            return hmac.new(self.app_secret.encode("ascii"), body, hashlib.sha256).hexdigest()
+        except (UnicodeError, TypeError, ValueError):
+            raise KisUSClientError("US_TOKEN_OWNER_UNPROVEN") from None
 
 
 @dataclass(frozen=True, repr=False)
@@ -150,7 +164,7 @@ class _TokenEntry:
     expires_at: datetime
 
     def usable(self, owner: _TokenOwner, now: datetime) -> bool:
-        return (self.owner == owner.key and type(self.token) is str and bool(self.token)
+        return (self.owner == owner.key and _safe_header_text(self.token)
                 and type(self.expires_at) is datetime and self.expires_at.tzinfo is None
                 and now < self.expires_at - timedelta(minutes=5))
 
@@ -217,8 +231,11 @@ def _write_token_file(owner: _TokenOwner, entry: _TokenEntry) -> None:
         raise KisUSClientError("US_TOKEN_CACHE_OWNER_UNPROVEN")
     if len(entry.token) > _MAX_TOKEN_CACHE_BYTES:
         raise KisUSClientError("US_TOKEN_CACHE_SIZE_UNPROVEN")
-    raw = json.dumps({"v": 2, "owner": owner.key, "access_token": entry.token,
-                      "expires_at": entry.expires_at.isoformat()}, ensure_ascii=False).encode("utf-8")
+    try:
+        raw = json.dumps({"v": 2, "owner": owner.key, "access_token": entry.token,
+                          "expires_at": entry.expires_at.isoformat()}, ensure_ascii=True).encode("ascii")
+    except (UnicodeError, TypeError, ValueError):
+        raise KisUSClientError("US_TOKEN_CACHE_ENCODING_UNPROVEN") from None
     if len(raw) > _MAX_TOKEN_CACHE_BYTES:
         raise KisUSClientError("US_TOKEN_CACHE_SIZE_UNPROVEN")
     # An owner-specific private file, atomically replaced while the original
@@ -346,7 +363,7 @@ class KisUSClient:
 
     def _capture_token_owner(self) -> _TokenOwner:
         values = (self._env, self._base_url, self._app_key, self._app_secret)
-        if any(type(x) is not str or not x for x in values):
+        if not all(_safe_header_text(x) for x in values):
             raise KisUSClientError("US_TOKEN_OWNER_UNPROVEN")
         return _TokenOwner(*values)
 
@@ -396,6 +413,8 @@ class KisUSClient:
                 except BlockingIOError as exc:
                     if not self._sleep_with_budget(0.05):
                         raise KisUSTemporaryError("tick deadline exhausted waiting for token lock") from exc
+                except OSError:
+                    raise KisUSClientError("US_TOKEN_CACHE_LOCK_FAILED") from None
             self._require_token_owner(owner)
             file_token = from_file()
             if file_token is not None:
@@ -421,7 +440,7 @@ class KisUSClient:
                     return fallback
                 raise KisUSTemporaryError(f"[US_AUTH][TEMP_ERROR] tokenP failed: {type(exc).__name__}") from None
             self._require_token_owner(owner)
-            if type(token) is not str or not token:
+            if not _safe_header_text(token):
                 raise KisUSClientError("US_TOKEN_RESPONSE_UNPROVEN")
             entry = _TokenEntry(key, token, datetime.utcnow() + timedelta(hours=23))
             _write_token_file(owner, entry)
@@ -445,7 +464,7 @@ class KisUSClient:
         resp.raise_for_status()
         data = resp.json()
         token = data.get("access_token")
-        if type(token) is not str or not token:
+        if not _safe_header_text(token):
             raise KisUSClientError("[US_AUTH][FAIL] access token unavailable")
         self._require_token_owner(owner)
         logger.info("[US_AUTH][OK] token obtained")
