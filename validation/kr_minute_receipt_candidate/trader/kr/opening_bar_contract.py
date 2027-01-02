@@ -504,77 +504,7 @@ def _acquire_opening_proof_lock(lock_file, *, timeout_seconds: float = 2.0) -> N
             time.sleep(min(0.05, remaining))
 
 
-def _native_receipt_for_candidate(raw,bar,*,account_scope,code,now):
-    """Privately copy and qualify only one retained conflicting source row."""
-    from trader.kr.native_minute_receipt import _dump,verify_row_receipt
-    try:
-        if type(raw) is not dict or type(raw.get("_kis_minute_receipt_v2")) is not str:return None
-        captured=json.loads(_dump(raw,64*1024))
-        rows=clean_completed_bars([captured],now)
-        if len(rows)!=1 or rows[0]!=bar:return None
-        minute=datetime.fromisoformat(bar["timestamp"])
-        receipt=verify_row_receipt(captured,account_scope=account_scope,code=str(code).zfill(6),
-            session_date=now.date(),now=now,minute_start=minute)
-        return (receipt,captured) if receipt is not None else None
-    except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,RecursionError):return None
-
-
-def _native_conflict_confirmation(prev,identical,bar,raw_rows,*,account_scope,code,now,allow_count):
-    """Inner v2 actual receipt chronology; legacy counters retained but unqualified."""
-    old=prev.get("receipt_confirmation_v2")
-    history=prev.get("receipt_confirmation_history",[])
-    if not isinstance(history,list):
-        raise ValueError("KR_MINUTE_CONFIRMATION_STATE_UNPROVEN")
-    history=list(history)
-    legacy=prev.get("legacy_confirmation")
-    if old is None and legacy is None and prev:
-        legacy={k:prev.get(k) for k in ("candidate","stable_native_reads","counted_http_observation_ids",
-            "first_candidate_seen","last_counted_at")}
-    qualified=[]
-    if identical and type(old) is dict and old.get("v")==2 and type(old.get("rows")) is list:
-        old_rows=old["rows"]
-        if len(old_rows)<=3:
-            for raw in old_rows:
-                pair=_native_receipt_for_candidate(raw,bar,account_scope=account_scope,code=code,now=now)
-                if pair is None:qualified=[];break
-                p,_=pair
-                if qualified:
-                    q=qualified[-1][0]
-                    if (p["id"] in {x[0]["id"] for x in qualified} or p["domain"]!=q["domain"]
-                            or p["receipt_mono"]-q["receipt_mono"]<60_000_000_000
-                            or (datetime.fromisoformat(p["receipt_at"])-datetime.fromisoformat(q["receipt_at"])).total_seconds()<60):
-                        qualified=[];break
-                qualified.append(pair)
-    if old is not None and (not identical or type(old) is not dict or (not qualified and bool(old.get("rows")))):
-        archive=dict(candidate=prev.get("candidate"),confirmation=old)
-        if not history or history[-1]!=archive:history.append(archive)
-    candidates=[]
-    if allow_count and len(raw_rows)<=16:
-        for raw in raw_rows:
-            pair=_native_receipt_for_candidate(raw,bar,account_scope=account_scope,code=code,now=now)
-            if pair is not None:candidates.append(pair)
-    candidates.sort(key=lambda x:(x[0]["receipt_mono"],x[0]["receipt_at"],x[0]["id"]))
-    count_added=False
-    for pair in candidates:
-        p,_=pair
-        if qualified:
-            q=qualified[-1][0]
-            if (p["id"] in {x[0]["id"] for x in qualified} or p["domain"]!=q["domain"]
-                    or p["receipt_mono"]-q["receipt_mono"]<60_000_000_000
-                    or (datetime.fromisoformat(p["receipt_at"])-datetime.fromisoformat(q["receipt_at"])).total_seconds()<60):
-                continue
-        qualified.append(pair);count_added=True;break
-    first=qualified[0][0] if qualified else None
-    last=qualified[-1][0] if qualified else None
-    v2={"v":2,"domain":first["domain"] if first else None,"rows":[raw for _,raw in qualified]}
-    span_utc=(datetime.fromisoformat(last["receipt_at"])-datetime.fromisoformat(first["receipt_at"])).total_seconds() if first else 0
-    span_mono=last["receipt_mono"]-first["receipt_mono"] if first else 0
-    return dict(v2=v2,legacy=legacy,history=history,count=len(qualified),added=count_added,
-        ids=[p["id"] for p,_ in qualified],first=first,last=last,
-        resolved=bool(len(qualified)>=3 and span_utc>=120 and span_mono>=120_000_000_000))
-
-
-def save_opening_proof(*, env: str, account_scope: str, code: str,
+def _save_opening_proof_legacy(*, env: str, account_scope: str, code: str,
                        now: datetime, raw_bars: list[dict], vwap: float | None,
                        vwap_source: str) -> dict:
     """Merge attested native complete minutes with durable conflict quarantine.
@@ -597,14 +527,16 @@ def save_opening_proof(*, env: str, account_scope: str, code: str,
     # response boundary, not from OHLCV contents or by this persistence layer.
     # The same cached/native-format response cannot advance a quarantine
     # multiple times, even across process restarts or spaced calls.
-    http_receipt_rows: dict[str,list[dict]] = {}
+    http_observation_ids: dict[str, set[str]] = {}
     for raw, _, one in _iter_completed_bars(raw_bars, now):
         key = one["timestamp"]
         if key in seen_this_pass and seen_this_pass[key] != one:
             intra_pass_conflicts.add(key)
         seen_this_pass[key] = one
-        if type(raw.get("_kis_minute_receipt_v2")) is str:
-            http_receipt_rows.setdefault(key,[]).append(raw)
+        response_id = raw.get("_kis_http_observation_id")
+        if (isinstance(response_id, str) and len(response_id) == 32
+                and all(char in "0123456789abcdef" for char in response_id)):
+            http_observation_ids.setdefault(key, set()).add(response_id)
     new_bars = [seen_this_pass[key] for key in sorted(seen_this_pass)]
 
     path = _evidence_file(env, account_scope, code, now)
@@ -617,10 +549,6 @@ def save_opening_proof(*, env: str, account_scope: str, code: str,
                 env=env, account_scope=account_scope, code=code, now=now,
                 max_age_seconds=None,
             )
-            # A present unreadable/future/hash-uncertain proof is not an
-            # empty original history. Never overwrite possibly retained debt.
-            if os.path.lexists(path) and previous is None:
-                raise ValueError("KR_MINUTE_EXISTING_PROOF_UNPROVEN")
             old_bars = clean_completed_bars((previous or {}).get("bars") or [], now)
             merged = {bar["timestamp"]: bar for bar in old_bars}
             conflicts = set((previous or {}).get("source_conflicts") or [])
@@ -638,36 +566,54 @@ def save_opening_proof(*, env: str, account_scope: str, code: str,
                     conflicts.add(key)
                     prev = observations.get(key) or {}
                     identical = prev.get("candidate") == bar
-                    confirmation=_native_conflict_confirmation(prev,identical,bar,
-                        http_receipt_rows.get(key,()),account_scope=account_scope,code=code,now=now,
-                        allow_count=key not in intra_pass_conflicts)
-                    first=confirmation["first"];last=confirmation["last"]
-                    first_at=str(prev.get("first_candidate_seen") or "") if identical else now.isoformat()
+                    last_stamp = None
+                    try:
+                        last_stamp = datetime.fromisoformat(
+                            str(prev.get("last_counted_at") or "")
+                        )
+                    except (ValueError, TypeError):
+                        pass
+                    separated = (last_stamp is None or
+                                 (now - last_stamp).total_seconds() >= 60)
+                    # Pre-upgrade counters with no authenticated HTTP receipt
+                    # are not independent proof and must be revalidated.
+                    counted_ids = list(prev.get("counted_http_observation_ids") or []) if identical else []
+                    distinct_ids = sorted(
+                        candidate_id for candidate_id in http_observation_ids.get(key, set())
+                        if candidate_id not in counted_ids
+                    )
+                    first_at = str(prev.get("first_candidate_seen") or "") if identical else now.isoformat()
+                    if separated and key not in intra_pass_conflicts and distinct_ids:
+                        # At most one confirmation per store pass, and only
+                        # one confirmed ID for each separate KIS HTTP response.
+                        counted_ids.append(distinct_ids[0])
+                        last_counted = now.isoformat()
+                    else:
+                        last_counted = str(prev.get("last_counted_at") or "") if identical else ""
+                    count = len(counted_ids)
                     observations[key] = {
                         "original": prev.get("original") or current or bar,
                         "candidate": bar, "first_candidate_seen": first_at,
                         "last_observed_at": now.isoformat(),
-                        "last_counted_at": last["receipt_at"] if last else "",
-                        "stable_native_reads": confirmation["count"],
-                        "counted_http_observation_ids": confirmation["ids"],
-                        "unverified_native_replay": not confirmation["added"],
+                        "last_counted_at": last_counted,
+                        "stable_native_reads": count,
+                        "counted_http_observation_ids": counted_ids,
+                        "unverified_native_replay": not bool(distinct_ids),
                         "source": "KIS_FHKST03010200",
                         "intra_pass_conflict": key in intra_pass_conflicts,
-                        "receipt_confirmation_v2": confirmation["v2"],
-                        "legacy_confirmation": confirmation["legacy"],
-                        "receipt_confirmation_history": confirmation["history"],
                     }
-                    if confirmation["resolved"] and key not in intra_pass_conflicts:
+                    try:
+                        span = (now - datetime.fromisoformat(first_at)).total_seconds()
+                    except (TypeError, ValueError):
+                        span = 0
+                    if (count >= 3 and span >= 120
+                            and key not in intra_pass_conflicts):
                         resolved_history.append({
                             "minute": key, "original": observations[key]["original"],
-                            "accepted": bar, "confirmed_native_reads": confirmation["count"],
-                            "first_seen": first["receipt_at"], "resolved_at": now.isoformat(),
-                            "last_receipt_at": last["receipt_at"],
-                            "distinct_http_responses": len(confirmation["ids"]),
+                            "accepted": bar, "confirmed_native_reads": count,
+                            "first_seen": first_at, "resolved_at": now.isoformat(),
+                            "distinct_http_responses": len(counted_ids),
                             "resolution": "THREE_SPACED_KIS_NATIVE_CONFIRMATIONS",
-                            "receipt_confirmation_v2": confirmation["v2"],
-                            "legacy_confirmation": confirmation["legacy"],
-                            "receipt_confirmation_history": confirmation["history"],
                         })
                         merged[key] = bar
                         conflicts.discard(key)
@@ -729,6 +675,294 @@ def save_opening_proof(*, env: str, account_scope: str, code: str,
             }
         finally:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def _receipt_relation(p,bound):
+    if bound is None:return "NO_PRIOR"
+    if bound.get("domain")!=p["domain"]:return "DOMAIN_UNPROVEN"
+    pu=datetime.fromisoformat(p["receipt_at"]);bu=datetime.fromisoformat(bound["receipt_at"])
+    if p["receipt_mono"]>bound["receipt_mono"] and pu>bu:return "NEW"
+    if p["receipt_mono"]<=bound["receipt_mono"] and pu<=bu:return "OLD"
+    return "CLOCK_UNPROVEN"
+
+
+def _receipt_high(p,key):
+    return dict(v=2,kind="ACTUAL",domain=p["domain"],receipt_at=p["receipt_at"],receipt_mono=p["receipt_mono"],
+                id=p["id"],normalized_sha=p["normalized_sha"],full_response_conflict=p["full_response_conflict"],
+                account_sha=p["account_sha"],code=p["code"],minute=key)
+
+
+def _validate_high(bound,*,account_scope,code,key):
+    if bound is None:return
+    if (type(bound) is not dict or type(bound.get("v")) is not int or bound["v"]!=2
+            or bound.get("kind") not in ("ACTUAL","DENIAL","UNPROVEN")
+            or bound.get("account_sha")!=hashlib.sha256(account_scope.encode()).hexdigest()
+            or bound.get("code")!=str(code).zfill(6) or bound.get("minute")!=key):
+        raise ValueError("KR_MINUTE_HIGHWATER_UNPROVEN")
+    if bound["kind"]=="UNPROVEN":return
+    if (not isinstance(bound.get("domain"),str) or type(bound.get("receipt_mono")) is not int
+            or bound["receipt_mono"]<0 or not isinstance(bound.get("receipt_at"),str)
+            or datetime.fromisoformat(bound["receipt_at"]).tzinfo is None):
+        raise ValueError("KR_MINUTE_HIGHWATER_UNPROVEN")
+
+
+def _receipt_barrier(before,*,account_scope,code,key):
+    from trader.kr.native_minute_receipt import denial_boundary
+    sample=denial_boundary()
+    scope_fields=dict(account_sha=hashlib.sha256(account_scope.encode()).hexdigest(),code=str(code).zfill(6),minute=key)
+    if sample is None:return dict(v=2,kind="UNPROVEN",**scope_fields)
+    if before and before.get("domain")==sample["domain"] and before.get("kind")!="UNPROVEN":
+        # A wall clock rollback can never lower an existing denial bound.
+        if datetime.fromisoformat(sample["receipt_at"])<datetime.fromisoformat(before["receipt_at"]):
+            sample["receipt_at"]=before["receipt_at"]
+        sample["receipt_mono"]=max(sample["receipt_mono"],before["receipt_mono"])
+    return dict(v=2,kind="DENIAL",**sample,**scope_fields)
+
+
+def _receipt_row(raw,bar,*,account_scope,code,now):
+    from trader.kr.native_minute_receipt import _dump,verify_row_receipt
+    try:
+        if type(raw) is not dict or type(raw.get("_kis_minute_receipt_v2")) is not str:return None
+        captured=json.loads(_dump(raw,64*1024))
+        p=verify_row_receipt(captured,account_scope=account_scope,code=str(code).zfill(6),
+            session_date=now.date(),now=now,minute_start=datetime.fromisoformat(bar["timestamp"]),
+            normalized_bar=bar)
+        return (p,captured,bar) if p is not None else None
+    except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,RecursionError):return None
+
+
+def _receipt_after_conflict(p,bound):
+    if type(bound) is not dict or bound.get("kind")=="UNPROVEN":return False
+    relation=_receipt_relation(p,bound)
+    if relation=="NEW":return True
+    return (bound.get("kind")=="ACTUAL" and p.get("domain")==bound.get("domain")
+        and p.get("id")==bound.get("id") and p.get("receipt_mono")==bound.get("receipt_mono")
+        and p.get("receipt_at")==bound.get("receipt_at"))
+
+
+def _receipt_qualified_history(prev,*,account_scope,code,now):
+    old=prev.get("receipt_confirmation_v2")
+    if old is not None and type(old) is not dict:raise ValueError("KR_MINUTE_CONFIRMATION_STATE_UNPROVEN")
+    history=prev.get("receipt_confirmation_history",[])
+    if type(history) is not list:
+        raise ValueError("KR_MINUTE_CONFIRMATION_STATE_UNPROVEN")
+    history=list(history)
+    legacy=prev.get("legacy_confirmation")
+    if old is None and legacy is None and prev:
+        legacy={k:prev.get(k) for k in ("candidate","stable_native_reads","counted_http_observation_ids",
+            "first_candidate_seen","last_counted_at")}
+    qualified=[]
+    candidate=prev.get("candidate")
+    bound=old.get("lower_bound") if type(old) is dict else None
+    if bound is not None:
+        if type(candidate) is not dict or not isinstance(candidate.get("timestamp"),str):
+            raise ValueError("KR_MINUTE_CONFIRMATION_STATE_UNPROVEN")
+        _validate_high(bound,account_scope=account_scope,code=code,key=candidate["timestamp"])
+    if type(old) is dict and old.get("v")==2 and type(old.get("rows")) is list and type(candidate) is dict and bound is not None:
+        rows=old["rows"]
+        if len(rows)<=3:
+            for raw in rows:
+                one=_receipt_row(raw,candidate,account_scope=account_scope,code=code,now=now)
+                if one is None or one[0]["full_response_conflict"] or not _receipt_after_conflict(one[0],bound):
+                    qualified=[];break
+                p=one[0]
+                if qualified:
+                    q=qualified[-1][0]
+                    if (p["id"] in {x[0]["id"] for x in qualified} or _receipt_relation(p,q)!="NEW"
+                            or p["receipt_mono"]-q["receipt_mono"]<60_000_000_000
+                            or (datetime.fromisoformat(p["receipt_at"])-datetime.fromisoformat(q["receipt_at"])).total_seconds()<60):
+                        qualified=[];break
+                qualified.append(one)
+    return old,history,legacy,qualified,bound
+
+
+def _archive_receipt_confirmation(history,old,candidate):
+    if old is None:return
+    entry=dict(candidate=candidate,confirmation=old)
+    if not history or history[-1]!=entry:
+        # Do not silently prune unresolved receipt audit.
+        if len(history)>=64:raise ValueError("KR_MINUTE_CONFIRMATION_AUDIT_LIMIT")
+        history.append(entry)
+
+
+def _save_opening_proof_v2(*, env: str, account_scope: str, code: str,
+                           now: datetime, raw_bars: list[dict], vwap: float | None,
+                           vwap_source: str) -> dict:
+    """Practice-only new local receipt chronology, existing proof/debt atomic."""
+    import tempfile
+    import fcntl
+    now=now.astimezone(KST)
+    seen_this_pass={};intra_pass_conflicts=set();raw_by_key={}
+    for raw,_,one in _iter_completed_bars(raw_bars,now):
+        key=one["timestamp"]
+        if key in seen_this_pass and seen_this_pass[key]!=one:intra_pass_conflicts.add(key)
+        seen_this_pass[key]=one
+        raw_by_key.setdefault(key,[]).append((raw,one))
+    new_bars=[seen_this_pass[key] for key in sorted(seen_this_pass)]
+    path=_evidence_file(env,account_scope,code,now)
+    path.parent.mkdir(parents=True,exist_ok=True)
+    with path.with_suffix(".lock").open("a+b") as lock_file:
+        _acquire_opening_proof_lock(lock_file)
+        try:
+            previous=load_opening_proof(env=env,account_scope=account_scope,code=code,now=now,max_age_seconds=None)
+            if os.path.lexists(path) and previous is None:
+                raise ValueError("KR_MINUTE_EXISTING_PROOF_UNPROVEN")
+            old_bars=clean_completed_bars((previous or {}).get("bars") or [],now)
+            merged={bar["timestamp"]:bar for bar in old_bars}
+            conflicts=set((previous or {}).get("source_conflicts") or [])
+            observations=dict((previous or {}).get("conflict_observations") or {})
+            resolved_history=list((previous or {}).get("resolved_source_conflicts") or [])
+            scope_sha=hashlib.sha256(account_scope.encode()).hexdigest()
+            old_scope=(previous or {}).get("receipt_scope_sha256_v2")
+            if old_scope is not None and old_scope!=scope_sha:raise ValueError("KR_MINUTE_HIGHWATER_UNPROVEN")
+            highwaters=(previous or {}).get("receipt_observation_highwater_v2",{})
+            if type(highwaters) is not dict:raise ValueError("KR_MINUTE_HIGHWATER_UNPROVEN")
+            highwaters=dict(highwaters);resolved_this_pass=[];added=0
+            for selected_bar in new_bars:
+                key=selected_bar["timestamp"];current=merged.get(key);prev=observations.get(key) or {}
+                before=highwaters.get(key);_validate_high(before,account_scope=account_scope,code=code,key=key)
+                pairs=[]
+                if len(raw_by_key[key])<=16:
+                    for raw,one in raw_by_key[key]:
+                        pair=_receipt_row(raw,one,account_scope=account_scope,code=code,now=now)
+                        if pair is not None:pairs.append(pair)
+                pairs.sort(key=lambda x:(x[0]["receipt_mono"],x[0]["receipt_at"],x[0]["id"]))
+                # Source-reported whole-response contradiction survives a
+                # later caller dropping other rows from that response.
+                if any(p[0]["full_response_conflict"] for p in pairs):intra_pass_conflicts.add(key)
+                intra=key in intra_pass_conflicts
+                changed=current is not None and current!=selected_bar
+                quarantined=changed or key in conflicts or intra
+                domain_unknown=(before is not None and before.get("kind")=="UNPROVEN"
+                    or bool(before is not None and pairs and any(p[0]["domain"]!=before.get("domain") for p in pairs)))
+                comparable=before is not None and not domain_unknown
+                clock_unknown=bool(comparable and any(_receipt_relation(p[0],before)=="CLOCK_UNPROVEN" for p in pairs))
+                fresh=[p for p in pairs if not comparable or _receipt_relation(p[0],before)=="NEW"]
+                if clock_unknown or domain_unknown:fresh=[]
+                # Require monotonic and wall order within each distinct
+                # response. Multiple rows of one response share its clocks.
+                for a,b in zip(fresh,fresh[1:]):
+                    if a[0]["id"]!=b[0]["id"] and _receipt_relation(b[0],a[0])!="NEW":
+                        clock_unknown=True
+                if clock_unknown:fresh=[]
+                latest=fresh[-1] if fresh else None
+                if not quarantined:
+                    if current is None:added+=1
+                    merged[key]=selected_bar
+                    if clock_unknown or domain_unknown:highwaters[key]=_receipt_barrier(before,account_scope=account_scope,code=code,key=key)
+                    elif latest is not None:highwaters[key]=_receipt_high(latest[0],key)
+                    continue
+
+                conflicts.add(key)
+                old,history,legacy,qualified,bound=_receipt_qualified_history(prev,account_scope=account_scope,code=code,now=now)
+                candidate=prev.get("candidate") or selected_bar
+                candidate_changed=candidate!=selected_bar
+                # Existing/legacy debt without a comparable source highwater,
+                # unknown clock/domain, and any intra-response/pass conflict
+                # deny all receipts in this pass. The local barrier never counts.
+                needs_barrier=(intra or clock_unknown or domain_unknown or
+                    (before is None and (prev or current is not None)) or
+                    (bool(prev) and (bound is None or bound.get("kind")=="UNPROVEN")))
+                newest_for_selected=bool(latest is not None and latest[2]==selected_bar)
+                candidate_replaced=False
+                if candidate_changed and not newest_for_selected:
+                    # Known old cached rows cannot replace a newer source
+                    # candidate or erase its qualified receipts. An unproved
+                    # conflicting observation creates denial-only debt.
+                    if not pairs or clock_unknown or domain_unknown:needs_barrier=True
+                elif candidate_changed:
+                    if old is not None:_archive_receipt_confirmation(history,old,candidate)
+                    candidate=selected_bar;qualified=[];old=None;bound=None;candidate_replaced=True
+                if not prev:
+                    candidate=selected_bar;candidate_replaced=True
+                    if not newest_for_selected:needs_barrier=True
+                if candidate_replaced and not needs_barrier:
+                    # Earliest genuine current contradiction can be the first
+                    # confirmation; old observations strictly before it never count.
+                    initial=next((p for p,raw,one in fresh if one==candidate and not p["full_response_conflict"]),None)
+                    if initial is None:needs_barrier=True
+                    else:bound=_receipt_high(initial,key)
+                if old is not None and not qualified and old.get("rows"):
+                    _archive_receipt_confirmation(history,old,candidate)
+                if needs_barrier:
+                    _archive_receipt_confirmation(history,old,candidate)
+                    qualified=[]
+                    # Actual receipt highwater is part of the audit, but the
+                    # later local sample is ONLY a conservative denial bound.
+                    highwaters[key]=_receipt_barrier(_receipt_high(latest[0],key) if latest is not None else before,account_scope=account_scope,code=code,key=key)
+                    bound=highwaters[key]
+                elif latest is not None:
+                    highwaters[key]=_receipt_high(latest[0],key)
+
+                count_added=False
+                if not needs_barrier:
+                    for p,raw,one in fresh:
+                        if one!=candidate or p["full_response_conflict"] or not _receipt_after_conflict(p,bound):continue
+                        if qualified:
+                            q=qualified[-1][0]
+                            if (p["id"] in {x[0]["id"] for x in qualified} or _receipt_relation(p,q)!="NEW"
+                                    or p["receipt_mono"]-q["receipt_mono"]<60_000_000_000
+                                    or (datetime.fromisoformat(p["receipt_at"])-datetime.fromisoformat(q["receipt_at"])).total_seconds()<60):
+                                continue
+                        qualified.append((p,raw,one));count_added=True;break
+                first=qualified[0][0] if qualified else None
+                last=qualified[-1][0] if qualified else None
+                v2=dict(v=2,domain=first["domain"] if first else (bound or {}).get("domain"),lower_bound=bound,rows=[raw for _,raw,_ in qualified])
+                span_utc=(datetime.fromisoformat(last["receipt_at"])-datetime.fromisoformat(first["receipt_at"])).total_seconds() if first else 0
+                span_mono=last["receipt_mono"]-first["receipt_mono"] if first else 0
+                observations[key]={
+                    "original":prev.get("original") or current or selected_bar,"candidate":candidate,
+                    "first_candidate_seen":str(prev.get("first_candidate_seen") or now.isoformat()) if not candidate_replaced else now.isoformat(),
+                    "last_observed_at":now.isoformat(),"last_counted_at":last["receipt_at"] if last else "",
+                    "stable_native_reads":len(qualified),"counted_http_observation_ids":[p["id"] for p,_,_ in qualified],
+                    "unverified_native_replay":not count_added,"source":"KIS_FHKST03010200",
+                    "intra_pass_conflict":intra,"receipt_confirmation_v2":v2,
+                    "legacy_confirmation":legacy,"receipt_confirmation_history":history,
+                }
+                if len(qualified)>=3 and span_utc>=120 and span_mono>=120_000_000_000 and not needs_barrier:
+                    resolved_history.append({"minute":key,"original":observations[key]["original"],"accepted":candidate,
+                        "confirmed_native_reads":len(qualified),"first_seen":first["receipt_at"],"resolved_at":now.isoformat(),
+                        "last_receipt_at":last["receipt_at"],"distinct_http_responses":len(qualified),
+                        "resolution":"THREE_SPACED_KIS_NATIVE_CONFIRMATIONS","receipt_confirmation_v2":v2,
+                        "legacy_confirmation":legacy,"receipt_confirmation_history":history})
+                    merged[key]=candidate;conflicts.discard(key);observations.pop(key,None);resolved_this_pass.append(key)
+                elif current is None:
+                    merged[key]=selected_bar
+            bars=[merged[key] for key in sorted(merged)]
+            payload={"version":VERSION,"env":str(env).lower(),"code":str(code).zfill(6),
+                "as_of":now.isoformat(),"trade_date":now.date().isoformat(),"source":"KIS_FHKST03010200",
+                "bars":[{**bar,"date":now.date().isoformat(),"time":datetime.fromisoformat(bar["timestamp"]).strftime("%H%M%S")} for bar in bars],
+                "vwap":_positive(vwap),"vwap_source":vwap_source if _positive(vwap) else "UNKNOWN",
+                "source_conflicts":sorted(conflicts),"conflict_observations":observations,
+                "resolved_source_conflicts":resolved_history[-100:],
+                "receipt_observation_highwater_v2":highwaters,"receipt_scope_sha256_v2":scope_sha}
+            canonical=json.dumps(payload,ensure_ascii=False,sort_keys=True,separators=(",",":"))
+            payload["sha256"]=hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+            temp_name=None
+            try:
+                with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",dir=path.parent,prefix=path.stem+".",suffix=".tmp",delete=False) as temp_file:
+                    temp_name=temp_file.name;json.dump(payload,temp_file,ensure_ascii=False)
+                    temp_file.flush();os.fsync(temp_file.fileno())
+                os.replace(temp_name,path)
+            finally:
+                if temp_name and os.path.exists(temp_name):os.unlink(temp_name)
+            return {"path":str(path),"bars":len(bars),"new_bars":len(new_bars),"reused_bars":len(old_bars),
+                "added_bars":added,"source_conflicts":sorted(conflicts),"resolved_conflicts":resolved_this_pass,
+                "intra_pass_conflicts":sorted(intra_pass_conflicts),"sha256":payload["sha256"]}
+        finally:
+            fcntl.flock(lock_file.fileno(),fcntl.LOCK_UN)
+
+
+def save_opening_proof(*, env: str, account_scope: str, code: str,
+                       now: datetime, raw_bars: list[dict], vwap: float | None,
+                       vwap_source: str) -> dict:
+    # Exact numeric practice account only. Existing real/noncanonical legacy
+    # writer behavior stays outside this new source-certification scope.
+    import re
+    fn=(_save_opening_proof_v2 if env=="practice" and type(account_scope) is str
+        and re.fullmatch(r"practice:[0-9]{8}:[0-9]{2}",account_scope)
+        else _save_opening_proof_legacy)
+    return fn(env=env,account_scope=account_scope,code=code,now=now,raw_bars=raw_bars,vwap=vwap,vwap_source=vwap_source)
 
 
 

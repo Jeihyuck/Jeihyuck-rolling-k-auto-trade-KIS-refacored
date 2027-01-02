@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 from hashlib import sha256
-import hmac,json,os,re,secrets,time,uuid
+import hmac,json,math,os,re,secrets,time,uuid
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
@@ -81,11 +81,22 @@ class _Request:
 class _Return:
     request:_Request
     end:tuple
+    response_id:int
+    raw_body:bytes
 
 @dataclass(frozen=True)
 class _ResponseReceipt:
     returned:_Return
+    body_json:str
     body_sha:str
+    raw_sha:str
+
+@dataclass(frozen=True)
+class _MatchedResponse:
+    response:_ResponseReceipt
+    # (index, exact raw hash, exact parsed candle hash, normalized hash,
+    # original minute identity, full-response intra-minute conflict).
+    entries:tuple
 
 def begin_request(api,method,url,kwargs,ident):
     try:
@@ -94,47 +105,106 @@ def begin_request(api,method,url,kwargs,ident):
         return _Request(req,ident,_sample())
     except (ValueError,TypeError,AttributeError,ArithmeticError,RecursionError):return None
 
-def note_return(req,api,method,url,kwargs):
+def note_return(req,api,method,url,kwargs,response):
     if type(req) is not _Request:return None
     try:
         end=_sample()
         if (_request(api,method,url,kwargs)!=req.scope or end[0]!=req.start[0]
                 or end[2]<req.start[2] or datetime.fromisoformat(end[1])<datetime.fromisoformat(req.start[1])):return None
-        return _Return(req,end)
+        raw=response.content
+        if type(raw) is not bytes or not 0<len(raw)<=_MAX_BODY:return None
+        return _Return(req,end,id(response),raw)
     except (ValueError,TypeError,AttributeError,ArithmeticError,RecursionError):return None
 
-def seal_response(returned,status,body):
+def _unique(pairs):
+    out={}
+    for k,v in pairs:
+        if k in out:raise ValueError("duplicate native JSON field")
+        out[k]=v
+    return out
+
+def seal_response(returned,status,body,response):
     if type(returned) is not _Return:return None
     try:
-        if (type(status) is not int or status!=200 or type(body) is not dict
-                or body.get("rt_cd")!="0" or type(body.get("output2")) is not list
+        if (id(response)!=returned.response_id or type(status) is not int or status!=200
+                or type(body) is not dict or body.get("rt_cd")!="0" or type(body.get("output2")) is not list
                 or not 1<=len(body["output2"])<=120):return None
-        return _ResponseReceipt(returned,_sha(body))
-    except (ValueError,TypeError,ArithmeticError,RecursionError):return None
+        # The exact immutable transport-return payload is private. No second
+        # mutable response object can replace the full source tree.
+        sealed=json.loads(returned.raw_body.decode("utf-8"),object_pairs_hook=_unique)
+        body_json=_dump(sealed)
+        if _dump(body)!=body_json:return None
+        return _ResponseReceipt(returned,body_json,sha256(body_json.encode("ascii")).hexdigest(),
+            sha256(returned.raw_body).hexdigest())
+    except (ValueError,TypeError,AttributeError,ArithmeticError,RecursionError):return None
 
-def match_response(receipt,body,ident):
+def _project_native(r,ident):
+    # Exact original get_intraday_candles_today parsed economic row; this
+    # projection is used ONLY for new receipt qualification.
+    if type(r) is not dict:return None
     try:
-        if (type(receipt) is _ResponseReceipt and receipt.returned.request.ident==ident
-                and receipt.returned.end[0]==_domain()[1] and receipt.body_sha==_sha(body)):return receipt
-    except (ValueError,TypeError,AttributeError,ArithmeticError,RecursionError):pass
-    return None
+        hhmmss=r.get("stck_cntg_hour");price=r.get("stck_prpr");vol=r.get("cntg_vol")
+        if not hhmmss or price is None or vol is None:return None
+        candle={"time":str(hhmmss),"price":float(price),"volume":float(vol),"_kis_http_observation_id":ident}
+        day=r.get("stck_bsop_date")
+        if day:candle["date"]=str(day)
+        try:
+            o=float(r["stck_oprc"]);h=float(r["stck_hgpr"]);l=float(r["stck_lwpr"]);c=float(price)
+            if all(math.isfinite(x) and x>0 for x in (o,h,l,c)) and l<=o<=h and l<=c<=h:
+                candle.update(open=o,high=h,low=l,close=c)
+        except (ValueError,TypeError,KeyError):pass
+        return candle
+    except (ValueError,TypeError,ArithmeticError):return None
 
-def row_receipt(receipt,row):
-    if type(receipt) is not _ResponseReceipt:return None
+def match_response(receipt,body,ident,response):
     try:
-        req=receipt.returned.request;end=receipt.returned.end
+        if (type(receipt) is not _ResponseReceipt or id(response)!=receipt.returned.response_id
+                or receipt.returned.request.ident!=ident or receipt.returned.end[0]!=_domain()[1]
+                or receipt.body_json!=_dump(body)):return None
+        private=json.loads(receipt.body_json,object_pairs_hook=_unique)
+        start=datetime.fromisoformat(receipt.returned.request.start[1])
+        from trader.kr.opening_bar_contract import clean_completed_bars
+        entries=[None]*len(private["output2"]);seen={};conflicts=set()
+        for i,raw in enumerate(private["output2"]):
+            candle=_project_native(raw,ident)
+            if candle is None:continue
+            normalized=clean_completed_bars([candle],start)
+            if len(normalized)!=1:continue
+            bar=normalized[0];key=bar["timestamp"];digest=_sha(bar,_MAX_RECEIPT)
+            if key in seen and seen[key]!=digest:conflicts.add(key)
+            seen[key]=digest
+            entries[i]=(i,_sha(raw,_MAX_RECEIPT),_sha(candle,_MAX_RECEIPT),digest,key)
+        return _MatchedResponse(receipt,tuple(None if e is None else (*e,e[4] in conflicts) for e in entries))
+    except (ValueError,TypeError,AttributeError,ArithmeticError,RecursionError):return None
+
+def row_receipt(matched,index,raw,row):
+    if type(matched) is not _MatchedResponse or type(index) is not int:return None
+    try:
+        if not 0<=index<len(matched.entries):return None
+        entry=matched.entries[index]
+        if entry is None:return None
+        _,raw_sha,candle_sha,norm_sha,key,conflict=entry
+        if _sha(raw,_MAX_RECEIPT)!=raw_sha or _sha(row,_MAX_RECEIPT)!=candle_sha:return None
+        receipt=matched.response;req=receipt.returned.request;end=receipt.returned.end
         account,code,anchor,url_sha,params_sha,tr=req.scope
         if req.ident!=row.get("_kis_http_observation_id") or end[0]!=_domain()[1]:return None
         payload=dict(v=2,domain=end[0],id=req.ident,account_sha=account,code=code,anchor=anchor,
             path=_PATH,tr=tr,url_sha=url_sha,params_sha=params_sha,body_sha=receipt.body_sha,
-            row_sha=_sha(row,_MAX_RECEIPT),start_at=req.start[1],start_mono=req.start[2],
+            raw_body_sha=receipt.raw_sha,raw_index=index,raw_row_sha=raw_sha,normalized_sha=norm_sha,
+            full_response_conflict=conflict,row_sha=candle_sha,start_at=req.start[1],start_mono=req.start[2],
             receipt_at=end[1],receipt_mono=end[2])
         p=_dump(payload,_MAX_RECEIPT)
         mac=hmac.new(_domain()[2],p.encode("ascii"),sha256).hexdigest()
         return _dump(dict(p=payload,mac=mac),_MAX_RECEIPT)
     except (ValueError,TypeError,AttributeError,ArithmeticError,RecursionError):return None
 
-def verify_row_receipt(raw,*,account_scope,code,session_date,now,minute_start):
+def denial_boundary():
+    """Local clock lower bound only, not a qualifying source observation."""
+    try:
+        domain,utc,mono=_sample();return dict(domain=domain,receipt_at=utc,receipt_mono=mono)
+    except (ValueError,TypeError,AttributeError,ArithmeticError):return None
+
+def verify_row_receipt(raw,*,account_scope,code,session_date,now,minute_start,normalized_bar):
     """Read exact current local domain only; no caller timestamp inference."""
     try:
         if type(raw) is not dict or type(account_scope) is not str or not re.fullmatch(r"practice:[0-9]{8}:[0-9]{2}",account_scope):return None
@@ -143,14 +213,17 @@ def verify_row_receipt(raw,*,account_scope,code,session_date,now,minute_start):
         envelope=json.loads(wire)
         if type(envelope) is not dict or set(envelope)!={"p","mac"} or _dump(envelope,_MAX_RECEIPT)!=wire:return None
         p=envelope["p"];mac=envelope["mac"]
-        if type(p) is not dict or set(p)!={"v","domain","id","account_sha","code","anchor","path","tr","url_sha","params_sha","body_sha","row_sha","start_at","start_mono","receipt_at","receipt_mono"}:return None
+        if type(p) is not dict or set(p)!={"v","domain","id","account_sha","code","anchor","path","tr","url_sha","params_sha","body_sha","raw_body_sha","raw_index","raw_row_sha","normalized_sha","full_response_conflict","row_sha","start_at","start_mono","receipt_at","receipt_mono"}:return None
         owner=_domain()
         expected=hmac.new(owner[2],_dump(p,_MAX_RECEIPT).encode("ascii"),sha256).hexdigest()
         if not _hex(mac,64) or not hmac.compare_digest(mac,expected):return None
         if (type(p["v"]) is not int or p["v"]!=2 or p["domain"]!=owner[1] or not _hex(p["id"],32)
                 or p["id"]!=raw.get("_kis_http_observation_id") or p["code"]!=code or p["path"]!=_PATH or p["tr"]!=_TR
                 or p["account_sha"]!=sha256(account_scope.encode()).hexdigest()
-                or any(not _hex(p[k],64) for k in ("url_sha","params_sha","body_sha","row_sha"))
+                or any(not _hex(p[k],64) for k in ("url_sha","params_sha","body_sha","raw_body_sha","raw_row_sha","normalized_sha","row_sha"))
+                or type(p["raw_index"]) is not int or not 0<=p["raw_index"]<120
+                or type(p["full_response_conflict"]) is not bool
+                or p["normalized_sha"]!=_sha(normalized_bar,_MAX_RECEIPT)
                 or p["row_sha"]!=_sha({k:v for k,v in raw.items() if k!=_FIELD},_MAX_RECEIPT)):return None
         start=datetime.fromisoformat(p["start_at"]);end=datetime.fromisoformat(p["receipt_at"])
         if (start.tzinfo is None or end.tzinfo is None or start.utcoffset()!=timezone.utc.utcoffset(None)

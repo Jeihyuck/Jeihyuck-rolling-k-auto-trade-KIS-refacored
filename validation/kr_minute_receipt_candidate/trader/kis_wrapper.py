@@ -2198,7 +2198,7 @@ class KisAPI:
                             if minute_request is not None:
                                 # Capture genuine local transport return before
                                 # instrumentation or parser work. Source only.
-                                minute_return=note_return(minute_request,self,method,url,kwargs)
+                                minute_return=note_return(minute_request,self,method,url,kwargs,resp)
                         io_sample.http_status(resp.status_code)
                 except Exception as native_exc:
                     if detail_balance_read:
@@ -2375,7 +2375,7 @@ class KisAPI:
                     )
                 if minute_return is not None:
                     from trader.kr.native_minute_receipt import seal_response
-                    minute_seal=seal_response(minute_return,status,body)
+                    minute_seal=seal_response(minute_return,status,body,resp)
                     if minute_seal is not None:
                         try:
                             setattr(resp,"_nullim_minute_receipt_v2",minute_seal)
@@ -4532,9 +4532,9 @@ class KisAPI:
                         )
                     from trader.kr.native_minute_receipt import match_response,row_receipt
                     local_receipt=match_response(getattr(resp,"_nullim_minute_receipt_v2",None),
-                        data,native_http_observation_id)
+                        data,native_http_observation_id,resp)
                     rows: List[Dict[str, Any]] = []
-                    for r in arr:
+                    for raw_index,r in enumerate(arr):
                         try:
                             hhmmss = r.get("stck_cntg_hour")
                             price = r.get("stck_prpr")
@@ -4563,7 +4563,7 @@ class KisAPI:
                                         candle.update(open=o, high=h, low=l, close=c)
                                 except (KeyError, TypeError, ValueError):
                                     pass  # unknown OHLC -> fail closed downstream
-                                local_proof=row_receipt(local_receipt,candle)
+                                local_proof=row_receipt(local_receipt,raw_index,r,candle)
                                 if local_proof is not None:candle["_kis_minute_receipt_v2"]=local_proof
                                 rows.append(candle)
                         except Exception as e:
