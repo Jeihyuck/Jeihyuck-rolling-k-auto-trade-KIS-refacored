@@ -41,7 +41,7 @@ jobs:
       - name: Exact DA source and private synthetic local native-book fixture
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 3ff87184debac12e9ddb334c57a22425b60edf29
+          test "$(git rev-parse HEAD^)" = 34fdca1e051f7c95c68fea3be72c96b71d566de7
           git diff --exit-code HEAD^ HEAD -- trader tests migrations scripts
           git worktree add --detach "$RUNNER_TEMP/da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
           test "$(git hash-object "$RUNNER_TEMP/da/trader/pb1_engine.py")" = fee878c4333fa162957da17343cb6cde6bfc9a7c
@@ -101,5 +101,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: da-kr-hard-residual-${{ matrix.load }}
+          name: da-pg-native-compiler-${{ matrix.version }}-${{ matrix.load }}
           path: ${{ runner.temp }}/da-hard.log
