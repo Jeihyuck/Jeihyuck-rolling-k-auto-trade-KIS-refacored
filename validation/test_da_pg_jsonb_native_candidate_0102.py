@@ -133,7 +133,7 @@ def settle(db,kis,order,clock,expected_before):
         kis.rows[order["odno"]]=wrong
         try:
             try:
-                denied=reconcile_today(engine=db,kis=kis,ctx=ctx,trade_date=clock.date())
+                denied=reconcile_today(engine=db,kis=kis,ctx=ctx,trade_date=clock.date(),target_ack=(order["code"],"SELL",order["odno"],key))
             except RuntimeError as exc:
                 reason=str(exc)
                 assert reason in {"KR_CUMULATIVE_FILL_SAME_QTY_NOTIONAL_CONFLICT","KR_SELL_RECONCILE_CONFIRMED_PRICE_CONFLICT"},reason
@@ -158,7 +158,8 @@ def direct_conflict(db,code):
     native=raw.get("kis_response",raw)
     assert int(native["tot_ccld_qty"])==int(f["qty"])
     native["tot_ccld_amt"]=str(int(native["tot_ccld_amt"])+1)
-    price=float(Decimal(native["tot_ccld_amt"])/int(f["qty"]))
+    native["avg_prvs"]=str(Decimal(native["tot_ccld_amt"])/int(f["qty"]))
+    price=float(Decimal(native["avg_prvs"]))
     keys=("env","run_id","order_id","kis_odno","trade_id","code","market","side","qty","fee","tax","filled_at","fill_meta_json","position_cycle_id","portfolio_epoch_id","trading_epoch_id")
     args={k:f[k] for k in keys}
     for k in ("run_id","order_id"):
