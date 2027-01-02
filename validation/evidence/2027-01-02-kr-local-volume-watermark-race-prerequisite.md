@@ -11,3 +11,38 @@ Parent-authorized writer-only monitor correction exact4fbe5a688cb94ce6a384cbc6ba
 Current `reserve_then_complete.native_current()` tests BAR advisory event, native fence applies only QUOTE; exact persisted old BUY proof has opaque timing hash, not reconstructible native q. Current `buy_preio_fence._native_generation_current` only KR_INFINITE/TQQQ_INFINITE, ordinary PB1 returns true. Reserve source-only diagnosis cannot infer arm/final safety. A new isolated explicit v2 mode might keep original ACK/receipt/freeze fields and bind canonical native quote body, owner/generation/seq/date/clock/volume+prior high, timing/decision, action/attempt/client/qty/price/cash/custody/fee/deadline through existing native_evidence hash and additive outcome/body+reservation marker. All original checks first. Both-null marker/body must not silently downgrade in explicit v2; old default path refuses v2 marked rows and no mixed-version authority. Fresh new gate same owner labels insufficient; private per-acquisition nonce or exact live instance witness must prevent rebind after restart, absent new mode denies. Existing source rechecks around writer and after DONE CAS/arm write rollback, final fake pre-I/O recheck; no gate lock over DB/I/O, no guarantee against source change after final check, post-arm journal possible send remains unknown. Historical already-settled ACK/receipts never require current source proof. No schema artifact or product implementation yet.
 
 Exact latest equality necessarily denies later source sequence even same economic fields; availability-sensitive. Read-only liveness comparison with original actual pure policy on later coherent native frames and sticky adverse/recovery diagnostic exact72fdb61b pending. No ticket product state, no relaxation, no operations.
+
+## Actual read-only liveness results — strict latest equality HOLD
+Exact `72fdb61b2ad2806731d244b6481565a6ed66be6f` [run53230916887](https://github.com/Jeihyuck/Jeihyuck-rolling-k-auto-trade-KIS-refacored/actions/runs/53230916887) actual3/3 SUCCESS27 cases; D static conditional PASS. Same original native opening minute, daily/style/trigger inputs and pure native current `native_volume_proof` + full `evaluate_kr_entry_advisory` decision equality, no BUY reservation/arm/send/economics, 7 peer advisory PENDING. Actual monotonic-paced synthetic market anchor, target/native peer packets through real parser and current local gate; not historical/live KIS or physical order. Strict latest event equality vs test-only hypothetical per-step current source/owner/econ exact and nondecreasing Decimal, original full pure decision equality, sticky adverse; no ticket/source/consumer implementation. Original sampled q deadline min(source,observed)+3s never extended. **All 4Hz coherent loads: 1/12 exact latest (11 veto) despite full policy same12/12. All 20Hz coherent: 1/60 exact latest (59 veto) despite full policy same60/60.** Every adverse→later recovery test sticky hypothetical admits only first2/12; original pure same on 12/12 (regression/reACK/generation) or 11/12 (missing/price/VWAP). Expiry-only last expired with no restamp/refresh. Hypothetical comparator not operating authorization or proof of an implemented ticket.
+
+|Holdings|Mode|Target frames/reads|Pre-burst sampled within|Exact latest|Full original policy same|Hypothetical continuous|Peer native packets|Actual wall ms|
+|---:|---|---:|---:|---:|---:|---:|---:|---:|
+|5|coherent-4hz|14|12|1|12|12|156|3258.348|
+|5|coherent-20hz|66|60|1|60|60|780|3258.329|
+|5|regression-recovery|14|12|1|12|2|156|3259.431|
+|5|missing-recovery|14|12|1|11|2|156|3258.826|
+|5|price-recovery|14|12|1|11|2|156|3258.288|
+|5|vwap-recovery|14|12|1|11|2|156|3258.390|
+|5|reack-recovery|14|12|1|12|2|156|3258.413|
+|5|generation-recovery|14|12|1|12|2|156|3258.366|
+|5|expiry-only|4|3|3|3|3|0|3257.085|
+|10|coherent-4hz|14|12|1|12|12|221|3261.455|
+|10|coherent-20hz|66|60|1|60|60|1105|3260.173|
+|10|regression-recovery|14|12|1|12|2|221|3259.891|
+|10|missing-recovery|14|12|1|11|2|221|3260.681|
+|10|price-recovery|14|12|1|11|2|221|3259.902|
+|10|vwap-recovery|14|12|1|11|2|221|3259.827|
+|10|reack-recovery|14|12|1|12|2|221|3259.829|
+|10|generation-recovery|14|12|1|12|2|221|3259.991|
+|10|expiry-only|4|3|3|3|3|0|3259.601|
+|15|coherent-4hz|14|12|1|12|12|286|3262.048|
+|15|coherent-20hz|66|60|1|60|60|1430|3262.227|
+|15|regression-recovery|14|12|1|12|2|286|3261.836|
+|15|missing-recovery|14|12|1|11|2|286|3261.656|
+|15|price-recovery|14|12|1|11|2|286|3261.932|
+|15|vwap-recovery|14|12|1|11|2|286|3261.700|
+|15|reack-recovery|14|12|1|12|2|286|3262.299|
+|15|generation-recovery|14|12|1|12|2|286|3262.190|
+|15|expiry-only|4|3|3|3|3|0|3259.124|
+
+Timing limitation: `stamp()` precedes target+peer burst and pure policy, the recorded `within` checks that source-clock sample rather than post-burst or final callback time. Actual wall durations separately observed. Scheduled fixture4/20Hz, not observed operating cadence or hard deadline guarantee. Strict latest equality veto all subsequent seq remains independent of at most small boundary count differences; no selective rerun or deadline extension. Full v2 exact latest acceptance **HOLD / NO-START** as operating route; a secure private continuity-ticket alternative would need exact immutable original event, per-acquire nonce and explicit v2 mode/no old downgrade, sticky all intervening accepted fault handling, current exact source proof and original decision authorization under existing writer at reserve/arm/final, no historical ACK current requirement, bounded local tickets/no restart reconstruction, no source lock across SQL/transport, and strict actual whole/priority tests. No schema/ticket implementation or product, no orders/deploy.
