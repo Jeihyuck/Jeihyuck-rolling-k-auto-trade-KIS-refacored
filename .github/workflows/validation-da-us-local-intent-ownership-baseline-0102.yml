@@ -1,0 +1,85 @@
+name: Validation-only DA actual ordinary local intent ownership original helper boundary
+on:
+  push:
+    branches: ["validation-da-us-local-intent-ownership-baseline-0102"]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: us_ci
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d us_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original DA source, approved isolated native harness and local-only PG
+        run: |
+          set -euo pipefail
+          DA=206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git rev-parse HEAD^)" = dbb00d248d384b62c5cef9f26938180838440f78
+          git diff --exit-code "$DA" HEAD -- trader migrations tests scripts
+          test "$(git hash-object trader/us/entry_timing/opportunity.py)" = c3ed8b699641274ab6d9c95cff1cadcd4ce4a0b2
+          test "$(git hash-object trader/us/execution/order_router.py)" = 05997f00292c978b0b4d6770c4ff1d068ea8f05d
+          test "$(git hash-object trader/us/execution/kis_us_client.py)" = eb5e015fbeb40570a34afa7f9152f97280985a76
+          test "$(git hash-object tests/us/test_us_buy_preclaim_fastpath_20261230.py)" = 8c703662d388f68b25c1afb52bfa31d407dc0acf
+          test "$(git hash-object tests/us/test_us_route_order_claim_boundary.py)" = fc0701218d527794f65cd1e364c3721c3618d1c4
+          test "$(git hash-object tests/us/test_us_postgres_integration_real.py)" = 4ef20c6a80378e4b883e2089a9655c2099d45f42
+          test "$(git hash-object tests/us/test_us_price_aware_opening_entry_20261029.py)" = dc12958fe54a98cdb82aab97c0988bf9d79a5d97
+          test "$(git hash-object tests/us/test_us_preclaim_scoped_worker_and_atomic_sell_20261231.py)" = a8d6bd1b9d61993809af66c13179eff65ae8d2ec
+          test "$(git hash-object validation/da_us_breakout_native_route.py)" = aa6948716967d0b2eecce3a5623a6a617bf294d2
+          test "$(git hash-object validation/da_us_local_intent_ownership_baseline_0102.py)" = 3cb712791040780d230ec26968816b5bcd1e096b
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1 pytest
+          mkdir -p "$RUNNER_TEMP/orderable-font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/orderable-font" python -c 'import matplotlib.font_manager'
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import ipaddress,os,psycopg2
+          assert os.environ["GITHUB_ACTIONS"]=="true"
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="us_ci")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="us_ci" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+      - name: Actual original native balance GET through protected native fake POST boundary and sibling receipt application
+        run: |
+          set -euo pipefail
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/validation" MPLCONFIGDIR="$RUNNER_TEMP/orderable-font" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 RUNNER_TEMP="$RUNNER_TEMP" PBCORE_TEST_POSTGRES_URL="postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/us_ci" DA_CHASE_ARM=old DA_CHASE_ORIGINAL_PATH="$PWD/trader/us/entry_timing/opportunity.py" python - <<'PY' | tee "$RUNNER_TEMP/orderable.log"
+          import os,sys
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network or process")
+          sys.addaudithook(guard)
+          import pytest
+          raise SystemExit(pytest.main(["-q","-s","--basetemp="+os.environ["RUNNER_TEMP"]+"/orderable-tmp","--junitxml="+os.environ["RUNNER_TEMP"]+"/orderable.xml","validation/da_us_local_intent_ownership_baseline_0102.py"]))
+          PY
+          python - "$RUNNER_TEMP" <<'PY'
+          import json,sys,xml.etree.ElementTree as ET
+          from pathlib import Path
+          p=Path(sys.argv[1]);r=ET.parse(p/"orderable.xml")
+          assert len(r.findall(".//testcase"))==1 and not r.findall(".//error") and not r.findall(".//failure") and not r.findall(".//skipped")
+          marker="DA_ORDINARY_INTENT_OWNERSHIP_BASELINE "
+          rows=[json.loads(x.split(marker,1)[1]) for x in (p/"orderable.log").read_text().splitlines() if marker in x and x.split(marker,1)[1].startswith("{")]
+          assert len(rows)==1
+          r=rows[0]
+          assert r["initial_status"]==r["after_failed_status"]=="SENT" and r["generic_overwrite_status"]=="BLOCKED" and r["native_ack_status"]=="ACK"
+          assert r["duplicate_save_result"] is True and r["duplicate_insert_rowcount"]==0 and r["original_attempt_unchanged"]
+          assert r["failed_update_swallowed"] and r["unchanged_orders_claims_economics"] and r["no_post_after_mutation"] and r["isolated_synthetic"] and r["real_orders"]==0
+          print("DA_ORDINARY_INTENT_OWNERSHIP_SUMMARY "+json.dumps(r,sort_keys=True))
+          PY
