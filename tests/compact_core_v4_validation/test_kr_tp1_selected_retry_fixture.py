@@ -43,13 +43,13 @@ class KRActualOrdinal2(KRRetryBaseline):
         self.cutoff_reader.assert_called_once_with(scope=self.scope,symbol=self.symbol,all_exchanges=True)
         return cap,cancel,claim,hp,snapshot,cutoff
 
-    def second_sources(self,m,out,mark):
+    def second_sources(self,m,qty,mark):
         with self.engine.connect() as c:j=one(c,self.g.dispatch_journal,attempt_id=SPEC.attempt)
         submitted=datetime.fromisoformat(j["kr_native_intent"]["submitted_at"])
         ack=RetainedKRAck("ORIGINAL_SUBMIT_RECEIPT",True,j["kr_native_intent"],j["token_digest"],
             submitted+timedelta(milliseconds=500),{"rt_cd":"0","output":{"ODNO":SPEC.odno}})
         row=dict(pdno=self.symbol,ord_dt=self.scope.trading_date.strftime("%Y%m%d"),sll_buy_dvsn_cd="01",ord_dvsn_cd="01",
-            ord_qty=str(out.qty),tot_ccld_qty=str(out.qty),tot_ccld_amt=str(out.qty*mark),avg_prvs=str(mark),
+            ord_qty=str(qty),tot_ccld_qty=str(qty),tot_ccld_amt=str(qty*mark),avg_prvs=str(mark),
             odno=SPEC.odno,ord_tmd=submitted.astimezone(ZoneInfo("Asia/Seoul")).strftime("%H%M%S"),
             market="J",rmn_qty="0",cncl_cfrm_qty="0",rjct_qty="0")
         rows=tuple(m.cutoff.rows)+(row,)
@@ -105,12 +105,15 @@ class KRActualOrdinal2(KRRetryBaseline):
             self.assertEqual("CLAIMED",self.event_row(claim)["state"])
             self.assertEqual(0,self.count(m.bindings));self.assertEqual(3,self.count(self.g.attempts))
             out=m.reserve(claim,hp,snapshot)
-            self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",3,e.identity),(out.status,out.qty,out.identity))
+            self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",SPEC.attempt),(out.status,out.attempt_id))
             self.retry_state(state="IN_FLIGHT",total=None,remaining=None,active=SPEC.attempt,attempt_state="CREATED",filled=None,authoritative=False)
             with self.engine.connect() as c:
                 original=one(c,self.rt._sell.outcomes,attempt_id=SPEC.attempt);p=original["native_kr_proof"]
                 side=one(c,m.bindings,attempt_id=SPEC.attempt);a=one(c,self.g.actions,action_key=e.identity.action_key)
                 old=one(c,self.g.attempts,attempt_id=ATTEMPT)
+                actual_reservation=one(c,self.g.reservations,attempt_id=SPEC.attempt)
+            self.assertEqual((3,e.identity.action_key,self.symbol,SPEC.client),
+                (actual_reservation["requested"],actual_reservation["action_key"],actual_reservation["symbol"],actual_reservation["client_key"]))
             self.assertEqual((KIND,2,5,3,2,1,self.base["sha256"],cutoff.sha256),
                 (p["kind"],p["ordinal"],p["root_target_qty"],p["qty"],p["prior_fill"],p["legacy_proposal"]["qty"],
                  p["contract_sha"],p["cutoff_sha"]))
@@ -166,7 +169,7 @@ class KRActualOrdinal2(KRRetryBaseline):
             self.assertEqual("PERMIT_INVALID_OR_SPENT",self.rt.dispatch_sell_fake(permit,self.transport,verified_fresh_quote=True))
             self.assertEqual("FAKE_ACK_OBSERVED",m.preio.dispatch_selected(permit,self.transport))
             self.assertEqual("PERMIT_INVALID_OR_SPENT",m.preio.dispatch_selected(permit,self.transport))
-            ack,book=self.second_sources(m,out,26);m.acks[SPEC.stage]=ack;m.books[SPEC.stage]=book
+            ack,book=self.second_sources(m,actual_reservation["requested"],26);m.acks[SPEC.stage]=ack;m.books[SPEC.stage]=book
             bound=dict(identity=e.identity,symbol=self.symbol,attempt_id=SPEC.attempt,client_key=SPEC.client)
             self.assertEqual("ACK_BOUND_NO_DISPATCH",m.receipts.bind_sell_ack(**bound,receipt=ack))
             self.retry_state(state="IN_FLIGHT",total=2,remaining=3,active=SPEC.attempt,attempt_state="ACKED",filled=0,authoritative=True)
