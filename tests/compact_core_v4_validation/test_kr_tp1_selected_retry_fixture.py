@@ -2,12 +2,12 @@
 from dataclasses import replace
 from datetime import datetime,timedelta
 from decimal import Decimal
-from unittest.mock import patch
+from unittest.mock import patch,Mock
 from zoneinfo import ZoneInfo
 import json
 import sqlalchemy as sa
 from test_kr_tp1_retry_baseline_fixture import KRRetryBaseline
-from kr_tp1_selected_cancel_fixture import ATTEMPT,CLIENT,PARENT,FillCapture,one
+from kr_tp1_selected_cancel_fixture import ATTEMPT,CLIENT,PARENT,CHILD,FillCapture,one
 from kr_tp1_selected_retry_fixture import KRSelectedRetryFixture,SPEC,KIND,RetryDiagnostic
 from tp1_common_orderless_continuation import dump,digest,hash_text
 from trader.compact_core_v4.kr_ack_evidence import RetainedKRAck
@@ -28,7 +28,18 @@ class KRActualOrdinal2(KRRetryBaseline):
         cap,cancel,balance=self.setup_cancelled_first();e=self.executor
         claim,hp,snapshot=self.current_price(mark,mark+1,12358,3)
         self.retry=KRSelectedRetryFixture(e,cap,cancel,balance)
-        cutoff=self.retry.capture_cutoff(claim)
+        # New raw fake transport response, independently composed from the
+        # known original native partial book and terminal cancellation facts.
+        # The manager does not copy/relabel the historical source body.
+        parent=cap.book.rows[-1]|{"rmn_qty":"0","cncl_cfrm_qty":"3","cnc_cfrm_qty":"3","cncl_yn":"Y"}
+        child=parent|{"odno":CHILD,"orgn_odno":PARENT,"ord_qty":"3","tot_ccld_qty":"0","tot_ccld_amt":"0","avg_prvs":"0",
+            "ord_tmd":(cancel.observed_at-timedelta(seconds=1)).astimezone(ZoneInfo("Asia/Seoul")).strftime("%H%M%S")}
+        raw=dict(scope=dict(market="KR",account=e.identity.account_id,epoch=self.scope.epoch,trade_date=self.scope.trading_date.isoformat()),
+            query_id="fixture-native-retry-current-complete",complete=True,all_symbols=True,all_sides=True,all_statuses=True,
+            all_exchanges=True,fixture_only=True,pages=[dict(page=1,continuation="END",rows=list(cap.book.rows[:2])+[parent,child])])
+        self.cutoff_reader=Mock(return_value=dump(raw).encode("utf-8"))
+        cutoff=self.retry.capture_cutoff(claim,read_book=self.cutoff_reader)
+        self.cutoff_reader.assert_called_once_with(scope=self.scope,symbol=self.symbol,all_exchanges=True)
         return cap,cancel,claim,hp,snapshot,cutoff
 
     def second_sources(self,m,out,mark):
@@ -231,6 +242,7 @@ class KRActualOrdinal2(KRRetryBaseline):
                 self.assertEqual([("BUY",10,Decimal(250)),("SELL",2,Decimal(52)),("SELL",3,Decimal(78)),("SELL",5,Decimal(120))],
                     sorted(c.execute(sa.select(applications.c.side,applications.c.applied_qty,applications.c.applied_notional)).all()))
         self.assertEqual(["a","stop",ATTEMPT,SPEC.attempt],self.transport.requests)
+        self.assertEqual(1,self.cutoff_reader.call_count)
         self.assertEqual((3,4,2),(self.count(self.g.actions),self.count(self.g.attempts),self.count(e.bindings)+self.count(m.bindings)))
         print("KR_TP1_ORDINAL2_NATIVE_FULL_FIXTURE",json.dumps(dict(first_target=5,first_fill=2,terminal_cancel3=3,ordinal2_full=3,
             aggregate_filled=5,remaining_holding=0,actual_fake_candidate_posts=2,actual_real_orders=0,

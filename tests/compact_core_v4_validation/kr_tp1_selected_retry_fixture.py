@@ -43,6 +43,7 @@ SPEC=StageSpec("TP1_REMAINDER","fixture-kr-tp1-ordinal2","fixture-kr-tp1-ordinal
 class RetryCutoffSource:
     event_id:str
     event_digest:str
+    started_at:datetime
     observed_at:datetime
     prior_terminal_chain:str
     prior_cancel_sha:str
@@ -52,7 +53,7 @@ class RetryCutoffSource:
 
     def payload(self):
         return dict(kind=CUTOFF,fixture_only=True,actual_source_authenticated=False,event_id=self.event_id,
-            event_digest=self.event_digest,observed_at=self.observed_at.isoformat(),prior_terminal_chain=self.prior_terminal_chain,
+            event_digest=self.event_digest,started_at=self.started_at.isoformat(),observed_at=self.observed_at.isoformat(),prior_terminal_chain=self.prior_terminal_chain,
             prior_cancel_sha=self.prior_cancel_sha,query_id=self.query_id,raw_pages_json=self.raw_pages_json,raw_pages_digest=self.raw_pages_digest)
 
     @property
@@ -69,7 +70,8 @@ class RetryCutoffSource:
                 and item.event.scope.market=="KR" and sha256(item.event.scope.account.encode()).hexdigest()==root.identity.account_id
                 and item.event.scope.epoch==root.identity.trading_epoch_id and item.event.scope.trading_date==root.identity.trade_date
                 and item.event.symbol==root.symbol and item.event.observed_at==self.observed_at
-                and previous.observed_at<self.observed_at and type(self.query_id) is str and self.query_id=="fixture-native-retry-current-complete"
+                and previous.observed_at<self.started_at<=self.observed_at and self.observed_at-self.started_at<=timedelta(seconds=10)
+                and type(self.query_id) is str and self.query_id=="fixture-native-retry-current-complete"
                 and self.query_id!=previous.query_id and type(self.raw_pages_json) is str and len(self.raw_pages_json)<=262144
                 and hash_text(self.raw_pages_json)==self.raw_pages_digest)
             old=json.loads(previous.raw_pages_json);new=json.loads(self.raw_pages_json)
@@ -84,13 +86,14 @@ class RetryCutoffSource:
     def rows(self):return json.loads(self.raw_pages_json)["pages"][0]["rows"]
 
 
-def make_cutoff_fixture(root,leg,item):
-    # Explicit new native-shaped fixture response; not a relabelled
-    # historical source digest, and not a real broker query.
-    q="fixture-native-retry-current-complete"
-    raw=dump(json.loads(leg.cancel.raw_pages_json)|{"query_id":q})
-    return RetryCutoffSource(event_identity(item),encode(item)[1],item.event.observed_at,leg.terminal_chain_digest(root),
-        leg.cancel.sha256,q,raw,hash_text(raw))
+def make_cutoff_fixture(root,leg,item,*,raw_response,started,observed):
+    # Actual separate fake source return captured at this decision. Manager
+    # never synthesizes its payload from retained old cancel source.
+    need(type(raw_response) is bytes and 0<len(raw_response)<=262144)
+    raw=raw_response.decode("utf-8");body=json.loads(raw)
+    need(dump(body)==raw and isinstance(body,dict))
+    return RetryCutoffSource(event_identity(item),encode(item)[1],started,observed,leg.terminal_chain_digest(root),
+        leg.cancel.sha256,body["query_id"],raw,hash_text(raw))
 
 
 @dataclass(frozen=True,kw_only=True)
@@ -455,12 +458,16 @@ class KRSelectedRetryFixture:
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError,SettlementConflict):
             return RetryDiagnostic("FIXTURE_RETRY_TERMINAL_UNPROVEN")
 
-    def capture_cutoff(self,claim):
-        need(self.cutoff is None and claim.scope==self.scope and claim.item.event.symbol==self.symbol)
+    def capture_cutoff(self,claim,*,read_book):
+        need(self.cutoff is None and claim.scope==self.scope and claim.item.event.symbol==self.symbol and callable(read_book))
         with self.g.engine.begin() as c:root,leg,h=self.initial(c)
-        self.cutoff=make_cutoff_fixture(root,leg,claim.item)
-        need(self.cutoff.valid(root,leg,claim.item))
-        return self.cutoff
+        started=self.fx.now
+        raw=read_book(scope=self.scope,symbol=self.symbol,all_exchanges=True)
+        observed=self.fx.now
+        candidate=make_cutoff_fixture(root,leg,claim.item,raw_response=raw,started=started,observed=observed)
+        need(candidate.valid(root,leg,claim.item))
+        self.cutoff=candidate
+        return candidate
 
     @contextmanager
     def installed(self):
