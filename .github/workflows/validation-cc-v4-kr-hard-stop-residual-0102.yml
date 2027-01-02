@@ -1,0 +1,131 @@
+name: Validation-only original KR hard SELL residual after fully settled orderable-limited attempt
+on:
+  push:
+    branches: ["validation-cc-v4-kr-hard-stop-residual-0102"]
+permissions:
+  contents: read
+jobs:
+  actual-hard-residual:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original held source unchanged
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/held" 23f069b9394dca2d09f2a7a877154c0269263fd4
+          test "$(git rev-parse HEAD^)" = 72201a659a612cb6e9eab6874f36b502d5a2fce9
+          git diff --exit-code HEAD^ HEAD -- trader tests migrations scripts
+          test "$(git hash-object validation/test_kr_owner_source_mixed_version_baseline_0102.py)" = 24cfb094689d80d178be2b8717b8b2a1fdcfa85a
+          test "$(git hash-object validation/test_kr_hard_active_balance_poll_0102.py)" = 555b1be17fedce5aaa69b6f1acf253df27ba3b04
+          test "$(git hash-object validation/test_kr_hard_stop_residual_0102.py)" = f49be2f5cf57313d2a3edff0fb1eed55229aeb89
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/preio_fence.py")" = c3e823a3049132eea54d71b46b63138cefff76b1
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/reservation_gateway.py")" = 8fd402ba4c5ce3c85e9166af325950f57b8406e8
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/custody_refresh.py")" = 49d976af35ea03e782f0eb2c49931e8597cf859f
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/balance_poll.py")" = b84a2d015a9d4ae2f7b3084d221ed4693c9306cb
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/balance_custody_evidence.py")" = e80df891861a8736694d08839093ad9cbed59114
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/kr_pb1_native_proposal.py")" = e87c2fa32152c468227b8c15dca6fad8d1e4dd28
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/kr_stop_protection.py")" = 5923e0cbcb1b374d1ab545f7fff07f881ad8e541
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/holding_ownership.py")" = 56d135505442b7f22c6e517f4c205d4372b7f5c9
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/kr_session_runtime.py")" = bf62860864554fb0a649798f1ee965efab8b5144
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/native_quote_runtime_bridge.py")" = 9ca7209f31a518cf94dd58cb7b9de155ece0d383
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/isolated_us_session_driver.py")" = 3373cc2ba91a107a0ebbe85cd4770d5628b2e1e8
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/isolated_kr_session_driver.py")" = 0359757ec7ccbfabb6e0aed8326d7f31c66ed4a7
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/owned_native_minute_entry.py")" = 446c54e9e907a6e7219865e9eb1a795901a5a8cc
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/durable_decision_inbox.py")" = 9c96a67a5226ec8332101a3c9ae560a70eaf8311
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/durable_ws_owner.py")" = 946c3195a2bc625ee1327f788d32fb7f0f1099ed
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/isolated_ws_supervisor.py")" = e10fa637428c41416e8d2c0a364d5a5ef9d90a98
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/ws_owner.py")" = 34f93f10f7c820aec91a3a50b32fcd90ca64c097
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/execution_state.py")" = 6964ee93d5ecee5b27ddd12c31ce309dd397feaf
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/execution_claims.py")" = c0f28353f75a197d09d0644d65cb8095f1e8d4a9
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/kr/paper_stop36_policy.py")" = 3d39710867235ff51a806d7d78c338e0ac044c77
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/kis_wrapper.py")" = 3453cdb170ee390b9c2adc4dff08692279080d0d
+          test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_owned_kr_session_driver.py")" = 57f5151047289609896d56424926cfbb6c2d447a
+          test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_owned_us_session_driver.py")" = 492265ddcd8bbc2a1462068c45fb008d074d2f9f
+          test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_balance_poll.py")" = def67dc9e1a21a6ffc2da1518fa35f3aed2ca600
+          test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_kr_pb1_full_protection_scaling.py")" = f3d276436e73bd5e02f038ff92e2555f5ced492d
+          test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_kr_session_runtime.py")" = ced375c19d2ada18d7898e1290f3a80227f64230
+          git -C "$RUNNER_TEMP/held" diff --exit-code HEAD -- trader tests migrations scripts
+          cd "$RUNNER_TEMP/held"
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1
+          mkdir -p "$RUNNER_TEMP/font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: Actual original qty3 terminal and fresh qty7 hard SELL semantic claim
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/held"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$GITHUB_WORKSPACE/validation" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice STRATEGY_ENV=practice KIS_HTTP_BLOCK=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_MINUTE_LOAD="${{ matrix.load }}" KR_OWNER_SOURCE_CASE=normal KR_HARD_BALANCE_CASE=lower_orderable CANO=00000000 ACNT_PRDT_CD=01 SOURCE_ROOT="$PWD" python - <<'PY' | tee "$RUNNER_TEMP/owner.log"
+          import os,sys,unittest,hashlib,requests,psycopg2
+          from pathlib import Path
+          from contextlib import closing
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          requests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError("no real HTTP"))
+          with closing(psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")) as db:
+              db.set_session(readonly=True)
+              with db.cursor() as c:
+                  c.execute("SELECT current_database(),current_user,current_setting('server_version_num'),current_setting('transaction_read_only'),to_regclass('public.cc_v4_iso_ws_owner')")
+                  name,user,v,ro,prior=c.fetchone()
+                  assert (name,user,ro,prior)==("cc_v4_isolated","postgres","on",None) and v.startswith("16")
+          import importlib
+          for path,blob in [
+              ("trader/compact_core_v4/preio_fence.py","c3e823a3049132eea54d71b46b63138cefff76b1"),
+              ("trader/compact_core_v4/reservation_gateway.py","8fd402ba4c5ce3c85e9166af325950f57b8406e8"),
+              ("trader/compact_core_v4/custody_refresh.py","49d976af35ea03e782f0eb2c49931e8597cf859f"),
+              ("trader/compact_core_v4/balance_poll.py","b84a2d015a9d4ae2f7b3084d221ed4693c9306cb"),
+              ("trader/compact_core_v4/balance_custody_evidence.py","e80df891861a8736694d08839093ad9cbed59114"),
+              ("trader/compact_core_v4/kr_pb1_native_proposal.py","e87c2fa32152c468227b8c15dca6fad8d1e4dd28"),
+              ("trader/compact_core_v4/kr_stop_protection.py","5923e0cbcb1b374d1ab545f7fff07f881ad8e541"),
+              ("trader/compact_core_v4/holding_ownership.py","56d135505442b7f22c6e517f4c205d4372b7f5c9"),
+              ("trader/compact_core_v4/kr_session_runtime.py","bf62860864554fb0a649798f1ee965efab8b5144"),
+              ("trader/compact_core_v4/native_quote_runtime_bridge.py","9ca7209f31a518cf94dd58cb7b9de155ece0d383"),
+              ("trader/compact_core_v4/isolated_us_session_driver.py","3373cc2ba91a107a0ebbe85cd4770d5628b2e1e8"),
+              ("trader/compact_core_v4/isolated_kr_session_driver.py","0359757ec7ccbfabb6e0aed8326d7f31c66ed4a7"),
+              ("trader/compact_core_v4/owned_native_minute_entry.py","446c54e9e907a6e7219865e9eb1a795901a5a8cc"),
+              ("trader/compact_core_v4/durable_decision_inbox.py","9c96a67a5226ec8332101a3c9ae560a70eaf8311"),
+              ("trader/compact_core_v4/durable_ws_owner.py","946c3195a2bc625ee1327f788d32fb7f0f1099ed"),
+              ("trader/compact_core_v4/isolated_ws_supervisor.py","e10fa637428c41416e8d2c0a364d5a5ef9d90a98"),
+              ("trader/compact_core_v4/ws_owner.py","34f93f10f7c820aec91a3a50b32fcd90ca64c097"),
+              ("trader/execution_state.py","6964ee93d5ecee5b27ddd12c31ce309dd397feaf"),
+              ("trader/execution_claims.py","c0f28353f75a197d09d0644d65cb8095f1e8d4a9"),
+              ("trader/kr/paper_stop36_policy.py","3d39710867235ff51a806d7d78c338e0ac044c77"),
+              ("trader/kis_wrapper.py","3453cdb170ee390b9c2adc4dff08692279080d0d"),
+          ]:
+              mod=importlib.import_module(path[:-3].replace("/", "."));p=Path(mod.__file__).resolve();assert p==Path(os.environ["SOURCE_ROOT"])/path
+              b=p.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()==blob
+          from test_kr_hard_stop_residual_0102 import ActualKRHardResidual
+          r=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([ActualKRHardResidual("test_actual_residual_hard_stop")]))
+          assert r.testsRun==1 and r.wasSuccessful() and not r.skipped
+          PY
+          test "$(grep -c '^KR_HARD_RESIDUAL ' "$RUNNER_TEMP/owner.log")" = 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kr-hard-residual-${{ matrix.load }}
+          path: ${{ runner.temp }}/owner.log
