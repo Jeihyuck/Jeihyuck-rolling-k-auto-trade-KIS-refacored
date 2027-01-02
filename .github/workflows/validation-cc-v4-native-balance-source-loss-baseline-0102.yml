@@ -35,10 +35,12 @@ jobs:
       - name: Exact original source and isolated dependencies
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 7e90310f985c955a5e96ffcb437c170bc2696432
-          test "$(git rev-parse HEAD^^)" = d232515e7375610fc4e94e9bcbdd788dbb818827
+          test "$(git rev-parse HEAD^)" = e9d142e942d0832072b6b2b08c2b4d8b129d9e4d
+          test "$(git rev-parse HEAD^^)" = 27b6c139f1c16dac9438d20351ba830d56907380
+          test "$(git rev-parse HEAD^^^)" = 7e90310f985c955a5e96ffcb437c170bc2696432
+          test "$(git rev-parse HEAD^^^^)" = d232515e7375610fc4e94e9bcbdd788dbb818827
           git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations scripts
-          test "$(git hash-object tests/compact_core_v4_validation/test_common_native_balance_source_loss_0102.py)" = 24027416b1a32945d18de1acde422866a3faefd9
+          test "$(git hash-object tests/compact_core_v4_validation/test_common_native_balance_source_loss_0102.py)" = 51092675ab06ec991d6f16c4a9b3d5a4e9869273
           test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = ef880405bdcae2e2d039238459074cd029978af9
           test "$(git hash-object trader/compact_core_v4/preio_fence.py)" = c3e823a3049132eea54d71b46b63138cefff76b1
           test "$(git hash-object trader/compact_core_v4/balance_poll.py)" = 5cdc29b2ba2c5efd1d5b04f010524c174c2e5138
