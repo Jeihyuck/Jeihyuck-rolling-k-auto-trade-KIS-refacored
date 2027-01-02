@@ -573,7 +573,7 @@ class USStandardTP1SecondFixture:
             terminal=FakeBook(proof.scope,cancel.observed_at,cancel.raw_pages_json,cancel.raw_pages_digest,cancel.query_id,cancel.pages,
                              tuple(normalize_us_order_status_row(x) for x in raw_rows))
             self._closed_book(c,terminal,root,buy,leg,obs.broker_order_no,cancel.cancel_order_no)
-            _check(book.observed_at<terminal.observed_at and exact_terminal_cancel(terminal,symbol=root.symbol,
+            _check(book.observed_at<terminal.observed_at<=self.runtime._gate.clock() and exact_terminal_cancel(terminal,symbol=root.symbol,
                 broker_order_no=obs.broker_order_no,cancel_order_no=cancel.cancel_order_no,requested=2,filled=1,cancelled=1,
                 price=obs.execution_price,submitted_at=at) is not None,"actual original second parent/child complete terminal source")
             if not cancelled:
@@ -674,7 +674,7 @@ class USStandardTP1SecondFixture:
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):return None
 
     def receipt_base(self,c,identity,attempt,receipt,observation,*,first_insert_witness=False):
-        """Only exact ordinary second full receipt (selected fixture); no third
+        """Exact full-only or separate first-partial-only receipt (selected fixture); no third
         leg, no new order authority. Current live quote is irrelevant.
         """
         try:

@@ -1014,6 +1014,25 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
                 self.assertEqual("US_STANDARD_TP1_SECOND_CANCEL_PREFIX_UNPROVEN",IsolatedCancelRecovery(g).apply(
                     identity=sell,symbol=symbol,attempt_id=stage2,proof=native_cancel))
                 self.assertEqual(bad_native,full_snapshot())
+                # Coherent new caller proof with wrong child97 (not prior
+                # cancel94): opaque generic proof would be structurally
+                # plausible, but actual retained parent95/child96 disproves.
+                wrong_child=replace(native_second,cancel_order_no="97")
+                future_clock=cancelbook.observed_at+timedelta(seconds=30)
+                future_raw=json.loads(cancelbook.raw_pages_json);future_raw["observed_at"]=future_clock.isoformat()
+                for page in future_raw["pages"]:page["captured_at"]=future_clock.isoformat()
+                future_source=replace(native_second,observed_at=future_clock,raw_pages_json=dump(future_raw),raw_pages_digest=dg(future_raw))
+                for bad_case in (wrong_child,future_source):
+                    self.assertTrue(bad_case.valid())
+                    changed_proof=replace(native_cancel,cancel_order_no=bad_case.cancel_order_no,proof_digest=bad_case.sha256)
+                    self.assertTrue(changed_proof.valid())
+                    with self.engine.begin() as db:
+                        db.execute(source_table.update().where(source_table.c.attempt==stage2,source_table.c.kind=="SECOND_CANCEL_SOURCE")
+                                   .values(body=dump(bad_case.payload()),digest=bad_case.sha256))
+                    coherent_bad=full_snapshot()
+                    self.assertEqual("US_STANDARD_TP1_SECOND_CANCEL_PREFIX_UNPROVEN",IsolatedCancelRecovery(g).apply(
+                        identity=sell,symbol=symbol,attempt_id=stage2,proof=changed_proof))
+                    self.assertEqual(coherent_bad,full_snapshot())
                 with self.engine.begin() as db:
                     db.execute(source_table.update().where(source_table.c.attempt==stage2,source_table.c.kind=="SECOND_CANCEL_SOURCE")
                               .values(body=dump(native_second.payload()),digest=native_second.sha256))
@@ -1131,7 +1150,7 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
                 print("US_TP1_ACTUAL_SECOND_PARTIAL_CANCEL_ORDERLESS",dict(load=n,target=3,first_native_fill=1,second_native_fill=1,
                     second_native_cancelled=1,stage_confirmed=2,remaining_target=1,fresh_custody=2,diagnostic_qty=1,
                     original_cancel_base0_rollback=True,typed_cancel_stage_base=1,distinct_client_ordinal=True,partial_applied=True,
-                    exact_app_only_denied=True,exact_app_evidence_replay_denied=True,wrong_mode_denied=True,raw_corrupt_denied=True,
+                    exact_app_only_denied=True,exact_app_evidence_replay_denied=True,wrong_mode_denied=True,raw_corrupt_denied=True,coherent_wrong_child_and_future_cancel_denied=True,
                     prior_economics_corrupt_denied=True,cancel_after_claim_rollback=True,old_generic_actual_kind_denied=True,
                     stage_completed=False,order_authorized=False,late_same_economics_pending=True,third_denied=third.status,third_order=0,actual_orders=0,fake_sell=2,
                     partial_apply_ms=part_ms,cancel_ms=cancel_ms,orderless_audit_ms=audit_ms,account_GET=get_calls[0]),flush=True)
