@@ -138,8 +138,8 @@ class ActualThreeGuardUnion(ActualOwnerSourceBaseline):
         self.assertEqual(2,h.count(applications));self.assertEqual(4,h.count(evidence));self.assertEqual(4,h.count(h.g.receipts))
         self.assertEqual(rows,self.entry_rows());self.assertTrue(self.durable(self.newer.s))
         self.assertTrue(self.newer.s.stop());self.assertFalse(self.durable(self.newer.s));self.assertEqual([],self.errors)
-        return dict(whole_ms=(monotonic()-start)*1000,old_hold_max_ms=max(hold_ms),old_sibling_quote_to_fake_ms=sibling_ms,
-            source_release_to_buy_fake_ms=(self.target_fake-release_at)*1000,stop_ms=stop_ms,
+        return dict(whole_ms=(monotonic()-start)*1000,old_hold_max_ms=max(hold_ms),old_sibling_quote_to_callback_return_ms=sibling_ms,old_sibling_quote_to_postfake_ms=h.signal_ms[0],
+            source_release_to_buy_postfake_ms=(self.target_fake-release_at)*1000,stop_ms=stop_ms,
             source_count=len(self.http),raw=sorted((x["symbol"],x["raw_sha"],x["market_observed"]) for x in self.http),
             entries=[r["state"] for r in rows],economics=econ,held_custody=sorted((s,custody[s]) for s in (*h.symbols,TARGET)),
             old_current_after_stop=False,new_owner_term=2,new_source_quote=True,old_historical_receipts=4,duplicate_replay=4,
