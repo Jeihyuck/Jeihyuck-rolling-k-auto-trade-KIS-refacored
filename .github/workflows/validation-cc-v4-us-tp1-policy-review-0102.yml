@@ -1,0 +1,90 @@
+name: Validation only US TP1 and STR05 policy / actual native baseline gap
+on:
+  push:
+    branches: ["validation-cc-v4-us-tp1-policy-review-0102"]
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact source and dependency isolation
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 44135a1f6b94b041e1ea0bf63ee957c8ad1d4798
+          git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests migrations scripts
+          test "$(git hash-object trader/compact_core_v4/us_session_runtime.py)" = c24857f22415ee11fbaafdec79bb002fabdb6dd5
+          test "$(git hash-object trader/us/entry_exit_contract.py)" = d84e58e89c664e0176ad42c8dfa7757e8afb7fd7
+          test "$(git hash-object trader/us/market_state_overlay.py)" = 89ce9b24c99506b95db712e4c04f785a87968694
+          test "$(git rev-parse 206e2604104f1d5dd9d1e824fb200cf9ad9238f2:trader/us/market_state_overlay.py)" = 89ce9b24c99506b95db712e4c04f785a87968694
+          test "$(git hash-object validation/us_tp1_policy_review_candidate/trader/compact_core_v4/us_tp1_policy_review.py)" = 2740dea1517cc47008c33ffecca5e148fa0fc74e
+          test "$(git hash-object validation/test_us_tp1_policy_review_0102.py)" = fb5160ecb492a864a9bb66bdd61b6eb3648745c2
+          cp validation/us_tp1_policy_review_candidate/trader/compact_core_v4/us_tp1_policy_review.py trader/compact_core_v4/us_tp1_policy_review.py
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1
+          mkdir -p "$RUNNER_TEMP/font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: Actual scoped policy review and unchanged V4 runtime diagnostic
+        run: |
+          set -euo pipefail
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/validation" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice STRATEGY_ENV=practice KIS_HTTP_BLOCK=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_TP1_LOAD="${{ matrix.load }}" CANO=00000000 ACNT_PRDT_CD=01 SOURCE_ROOT="$PWD" python - <<'PY' | tee "$RUNNER_TEMP/tp1_review.log"
+          import os,sys,unittest,hashlib,requests,psycopg2
+          from pathlib import Path
+          from contextlib import closing
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:
+                  raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          requests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError("no real HTTP"))
+          with closing(psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")) as db:
+              db.set_session(readonly=True)
+              with db.cursor() as c:
+                  c.execute("SELECT current_database(),current_user,current_setting('server_version_num'),current_setting('transaction_read_only'),to_regclass('public.cc_v4_iso_advisory_reservation')")
+                  name,user,v,ro,prior=c.fetchone()
+                  assert (name,user,ro,prior)==("cc_v4_isolated","postgres","on",None) and v.startswith("16")
+          from trader.compact_core_v4 import us_tp1_policy_review,us_session_runtime
+          from trader.us import market_state_overlay,entry_exit_contract
+          for mod,path,blob in (
+              (us_tp1_policy_review,"trader/compact_core_v4/us_tp1_policy_review.py","2740dea1517cc47008c33ffecca5e148fa0fc74e"),
+              (us_session_runtime,"trader/compact_core_v4/us_session_runtime.py","c24857f22415ee11fbaafdec79bb002fabdb6dd5"),
+              (market_state_overlay,"trader/us/market_state_overlay.py","89ce9b24c99506b95db712e4c04f785a87968694"),
+              (entry_exit_contract,"trader/us/entry_exit_contract.py","d84e58e89c664e0176ad42c8dfa7757e8afb7fd7")):
+              actual=Path(mod.__file__).resolve();assert actual==Path(os.environ["SOURCE_ROOT"])/path
+              b=actual.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()==blob
+          from test_us_tp1_policy_review_0102 import PolicyReview,NativeTP1Gap
+          suite=unittest.TestSuite([unittest.defaultTestLoader.loadTestsFromTestCase(PolicyReview),
+              NativeTP1Gap("test_actual_native_hold_missing_standard_tp1")])
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.testsRun==5 and not result.skipped and result.wasSuccessful()
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tp1-review-holdings-${{ matrix.load }}
+          path: ${{ runner.temp }}/tp1_review.log
