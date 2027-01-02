@@ -174,19 +174,32 @@ def _scoped_token_path(owner: _TokenOwner):
     return old.with_name(f"{old.stem}_v2_{owner.key}.json")
 
 
+_MAX_TOKEN_CACHE_BYTES = 64 * 1024
+
+
 def _read_token_file(owner: _TokenOwner) -> _TokenEntry | None:
     if type(owner) is not _TokenOwner:
         return None
-    cache_path = _scoped_token_path(owner)
     try:
         import stat
-        fd = os.open(cache_path, os.O_RDONLY | os.O_NOFOLLOW)
-        with os.fdopen(fd, "r", encoding="utf-8") as stream:
-            meta = os.fstat(stream.fileno())
+        cache_path = _scoped_token_path(owner)
+        # Invalid private paths are misses, never an indefinite wait on a
+        # FIFO/device/symlink or an unbounded file read.
+        fd = os.open(cache_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            meta = os.fstat(fd)
             if (not stat.S_ISREG(meta.st_mode) or meta.st_mode & 0o077
-                    or meta.st_uid != os.getuid()):
+                    or meta.st_uid != os.getuid() or not 0 < meta.st_size <= _MAX_TOKEN_CACHE_BYTES):
                 return None
-            data = json.load(stream)
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                raw = stream.read(_MAX_TOKEN_CACHE_BYTES + 1)
+            after = os.fstat(fd)
+            if (len(raw) != meta.st_size or len(raw) > _MAX_TOKEN_CACHE_BYTES
+                    or after.st_size != meta.st_size or after.st_mtime_ns != meta.st_mtime_ns):
+                return None
+        finally:
+            os.close(fd)
+        data = json.loads(raw.decode("utf-8"))
         if (type(data) is not dict or type(data.get("v")) is not int or data["v"] != 2
                 or data.get("owner") != owner.key or type(data.get("expires_at")) is not str
                 or type(data.get("access_token")) is not str):
@@ -201,21 +214,32 @@ def _write_token_file(owner: _TokenOwner, entry: _TokenEntry) -> None:
     import tempfile
     from pathlib import Path
     if type(entry) is not _TokenEntry or not entry.usable(owner, datetime.utcnow()):
-        raise ValueError("US_TOKEN_CACHE_OWNER_UNPROVEN")
-    cache_path = _scoped_token_path(owner)
+        raise KisUSClientError("US_TOKEN_CACHE_OWNER_UNPROVEN")
+    if len(entry.token) > _MAX_TOKEN_CACHE_BYTES:
+        raise KisUSClientError("US_TOKEN_CACHE_SIZE_UNPROVEN")
+    raw = json.dumps({"v": 2, "owner": owner.key, "access_token": entry.token,
+                      "expires_at": entry.expires_at.isoformat()}, ensure_ascii=False).encode("utf-8")
+    if len(raw) > _MAX_TOKEN_CACHE_BYTES:
+        raise KisUSClientError("US_TOKEN_CACHE_SIZE_UNPROVEN")
     # An owner-specific private file, atomically replaced while the original
     # environment lock is held. mkstemp creates mode 0600. Do not touch the
-    # old unkeyed file.
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{cache_path.name}.", dir=cache_path.parent)
-    tmp = Path(tmp_name)
+    # old unkeyed file or expose a fingerprint/path on an OS error.
+    tmp = None
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump({"v": 2, "owner": owner.key, "access_token": entry.token,
-                       "expires_at": entry.expires_at.isoformat()}, stream, ensure_ascii=False)
+        cache_path = _scoped_token_path(owner)
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{cache_path.name}.", dir=cache_path.parent)
+        tmp = Path(tmp_name)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(raw)
         os.replace(tmp, cache_path)
+    except OSError:
+        raise KisUSClientError("US_TOKEN_CACHE_WRITE_FAILED") from None
     finally:
-        if tmp.exists():
-            tmp.unlink()
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 class KisUSClientError(Exception):
@@ -359,8 +383,12 @@ class KisUSClient:
             return file_token
 
         import fcntl
-        _, lock_path = _token_cache_paths(owner.env)
-        with lock_path.open("w", encoding="utf-8") as lock_fh:
+        try:
+            _, lock_path = _token_cache_paths(owner.env)
+            lock_file = lock_path.open("w", encoding="utf-8")
+        except OSError:
+            raise KisUSClientError("US_TOKEN_CACHE_LOCK_FAILED") from None
+        with lock_file as lock_fh:
             while True:
                 try:
                     fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
