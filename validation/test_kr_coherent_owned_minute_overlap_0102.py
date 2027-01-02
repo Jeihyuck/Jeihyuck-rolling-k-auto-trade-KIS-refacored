@@ -43,17 +43,24 @@ class ActualOverlap(f.OwnedNativeMinuteCandidate):
         def setup_wire(w,rt,subs,**kw):
             rt._workset=replace(rt._workset,observation_candidates=frozenset(NAMES),entry_candidates=frozenset(NAMES))
             return orig_wire(w,rt,[*subs,*(NativeSubscription(s) for s in NAMES[1:])],**kw)
-        with patch.object(base,"Scope",scope_ctor),patch.object(IsolatedDurableDecisionInbox,"initialize",init),patch.object(wire.OwnedDriverTest,"wire_start",setup_wire):
-            self.setup_market("KR")
+        self.raw=Path(os.environ["KR_OVERLAP_CAPTURE"]).read_text()
+        self.capture=json.loads(self.raw)
+        source_cls=self.Source
+        def fresh_source(**kwargs):
+            source=source_cls(**kwargs)
+            self.catalog=_FixtureCaptureCatalog(self.raw,kwargs["runtime"]._scope)
+            if FIXED:source._enable_overlap_fixture(self.catalog)
+            return source
+        self.Source=fresh_source
+        try:
+            with patch.object(base,"Scope",scope_ctor),patch.object(IsolatedDurableDecisionInbox,"initialize",init),patch.object(wire.OwnedDriverTest,"wire_start",setup_wire):
+                self.setup_market("KR")
+        finally:self.Source=source_cls
         self.assertEqual(ACCOUNT,self.scope.account)
         self.assertEqual(frozenset(NAMES),self.rt._workset.entry_candidates)
-        self.raw=Path(os.environ["KR_OVERLAP_CAPTURE"]).read_text()
-        self.catalog=_FixtureCaptureCatalog(self.raw,self.scope)
-        self.capture=json.loads(self.raw)
         self.assertEqual(self.catalog.symbols,frozenset(NAMES))
         self.original_by_symbol={s:self.catalog.records(s,"initial-a",self.Record)+self.catalog.records(s,"initial-b",self.Record) for s in NAMES}
         self.original=self.original_by_symbol[TARGET]
-        if FIXED:self.source._enable_overlap_fixture(self.catalog)
         self.set_time("initial",0)
     def evaluate_entry(self,claim):
         # No new BUY policy/order authority or forced retirement. Keep the

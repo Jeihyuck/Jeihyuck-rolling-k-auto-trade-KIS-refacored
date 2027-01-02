@@ -61,7 +61,9 @@ class _FixtureCaptureCatalog:
                     raise ValueError("unproven original source page")
                 params=c.get("params")
                 if (c.get("tr_id")!="FHKST03010200" or c.get("endpoint")!="/uapi/domestic-stock/v1/quotations/inquire-time-itemchartprice"
-                        or type(params) is not dict or params.get("fid_cond_mrkt_div_code")!="J" or params.get("fid_input_iscd")!=symbol
+                        or type(params) is not dict or set(params)!={"fid_cond_mrkt_div_code","fid_input_iscd","fid_input_hour_1","fid_pw_data_incu_yn","fid_etc_cls_code"}
+                        or params.get("fid_cond_mrkt_div_code")!="J" or params.get("fid_pw_data_incu_yn")!="Y"
+                        or params.get("fid_etc_cls_code")!="" or params.get("fid_input_iscd")!=symbol
                         or params.get("fid_input_hour_1")!=c.get("hour") or re.fullmatch(r"[0-9]{6}",c["hour"]) is None):
                     raise ValueError("unproven original native request")
                 boundary=_date(c["market_boundary_at"]);obs=_date(c["original_observed_at"]);host=_date(c["host_return_utc"])
@@ -82,7 +84,7 @@ class _FixtureCaptureCatalog:
                     start=datetime.strptime(raw["stck_bsop_date"]+raw["stck_cntg_hour"],"%Y%m%d%H%M%S").replace(tzinfo=KST)
                     px=float(raw["stck_prpr"]);volume=float(raw["cntg_vol"]);o=float(raw["stck_oprc"]);h=float(raw["stck_hgpr"]);l=float(raw["stck_lwpr"])
                     if (not all(isfinite(x) and x>0 for x in (px,volume,o,h,l)) or not volume.is_integer()
-                            or not l<=min(o,px)<=max(o,px)<=h or start.second or start+MINUTE>obs
+                            or not l<=min(o,px)<=max(o,px)<=h or start.second or start+MINUTE>boundary or start+MINUTE>obs
                             or last is not None and start<=last):
                         raise ValueError("unproven completed native source")
                     last=start

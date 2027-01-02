@@ -31,7 +31,7 @@ def main():
     def fake(method,url,**kwarg):
         assert method=="GET" and url.endswith("/uapi/domestic-stock/v1/quotations/inquire-time-itemchartprice")
         code,hour,rows=queue.pop(0);p=kwarg["params"]
-        assert p["fid_input_iscd"]==code and p["fid_input_hour_1"]==hour and p["fid_cond_mrkt_div_code"]=="J"
+        assert p==dict(fid_input_iscd=code,fid_input_hour_1=hour,fid_cond_mrkt_div_code="J",fid_pw_data_incu_yn="Y",fid_etc_cls_code="")
         assert kwarg["headers"]["tr_id"]=="FHKST03010200"
         body=canonical(dict(rt_cd="0",output2=rows));b=body.encode("utf-8")
         response=SimpleNamespace(status_code=200,text=body,content=b,headers={},json=lambda:json.loads(b),raise_for_status=lambda:None)
@@ -54,9 +54,10 @@ def main():
         rid=row_ids.pop();assert re.fullmatch("[0-9a-f]{32}",rid) and rid not in ids and response._nullim_http_request_id==rid
         ids.add(rid)
         clean=ob.clean_completed_bars(original,observation);assert len(clean)==len(original)
-        stamps={x["time"]:x["timestamp"] for x in clean}
+        stamps={datetime.fromisoformat(x["timestamp"]).strftime("%H%M%S"):x["timestamp"] for x in clean}
         rows=[dict(r,timestamp=stamps[r["time"]]) for r in original]
         assert len(rows)==len(native) and all(r["date"]==DAY for r in rows)
+        assert all(datetime.fromisoformat(r["timestamp"])+timedelta(minutes=1)<=datetime.fromisoformat(witness["market_boundary_at"]) for r in rows)
         caps[symbol][label]=dict(**witness,id=rid,original_observed_at=observation.isoformat(),source_ordinal=count+1,
             original_parser_rows=original,canonical_rows=rows)
     with ExitStack() as st:
