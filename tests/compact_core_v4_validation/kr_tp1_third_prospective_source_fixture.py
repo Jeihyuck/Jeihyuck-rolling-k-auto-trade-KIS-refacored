@@ -243,7 +243,7 @@ class ProspectiveThird:
         # restamp on receipt retry or reconstruct from a stored digest.
         m=self.m
         need(self.active and phase in ("ACK","PENDING") and phase not in self.retained_inputs and callable(provider))
-        raw=deepcopy(provider());clock=m.fx.now
+        returned=provider();clock=m.fx.now;raw=deepcopy(returned)
         if phase=="ACK":
             need(type(raw) is RetainedKRAck and raw.received_at<=clock)
             encoded=dump(raw_ack(raw));m.acks[THIRD_SPEC.stage]=raw
