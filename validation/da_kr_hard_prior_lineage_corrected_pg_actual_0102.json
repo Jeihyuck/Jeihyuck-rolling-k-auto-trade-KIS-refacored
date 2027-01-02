@@ -1,0 +1,778 @@
+{
+  "run": 53300504300,
+  "source": "1bc9fadd44c563ec5c2fd92bae3ee806a11ef668",
+  "results": [
+    {
+      "job": 165065070430,
+      "name": "source (10, pg)",
+      "conclusion": "success",
+      "result": {
+        "boundaries": [
+          {
+            "acquired": true,
+            "at": "claim",
+            "code": "123450",
+            "phase": "day",
+            "proof": true,
+            "qty": 3
+          },
+          {
+            "at": "fake",
+            "code": "123450",
+            "phase": "day",
+            "proof": true,
+            "qty": 3
+          },
+          {
+            "acquired": true,
+            "at": "claim",
+            "code": "123451",
+            "phase": "close",
+            "proof": true,
+            "qty": 10
+          },
+          {
+            "at": "fake",
+            "code": "123451",
+            "phase": "close",
+            "proof": true,
+            "qty": 10
+          }
+        ],
+        "claim": {
+          "active": null,
+          "attempts": [
+            [
+              3,
+              3,
+              "FILLED",
+              true
+            ]
+          ],
+          "cum": 3,
+          "key": "6f6b143e35d6b5d4494c12c51504016adaea6b7c926d22c2d1f9185f71c52379",
+          "remaining": 7,
+          "state": "PARTIALLY_SATISFIED",
+          "target": 10
+        },
+        "dialect": "pg",
+        "fakes": [
+          [
+            "123450",
+            3
+          ],
+          [
+            "123451",
+            10
+          ]
+        ],
+        "get_count": 8,
+        "holds": 10,
+        "leg2_authorized": false,
+        "lineage": [
+          {
+            "baseline": "VERIFIED_READ_ONLY",
+            "native_amount": "282",
+            "tamper": [
+              [
+                "native_amount",
+                "ORDER_OBSERVATION_LATEST"
+              ],
+              [
+                "native_date",
+                "NATIVE_IDENTITY"
+              ],
+              [
+                "raw_alias",
+                "ORDER_OBSERVATION_LATEST"
+              ],
+              [
+                "evidence_type",
+                "NATIVE_IDENTITY"
+              ],
+              [
+                "ack_odno",
+                "ACK_IDENTITY"
+              ],
+              [
+                "original_request",
+                "ORDER_IDENTITY"
+              ],
+              [
+                "history_amount",
+                "ORDER_OBSERVATION_MONOTONE"
+              ],
+              [
+                "history_duplicate",
+                "ORDER_OBSERVATION_HISTORY"
+              ],
+              [
+                "holding",
+                "POSITION_RESIDUAL"
+              ],
+              [
+                "attempt_auth",
+                "ATTEMPT_TERMINAL"
+              ],
+              [
+                "target",
+                "ACTION_AGGREGATE"
+              ],
+              [
+                "arm_link",
+                "ROOT_BODY"
+              ],
+              [
+                "other_order",
+                "ORDER_INVENTORY"
+              ],
+              [
+                "numeric_broker_alias",
+                "ORDER_INVENTORY"
+              ]
+            ],
+            "window": "day"
+          },
+          {
+            "baseline": "VERIFIED_READ_ONLY",
+            "native_amount": "282",
+            "tamper": [
+              [
+                "native_amount",
+                "ORDER_OBSERVATION_LATEST"
+              ],
+              [
+                "native_date",
+                "NATIVE_IDENTITY"
+              ],
+              [
+                "raw_alias",
+                "ORDER_OBSERVATION_LATEST"
+              ],
+              [
+                "evidence_type",
+                "NATIVE_IDENTITY"
+              ],
+              [
+                "ack_odno",
+                "ACK_IDENTITY"
+              ],
+              [
+                "original_request",
+                "ORDER_IDENTITY"
+              ],
+              [
+                "history_amount",
+                "ORDER_OBSERVATION_MONOTONE"
+              ],
+              [
+                "history_duplicate",
+                "ORDER_OBSERVATION_HISTORY"
+              ],
+              [
+                "holding",
+                "POSITION_RESIDUAL"
+              ],
+              [
+                "attempt_auth",
+                "ATTEMPT_TERMINAL"
+              ],
+              [
+                "target",
+                "ACTION_AGGREGATE"
+              ],
+              [
+                "arm_link",
+                "ROOT_BODY"
+              ],
+              [
+                "other_order",
+                "ORDER_INVENTORY"
+              ],
+              [
+                "numeric_broker_alias",
+                "ORDER_INVENTORY"
+              ]
+            ],
+            "window": "close"
+          }
+        ],
+        "marks": [
+          {
+            "code": "123450",
+            "holding": 10,
+            "orderable": 3,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "ORDER_OK",
+            "submitted": 1,
+            "wall_ms": 184.228914,
+            "window": "day"
+          },
+          {
+            "code": "123450",
+            "holding": 7,
+            "orderable": 7,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "READ_ONLY_NO_RESIDUAL_GRANT",
+            "submitted": 0,
+            "wall_ms": 12.280276,
+            "window": "day"
+          },
+          {
+            "code": "123450",
+            "holding": 7,
+            "orderable": 7,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "READ_ONLY_NO_RESIDUAL_GRANT",
+            "submitted": 0,
+            "wall_ms": 8.970031,
+            "window": "close"
+          },
+          {
+            "code": "123451",
+            "holding": 10,
+            "orderable": 10,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "ORDER_OK",
+            "submitted": 1,
+            "wall_ms": 89.915316,
+            "window": "close"
+          }
+        ],
+        "native_ccdl": 8,
+        "production": false,
+        "sibling_econ": [
+          10,
+          "940.0",
+          1
+        ],
+        "source_auth": false,
+        "target_econ": [
+          3,
+          "282.0",
+          1
+        ],
+        "target_holding": 7
+      }
+    },
+    {
+      "job": 165065070599,
+      "name": "source (15, pg)",
+      "conclusion": "success",
+      "result": {
+        "boundaries": [
+          {
+            "acquired": true,
+            "at": "claim",
+            "code": "123450",
+            "phase": "day",
+            "proof": true,
+            "qty": 3
+          },
+          {
+            "at": "fake",
+            "code": "123450",
+            "phase": "day",
+            "proof": true,
+            "qty": 3
+          },
+          {
+            "acquired": true,
+            "at": "claim",
+            "code": "123451",
+            "phase": "close",
+            "proof": true,
+            "qty": 10
+          },
+          {
+            "at": "fake",
+            "code": "123451",
+            "phase": "close",
+            "proof": true,
+            "qty": 10
+          }
+        ],
+        "claim": {
+          "active": null,
+          "attempts": [
+            [
+              3,
+              3,
+              "FILLED",
+              true
+            ]
+          ],
+          "cum": 3,
+          "key": "9b1040761500bee21f2cdf272449f0d9361bbf748cff3723264305cf17aae837",
+          "remaining": 7,
+          "state": "PARTIALLY_SATISFIED",
+          "target": 10
+        },
+        "dialect": "pg",
+        "fakes": [
+          [
+            "123450",
+            3
+          ],
+          [
+            "123451",
+            10
+          ]
+        ],
+        "get_count": 8,
+        "holds": 15,
+        "leg2_authorized": false,
+        "lineage": [
+          {
+            "baseline": "VERIFIED_READ_ONLY",
+            "native_amount": "282",
+            "tamper": [
+              [
+                "native_amount",
+                "ORDER_OBSERVATION_LATEST"
+              ],
+              [
+                "native_date",
+                "NATIVE_IDENTITY"
+              ],
+              [
+                "raw_alias",
+                "ORDER_OBSERVATION_LATEST"
+              ],
+              [
+                "evidence_type",
+                "NATIVE_IDENTITY"
+              ],
+              [
+                "ack_odno",
+                "ACK_IDENTITY"
+              ],
+              [
+                "original_request",
+                "ORDER_IDENTITY"
+              ],
+              [
+                "history_amount",
+                "ORDER_OBSERVATION_MONOTONE"
+              ],
+              [
+                "history_duplicate",
+                "ORDER_OBSERVATION_HISTORY"
+              ],
+              [
+                "holding",
+                "POSITION_RESIDUAL"
+              ],
+              [
+                "attempt_auth",
+                "ATTEMPT_TERMINAL"
+              ],
+              [
+                "target",
+                "ACTION_AGGREGATE"
+              ],
+              [
+                "arm_link",
+                "ROOT_BODY"
+              ],
+              [
+                "other_order",
+                "ORDER_INVENTORY"
+              ],
+              [
+                "numeric_broker_alias",
+                "ORDER_INVENTORY"
+              ]
+            ],
+            "window": "day"
+          },
+          {
+            "baseline": "VERIFIED_READ_ONLY",
+            "native_amount": "282",
+            "tamper": [
+              [
+                "native_amount",
+                "ORDER_OBSERVATION_LATEST"
+              ],
+              [
+                "native_date",
+                "NATIVE_IDENTITY"
+              ],
+              [
+                "raw_alias",
+                "ORDER_OBSERVATION_LATEST"
+              ],
+              [
+                "evidence_type",
+                "NATIVE_IDENTITY"
+              ],
+              [
+                "ack_odno",
+                "ACK_IDENTITY"
+              ],
+              [
+                "original_request",
+                "ORDER_IDENTITY"
+              ],
+              [
+                "history_amount",
+                "ORDER_OBSERVATION_MONOTONE"
+              ],
+              [
+                "history_duplicate",
+                "ORDER_OBSERVATION_HISTORY"
+              ],
+              [
+                "holding",
+                "POSITION_RESIDUAL"
+              ],
+              [
+                "attempt_auth",
+                "ATTEMPT_TERMINAL"
+              ],
+              [
+                "target",
+                "ACTION_AGGREGATE"
+              ],
+              [
+                "arm_link",
+                "ROOT_BODY"
+              ],
+              [
+                "other_order",
+                "ORDER_INVENTORY"
+              ],
+              [
+                "numeric_broker_alias",
+                "ORDER_INVENTORY"
+              ]
+            ],
+            "window": "close"
+          }
+        ],
+        "marks": [
+          {
+            "code": "123450",
+            "holding": 10,
+            "orderable": 3,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "ORDER_OK",
+            "submitted": 1,
+            "wall_ms": 162.520269,
+            "window": "day"
+          },
+          {
+            "code": "123450",
+            "holding": 7,
+            "orderable": 7,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "READ_ONLY_NO_RESIDUAL_GRANT",
+            "submitted": 0,
+            "wall_ms": 12.054803,
+            "window": "day"
+          },
+          {
+            "code": "123450",
+            "holding": 7,
+            "orderable": 7,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "READ_ONLY_NO_RESIDUAL_GRANT",
+            "submitted": 0,
+            "wall_ms": 10.992578,
+            "window": "close"
+          },
+          {
+            "code": "123451",
+            "holding": 10,
+            "orderable": 10,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "ORDER_OK",
+            "submitted": 1,
+            "wall_ms": 88.992661,
+            "window": "close"
+          }
+        ],
+        "native_ccdl": 8,
+        "production": false,
+        "sibling_econ": [
+          10,
+          "940.0",
+          1
+        ],
+        "source_auth": false,
+        "target_econ": [
+          3,
+          "282.0",
+          1
+        ],
+        "target_holding": 7
+      }
+    },
+    {
+      "job": 165065070652,
+      "name": "source (5, pg)",
+      "conclusion": "success",
+      "result": {
+        "boundaries": [
+          {
+            "acquired": true,
+            "at": "claim",
+            "code": "123450",
+            "phase": "day",
+            "proof": true,
+            "qty": 3
+          },
+          {
+            "at": "fake",
+            "code": "123450",
+            "phase": "day",
+            "proof": true,
+            "qty": 3
+          },
+          {
+            "acquired": true,
+            "at": "claim",
+            "code": "123451",
+            "phase": "close",
+            "proof": true,
+            "qty": 10
+          },
+          {
+            "at": "fake",
+            "code": "123451",
+            "phase": "close",
+            "proof": true,
+            "qty": 10
+          }
+        ],
+        "claim": {
+          "active": null,
+          "attempts": [
+            [
+              3,
+              3,
+              "FILLED",
+              true
+            ]
+          ],
+          "cum": 3,
+          "key": "a8380833be154fabb326ea9e3ab0bee22e9e4c0a4eaa682557e13de0cc3e0f7d",
+          "remaining": 7,
+          "state": "PARTIALLY_SATISFIED",
+          "target": 10
+        },
+        "dialect": "pg",
+        "fakes": [
+          [
+            "123450",
+            3
+          ],
+          [
+            "123451",
+            10
+          ]
+        ],
+        "get_count": 8,
+        "holds": 5,
+        "leg2_authorized": false,
+        "lineage": [
+          {
+            "baseline": "VERIFIED_READ_ONLY",
+            "native_amount": "282",
+            "tamper": [
+              [
+                "native_amount",
+                "ORDER_OBSERVATION_LATEST"
+              ],
+              [
+                "native_date",
+                "NATIVE_IDENTITY"
+              ],
+              [
+                "raw_alias",
+                "ORDER_OBSERVATION_LATEST"
+              ],
+              [
+                "evidence_type",
+                "NATIVE_IDENTITY"
+              ],
+              [
+                "ack_odno",
+                "ACK_IDENTITY"
+              ],
+              [
+                "original_request",
+                "ORDER_IDENTITY"
+              ],
+              [
+                "history_amount",
+                "ORDER_OBSERVATION_MONOTONE"
+              ],
+              [
+                "history_duplicate",
+                "ORDER_OBSERVATION_HISTORY"
+              ],
+              [
+                "holding",
+                "POSITION_RESIDUAL"
+              ],
+              [
+                "attempt_auth",
+                "ATTEMPT_TERMINAL"
+              ],
+              [
+                "target",
+                "ACTION_AGGREGATE"
+              ],
+              [
+                "arm_link",
+                "ROOT_BODY"
+              ],
+              [
+                "other_order",
+                "ORDER_INVENTORY"
+              ],
+              [
+                "numeric_broker_alias",
+                "ORDER_INVENTORY"
+              ]
+            ],
+            "window": "day"
+          },
+          {
+            "baseline": "VERIFIED_READ_ONLY",
+            "native_amount": "282",
+            "tamper": [
+              [
+                "native_amount",
+                "ORDER_OBSERVATION_LATEST"
+              ],
+              [
+                "native_date",
+                "NATIVE_IDENTITY"
+              ],
+              [
+                "raw_alias",
+                "ORDER_OBSERVATION_LATEST"
+              ],
+              [
+                "evidence_type",
+                "NATIVE_IDENTITY"
+              ],
+              [
+                "ack_odno",
+                "ACK_IDENTITY"
+              ],
+              [
+                "original_request",
+                "ORDER_IDENTITY"
+              ],
+              [
+                "history_amount",
+                "ORDER_OBSERVATION_MONOTONE"
+              ],
+              [
+                "history_duplicate",
+                "ORDER_OBSERVATION_HISTORY"
+              ],
+              [
+                "holding",
+                "POSITION_RESIDUAL"
+              ],
+              [
+                "attempt_auth",
+                "ATTEMPT_TERMINAL"
+              ],
+              [
+                "target",
+                "ACTION_AGGREGATE"
+              ],
+              [
+                "arm_link",
+                "ROOT_BODY"
+              ],
+              [
+                "other_order",
+                "ORDER_INVENTORY"
+              ],
+              [
+                "numeric_broker_alias",
+                "ORDER_INVENTORY"
+              ]
+            ],
+            "window": "close"
+          }
+        ],
+        "marks": [
+          {
+            "code": "123450",
+            "holding": 10,
+            "orderable": 3,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "ORDER_OK",
+            "submitted": 1,
+            "wall_ms": 366.343355,
+            "window": "day"
+          },
+          {
+            "code": "123450",
+            "holding": 7,
+            "orderable": 7,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "READ_ONLY_NO_RESIDUAL_GRANT",
+            "submitted": 0,
+            "wall_ms": 20.832033,
+            "window": "day"
+          },
+          {
+            "code": "123450",
+            "holding": 7,
+            "orderable": 7,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "READ_ONLY_NO_RESIDUAL_GRANT",
+            "submitted": 0,
+            "wall_ms": 8.716111,
+            "window": "close"
+          },
+          {
+            "code": "123451",
+            "holding": 10,
+            "orderable": 10,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "ORDER_OK",
+            "submitted": 1,
+            "wall_ms": 76.285772,
+            "window": "close"
+          }
+        ],
+        "native_ccdl": 8,
+        "production": false,
+        "sibling_econ": [
+          10,
+          "940.0",
+          1
+        ],
+        "source_auth": false,
+        "target_econ": [
+          3,
+          "282.0",
+          1
+        ],
+        "target_holding": 7
+      }
+    }
+  ],
+  "disposition": "3/3 actual selected private PG16 SQLAlchemy2.0.46. Six read-only exact DAY/CLOSE prior first-leg terminal proofs, 84 actual rolled-back tamper denies, six source-current invalidation denies, prior target10 cumulative3 rem7, target gross282 and sibling10/940. No leg2; authentic partial history/current external source/mixed and production lock protocol remain unproven."
+}
