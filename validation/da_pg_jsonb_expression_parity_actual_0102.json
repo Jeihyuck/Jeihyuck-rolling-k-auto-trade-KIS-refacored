@@ -1,0 +1,1743 @@
+{
+  "run": 53303419249,
+  "job": 165074152563,
+  "summary": {
+    "cases": 31,
+    "comparisons": 89,
+    "insert_denials": 4,
+    "production": false,
+    "source_auth": false,
+    "tables": 3
+  },
+  "pairs": [
+    {
+      "case": "nested",
+      "new": [
+        "VALUE",
+        [
+          "1083700",
+          "1083700.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "1083700",
+          "1083700.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "top",
+      "new": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "nested_precedence",
+      "new": [
+        "VALUE",
+        [
+          "281",
+          "281.00000000",
+          true,
+          false
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "281",
+          "281.00000000",
+          true,
+          false
+        ]
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "nested_null_fallback",
+      "new": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "nested_missing_fallback",
+      "new": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "missing",
+      "new": [
+        "VALUE",
+        [
+          null,
+          "1083700.03125000",
+          false,
+          false
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          null,
+          "1083700.03125000",
+          false,
+          false
+        ]
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "sql_null",
+      "new": [
+        "VALUE",
+        [
+          null,
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          null,
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "json_null",
+      "new": [
+        "VALUE",
+        [
+          null,
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          null,
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "scalar",
+      "new": [
+        "VALUE",
+        [
+          null,
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          null,
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "number_scalar",
+      "new": [
+        "VALUE",
+        [
+          null,
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          null,
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "array_root",
+      "new": [
+        "VALUE",
+        [
+          null,
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          null,
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "array_nested",
+      "new": [
+        "VALUE",
+        [
+          "283",
+          "283.00000000",
+          false,
+          false
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "283",
+          "283.00000000",
+          false,
+          false
+        ]
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "nested_scalar",
+      "new": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "nested_null_object",
+      "new": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "object_amount",
+      "new": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "old": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "array_amount",
+      "new": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "old": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "bool_amount",
+      "new": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "old": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "empty_amount",
+      "new": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "old": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "null_string",
+      "new": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "old": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "malformed_amount",
+      "new": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "old": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "negative",
+      "new": [
+        "VALUE",
+        [
+          "-1",
+          "-1.00000000",
+          true,
+          false
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "-1",
+          "-1.00000000",
+          true,
+          false
+        ]
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "fractional_bound_low",
+      "new": [
+        "VALUE",
+        [
+          "282.009",
+          "282.00900000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "282.009",
+          "282.00900000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "fractional_bound_high",
+      "new": [
+        "VALUE",
+        [
+          "282.011",
+          "282.01100000",
+          false,
+          false
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "282.011",
+          "282.01100000",
+          false,
+          false
+        ]
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "numeric_round",
+      "new": [
+        "VALUE",
+        [
+          "282.000000009",
+          "282.00000001",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "282.000000009",
+          "282.00000001",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "numeric_overflow",
+      "new": [
+        "SQLSTATE",
+        "22003"
+      ],
+      "old": [
+        "SQLSTATE",
+        "22003"
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "scientific",
+      "new": [
+        "VALUE",
+        [
+          "2.82e2",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "2.82e2",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "duplicate_json",
+      "new": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "top_zero",
+      "new": [
+        "VALUE",
+        [
+          "0",
+          "0E-8",
+          true,
+          false
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "0",
+          "0E-8",
+          true,
+          false
+        ]
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "malformed_raw",
+      "new": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "old": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "empty_raw",
+      "new": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "old": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "fallback_no_exact",
+      "new": [
+        "VALUE",
+        [
+          null,
+          "1083700.03125000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          null,
+          "1083700.03125000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_text"
+    },
+    {
+      "case": "nested",
+      "new": [
+        "VALUE",
+        [
+          "1083700",
+          "1083700.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "1083700",
+          "1083700.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_json"
+    },
+    {
+      "case": "top",
+      "new": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_json"
+    },
+    {
+      "case": "nested_precedence",
+      "new": [
+        "VALUE",
+        [
+          "281",
+          "281.00000000",
+          true,
+          false
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "281",
+          "281.00000000",
+          true,
+          false
+        ]
+      ],
+      "table": "proof_json"
+    },
+    {
+      "case": "nested_null_fallback",
+      "new": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_json"
+    },
+    {
+      "case": "nested_missing_fallback",
+      "new": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_json"
+    },
+    {
+      "case": "missing",
+      "new": [
+        "VALUE",
+        [
+          null,
+          "1083700.03125000",
+          false,
+          false
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          null,
+          "1083700.03125000",
+          false,
+          false
+        ]
+      ],
+      "table": "proof_json"
+    },
+    {
+      "case": "sql_null",
+      "new": [
+        "VALUE",
+        [
+          null,
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          null,
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_json"
+    },
+    {
+      "case": "json_null",
+      "new": [
+        "VALUE",
+        [
+          null,
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          null,
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_json"
+    },
+    {
+      "case": "scalar",
+      "new": [
+        "VALUE",
+        [
+          null,
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          null,
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_json"
+    },
+    {
+      "case": "number_scalar",
+      "new": [
+        "VALUE",
+        [
+          null,
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          null,
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_json"
+    },
+    {
+      "case": "array_root",
+      "new": [
+        "VALUE",
+        [
+          null,
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          null,
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_json"
+    },
+    {
+      "case": "array_nested",
+      "new": [
+        "VALUE",
+        [
+          "283",
+          "283.00000000",
+          false,
+          false
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "283",
+          "283.00000000",
+          false,
+          false
+        ]
+      ],
+      "table": "proof_json"
+    },
+    {
+      "case": "nested_scalar",
+      "new": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_json"
+    },
+    {
+      "case": "nested_null_object",
+      "new": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_json"
+    },
+    {
+      "case": "object_amount",
+      "new": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "old": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "table": "proof_json"
+    },
+    {
+      "case": "array_amount",
+      "new": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "old": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "table": "proof_json"
+    },
+    {
+      "case": "bool_amount",
+      "new": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "old": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "table": "proof_json"
+    },
+    {
+      "case": "empty_amount",
+      "new": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "old": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "table": "proof_json"
+    },
+    {
+      "case": "null_string",
+      "new": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "old": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "table": "proof_json"
+    },
+    {
+      "case": "malformed_amount",
+      "new": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "old": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "table": "proof_json"
+    },
+    {
+      "case": "negative",
+      "new": [
+        "VALUE",
+        [
+          "-1",
+          "-1.00000000",
+          true,
+          false
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "-1",
+          "-1.00000000",
+          true,
+          false
+        ]
+      ],
+      "table": "proof_json"
+    },
+    {
+      "case": "fractional_bound_low",
+      "new": [
+        "VALUE",
+        [
+          "282.009",
+          "282.00900000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "282.009",
+          "282.00900000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_json"
+    },
+    {
+      "case": "fractional_bound_high",
+      "new": [
+        "VALUE",
+        [
+          "282.011",
+          "282.01100000",
+          false,
+          false
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "282.011",
+          "282.01100000",
+          false,
+          false
+        ]
+      ],
+      "table": "proof_json"
+    },
+    {
+      "case": "numeric_round",
+      "new": [
+        "VALUE",
+        [
+          "282.000000009",
+          "282.00000001",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "282.000000009",
+          "282.00000001",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_json"
+    },
+    {
+      "case": "numeric_overflow",
+      "new": [
+        "SQLSTATE",
+        "22003"
+      ],
+      "old": [
+        "SQLSTATE",
+        "22003"
+      ],
+      "table": "proof_json"
+    },
+    {
+      "case": "scientific",
+      "new": [
+        "VALUE",
+        [
+          "2.82e2",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "2.82e2",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_json"
+    },
+    {
+      "case": "duplicate_json",
+      "new": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_json"
+    },
+    {
+      "case": "top_zero",
+      "new": [
+        "VALUE",
+        [
+          "0",
+          "0E-8",
+          true,
+          false
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "0",
+          "0E-8",
+          true,
+          false
+        ]
+      ],
+      "table": "proof_json"
+    },
+    {
+      "case": "fallback_no_exact",
+      "new": [
+        "VALUE",
+        [
+          null,
+          "1083700.03125000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          null,
+          "1083700.03125000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_json"
+    },
+    {
+      "case": "nested",
+      "new": [
+        "VALUE",
+        [
+          "1083700",
+          "1083700.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "1083700",
+          "1083700.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_jsonb"
+    },
+    {
+      "case": "top",
+      "new": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_jsonb"
+    },
+    {
+      "case": "nested_precedence",
+      "new": [
+        "VALUE",
+        [
+          "281",
+          "281.00000000",
+          true,
+          false
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "281",
+          "281.00000000",
+          true,
+          false
+        ]
+      ],
+      "table": "proof_jsonb"
+    },
+    {
+      "case": "nested_null_fallback",
+      "new": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_jsonb"
+    },
+    {
+      "case": "nested_missing_fallback",
+      "new": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_jsonb"
+    },
+    {
+      "case": "missing",
+      "new": [
+        "VALUE",
+        [
+          null,
+          "1083700.03125000",
+          false,
+          false
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          null,
+          "1083700.03125000",
+          false,
+          false
+        ]
+      ],
+      "table": "proof_jsonb"
+    },
+    {
+      "case": "sql_null",
+      "new": [
+        "VALUE",
+        [
+          null,
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          null,
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_jsonb"
+    },
+    {
+      "case": "json_null",
+      "new": [
+        "VALUE",
+        [
+          null,
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          null,
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_jsonb"
+    },
+    {
+      "case": "scalar",
+      "new": [
+        "VALUE",
+        [
+          null,
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          null,
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_jsonb"
+    },
+    {
+      "case": "number_scalar",
+      "new": [
+        "VALUE",
+        [
+          null,
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          null,
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_jsonb"
+    },
+    {
+      "case": "array_root",
+      "new": [
+        "VALUE",
+        [
+          null,
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          null,
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_jsonb"
+    },
+    {
+      "case": "array_nested",
+      "new": [
+        "VALUE",
+        [
+          "283",
+          "283.00000000",
+          false,
+          false
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "283",
+          "283.00000000",
+          false,
+          false
+        ]
+      ],
+      "table": "proof_jsonb"
+    },
+    {
+      "case": "nested_scalar",
+      "new": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_jsonb"
+    },
+    {
+      "case": "nested_null_object",
+      "new": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_jsonb"
+    },
+    {
+      "case": "object_amount",
+      "new": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "old": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "table": "proof_jsonb"
+    },
+    {
+      "case": "array_amount",
+      "new": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "old": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "table": "proof_jsonb"
+    },
+    {
+      "case": "bool_amount",
+      "new": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "old": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "table": "proof_jsonb"
+    },
+    {
+      "case": "empty_amount",
+      "new": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "old": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "table": "proof_jsonb"
+    },
+    {
+      "case": "null_string",
+      "new": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "old": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "table": "proof_jsonb"
+    },
+    {
+      "case": "malformed_amount",
+      "new": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "old": [
+        "SQLSTATE",
+        "22P02"
+      ],
+      "table": "proof_jsonb"
+    },
+    {
+      "case": "negative",
+      "new": [
+        "VALUE",
+        [
+          "-1",
+          "-1.00000000",
+          true,
+          false
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "-1",
+          "-1.00000000",
+          true,
+          false
+        ]
+      ],
+      "table": "proof_jsonb"
+    },
+    {
+      "case": "fractional_bound_low",
+      "new": [
+        "VALUE",
+        [
+          "282.009",
+          "282.00900000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "282.009",
+          "282.00900000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_jsonb"
+    },
+    {
+      "case": "fractional_bound_high",
+      "new": [
+        "VALUE",
+        [
+          "282.011",
+          "282.01100000",
+          false,
+          false
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "282.011",
+          "282.01100000",
+          false,
+          false
+        ]
+      ],
+      "table": "proof_jsonb"
+    },
+    {
+      "case": "numeric_round",
+      "new": [
+        "VALUE",
+        [
+          "282.000000009",
+          "282.00000001",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "282.000000009",
+          "282.00000001",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_jsonb"
+    },
+    {
+      "case": "numeric_overflow",
+      "new": [
+        "SQLSTATE",
+        "22003"
+      ],
+      "old": [
+        "SQLSTATE",
+        "22003"
+      ],
+      "table": "proof_jsonb"
+    },
+    {
+      "case": "scientific",
+      "new": [
+        "VALUE",
+        [
+          "2.82e2",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "2.82e2",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_jsonb"
+    },
+    {
+      "case": "duplicate_json",
+      "new": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "282",
+          "282.00000000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_jsonb"
+    },
+    {
+      "case": "top_zero",
+      "new": [
+        "VALUE",
+        [
+          "0",
+          "0E-8",
+          true,
+          false
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          "0",
+          "0E-8",
+          true,
+          false
+        ]
+      ],
+      "table": "proof_jsonb"
+    },
+    {
+      "case": "fallback_no_exact",
+      "new": [
+        "VALUE",
+        [
+          null,
+          "1083700.03125000",
+          true,
+          true
+        ]
+      ],
+      "old": [
+        "VALUE",
+        [
+          null,
+          "1083700.03125000",
+          true,
+          true
+        ]
+      ],
+      "table": "proof_jsonb"
+    }
+  ],
+  "disposition": "89 actual equal text/amount/tolerance/SQLSTATE comparisons; four invalid raw insert denials. No runtime/strict speed/product yet."
+}
