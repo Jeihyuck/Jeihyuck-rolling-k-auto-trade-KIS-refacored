@@ -174,10 +174,20 @@ class SelectedTransport(SelectedResidual):
         need(os.environ.get("DA_HARD_TRANSPORT_FIXTURE")=="1","PHYSICAL_SCRATCH_ONLY")
         super().__init__(engine,scratch_root=scratch_root,position=position,account=account,book=book)
         _META.create_all(engine)
+        self._physical_permit=None
+
+    def arm_second(self,runtime,plan,claim,order_id):
+        need(self._physical_permit is None,"PHYSICAL_MINT_ONCE")
+        permit=super().arm_second(runtime,plan,claim,order_id)
+        # Only the exact object minted after the actual committed original
+        # selected arm is accepted; fabricated dataclass copies and process
+        # reconstruction cannot enter this fixture route.
+        self._physical_permit=permit
+        return permit
 
     @contextmanager
     def physical_invocation(self,runtime,permit):
-        need(type(permit) is Permit and permit.mode is self and permit.plan.runtime is runtime and permit.used
+        need(type(permit) is Permit and permit is self._physical_permit and permit.mode is self and permit.plan.runtime is runtime and permit.used
             and not permit.ack_captured and not permit.physical_started and _ACTIVE.get() is None
             and getattr(runtime.kis,"_validation_da_second_transport",None) is None,"PHYSICAL_INVOCATION")
         # Burn the permit itself before any invocation, not merely a context
@@ -192,7 +202,7 @@ class SelectedTransport(SelectedResidual):
             _ACTIVE.reset(token)
 
     def recheck_physical(self,runtime,permit):
-        need(type(permit) is Permit and permit.mode is self and permit.used,"PHYSICAL_USED")
+        need(type(permit) is Permit and permit is self._physical_permit and permit.mode is self and permit.used and permit.physical_started,"PHYSICAL_USED")
         self._validate_plan(permit.plan,runtime)
         with self.engine.begin() as c:
             self._scope_locks(c,permit.identity);self._lock_rows(c,permit.identity,permit.order_id)
@@ -224,7 +234,7 @@ class SelectedTransport(SelectedResidual):
         outer_return_at=datetime.now(timezone.utc).isoformat()
         inv=_ACTIVE.get()
         need(type(inv) is _Invocation and inv.mode is self and inv.runtime is runtime and inv.permit is permit
-            and inv.entered and inv.receipt_digest is not None,"PHYSICAL_ACK_WITHOUT_RECEIPT")
+            and permit is self._physical_permit and permit.physical_started and inv.entered and inv.receipt_digest is not None,"PHYSICAL_ACK_WITHOUT_RECEIPT")
         # Call original typed projection on immutable actual returned raw bytes;
         # do not authorize rejection or a fabricated outer wrapper return.
         with self.engine.connect() as c:
@@ -234,6 +244,7 @@ class SelectedTransport(SelectedResidual):
         return super()._capture_ack_at(runtime,permit,response,outer_return_at)
 
     def verify_physical_ack(self,c,permit,digest,odno,response):
+        need(permit is self._physical_permit and permit.physical_started,"PHYSICAL_ACK_OWNER")
         row=self._physical_row(c,permit.token,lock=True)
         raw=rowone(c,sa.select(ack_receipts).where(ack_receipts.c.digest==digest),"PHYSICAL_OUTER_RECEIPT")
         arm=rowone(c,sa.select(leg_arms).where(leg_arms.c.action_key==permit.identity.action_key),"PHYSICAL_ARM_ACK")
@@ -244,6 +255,7 @@ class SelectedTransport(SelectedResidual):
             and _aware(arm["armed_at"])<=_aware(row["started_at"])<=_aware(row["returned_at"])<=_aware(raw["observed_at"]),"PHYSICAL_ACK_LINK")
 
     def complete_physical_ack(self,c,permit,digest):
+        need(permit is self._physical_permit and permit.physical_started,"PHYSICAL_ACK_OWNER")
         result=c.execute(sa.update(physical_receipts).where(physical_receipts.c.token==permit.token,
             physical_receipts.c.status=="PENDING",physical_receipts.c.ack_digest.is_(None)).values(status="APPLIED",ack_digest=digest))
         need(result.rowcount==1,"PHYSICAL_ACK_CAS")
