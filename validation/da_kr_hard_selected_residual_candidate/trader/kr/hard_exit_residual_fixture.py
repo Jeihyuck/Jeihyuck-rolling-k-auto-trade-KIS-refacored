@@ -43,7 +43,7 @@ legs=sa.Table("validation_da_hard_second_legs",_META,
 leg_arms=sa.Table("validation_da_hard_second_arms",_META,
     sa.Column("action_key",sa.String(64),primary_key=True),sa.Column("attempt_id",sa.String,nullable=False),
     sa.Column("leg_sha",sa.String(64),nullable=False),sa.Column("token",sa.String,nullable=False,unique=True),
-    sa.Column("state",sa.String,nullable=False),sa.CheckConstraint("state='POSSIBLE_SEND'"))
+    sa.Column("armed_at",sa.String,nullable=False),sa.Column("state",sa.String,nullable=False),sa.CheckConstraint("state='POSSIBLE_SEND'"))
 ack_receipts=sa.Table("validation_da_hard_second_ack_receipts",_META,
     sa.Column("digest",sa.String(64),primary_key=True),sa.Column("scope",sa.String(64),nullable=False),
     sa.Column("token",sa.String,nullable=False),sa.Column("action_key",sa.String(64),nullable=False),
@@ -64,6 +64,16 @@ def rowone(c,stmt,reason):
     need(r is not None,reason)
     return r
 def _raw_digest(scope,row):return _digest((scope,row))
+def _ack_digest(scope,token,action,attempt,order,client,observed,raw,normalized):
+    return _digest((scope,token,action,attempt,order,client,observed,raw,normalized))
+def _aware(value):
+    dt=datetime.fromisoformat(value) if type(value) is str else value
+    need(isinstance(dt,datetime) and dt.tzinfo is not None,"ACK_CLOCK_UNPROVEN")
+    return dt
+def _receipt_ack_digest(row):
+    return _ack_digest(row["scope"],row["token"],row["action_key"],row["attempt_id"],row["order_id"],row["client_key"],
+        row["observed_at"],row["raw_body"],row["normalized_body"])
+
 
 @dataclass
 class _Read:
@@ -487,7 +497,7 @@ class SelectedResidual(SelectedInitial):
             need(snap.action_state=="UNCERTAIN" and snap.active_attempt_id==claim.attempt_id,"SECOND_ARM_UNKNOWN")
             token=uuid4().hex
             c.execute(sa.insert(leg_arms).values(action_key=plan.identity.action_key,attempt_id=claim.attempt_id,
-                leg_sha=leg["body_sha"],token=token,state="POSSIBLE_SEND"))
+                leg_sha=leg["body_sha"],token=token,armed_at=datetime.now(timezone.utc).isoformat(),state="POSSIBLE_SEND"))
             self._validate_plan(plan,runtime)
         return Permit(self,plan,plan.identity,claim,str(order_id),token)
 
@@ -560,7 +570,8 @@ class SelectedResidual(SelectedInitial):
             ack=ack_rows[0];ack_body=json.loads(ack["normalized_body"]);ack_raw=json.loads(ack["raw_body"])
             need(ack["status"]=="APPLIED" and ack["token"]==arm["token"] and ack["action_key"]==identity.action_key
                 and ack["order_id"]==ref.order_id and ack["client_key"]==ref.client and ack["broker_odno"]==order["kis_odno"]
-                and _digest((self.scope_sha,arm["token"],ack["raw_body"]))==ack["digest"]
+                and _receipt_ack_digest(ack)==ack["digest"]
+                and _aware(order["request_json"]["order_intent_ts"])<=_aware(arm["armed_at"])<=_aware(ack["observed_at"])<=_aware(order["submitted_at"])<=_aware(order["acked_at"])
                 and _canonical(json_sanitize(ack_raw))==ack["normalized_body"]
                 and all(order["response_json"].get(k)==v for k,v in ack_body.items()),"NATIVE_SECOND_ACK_LINEAGE")
             stable,_,_,_=self._stable_first(c,identity,lock_prior=True)
@@ -660,18 +671,20 @@ class SelectedResidual(SelectedInitial):
         # Capture actual returned local fake response immediately at original
         # callback return; no current source reauthorization needed. Raw receipt
         # retained PENDING independently of any later selected writer failure.
+        observed_at=datetime.now(timezone.utc).isoformat()
         need(type(permit) is Permit and permit.mode is self and permit.plan.runtime is runtime
             and permit.used and not permit.ack_captured,"ACK_CAPTURE_PERMIT")
         permit.ack_captured=True
         receipt_body=_canonical(response)
         normalized_body=_canonical(json_sanitize(response))
         need(len(receipt_body)<=65536 and len(normalized_body)<=65536,"ACK_CAPTURE_SIZE")
-        digest=_digest((self.scope_sha,permit.token,receipt_body))
+        digest=_ack_digest(self.scope_sha,permit.token,permit.identity.action_key,permit.claim.attempt_id,permit.order_id,permit.plan.client,
+            observed_at,receipt_body,normalized_body)
         with self.engine.begin() as c:
             self.writer_budget(c)
             result=c.execute(pg_insert(ack_receipts).values(digest=digest,scope=self.scope_sha,token=permit.token,
                 action_key=permit.identity.action_key,attempt_id=permit.claim.attempt_id,order_id=permit.order_id,
-                client_key=permit.plan.client,raw_body=receipt_body,normalized_body=normalized_body,observed_at=datetime.now(timezone.utc).isoformat(),
+                client_key=permit.plan.client,raw_body=receipt_body,normalized_body=normalized_body,observed_at=observed_at,
                 status="PENDING").on_conflict_do_nothing(index_elements=[ack_receipts.c.digest]))
             need(result.rowcount==1,"ACK_CAPTURE_DUPLICATE")
         return digest
@@ -699,12 +712,18 @@ class SelectedResidual(SelectedInitial):
                 and raw["attempt_id"]==permit.claim.attempt_id and raw["order_id"]==permit.order_id
                 and raw["client_key"]==permit.plan.client and raw["status"]=="PENDING" and raw["broker_odno"] is None
                 and raw["raw_body"]==_canonical(response) and raw["normalized_body"]==_canonical(normalized)
-                and _digest((self.scope_sha,permit.token,raw["raw_body"]))==digest,"SECOND_RAW_ACK_BIND")
+                and _receipt_ack_digest(raw)==digest,"SECOND_RAW_ACK_BIND")
             need(c.execute(sa.select(ack_receipts.c.digest).where(ack_receipts.c.scope==self.scope_sha,
                 ack_receipts.c.attempt_id==permit.claim.attempt_id,ack_receipts.c.digest!=digest).limit(1)).scalar_one_or_none() is None,"SECOND_ACK_DEBT")
             need(arm["token"]==permit.token and arm["attempt_id"]==permit.claim.attempt_id and arm["leg_sha"]==leg["body_sha"]
                 and arm["state"]=="POSSIBLE_SEND" and row["status"]=="CREATED" and row["qty"]==7
                 and all(row[k] is None for k in ("kis_odno","broker_order_id","submitted_at","acked_at")),"SECOND_ACK_CREATED")
+            need(_aware(row["request_json"]["order_intent_ts"])<=_aware(arm["armed_at"])<=_aware(raw["observed_at"])<=datetime.now(timezone.utc),"SECOND_ACK_CHRONOLOGY")
+            root,_,_=self._root(c,permit.identity.action_key)
+            prior_attempt=rowone(c,sa.select(s.execution_attempts).where(s.execution_attempts.c.attempt_id==root["attempt_id"]),"SECOND_ACK_FIRST_ATTEMPT")
+            need((prior_attempt["action_key"],prior_attempt["client_order_key"],prior_attempt["attempt_no"],prior_attempt["requested_qty"],
+                prior_attempt["cumulative_filled_qty"],prior_attempt["attempt_state"],prior_attempt["authoritative"])
+                ==(permit.identity.action_key,root["client_key"],1,3,3,"FILLED",True),"SECOND_ACK_FIRST_TERMINAL")
             a=rowone(c,sa.select(s.execution_claims).where(s.execution_claims.c.action_key==permit.identity.action_key),"SECOND_ACK_ACTION")
             t=rowone(c,sa.select(s.execution_attempts).where(s.execution_attempts.c.attempt_id==permit.claim.attempt_id),"SECOND_ACK_ATTEMPT")
             need((a["target_qty"],a["filled_qty_before_attempt"],a["active_attempt_id"],a["cumulative_filled_qty"],a["remaining_target_qty"],a["action_state"])
@@ -721,6 +740,7 @@ class SelectedResidual(SelectedInitial):
                 s.orders.c.acked_at.is_(None)).values(status="ACKED",kis_odno=odno,broker_order_id=odno,
                     response_json=normalized,qty=7,submitted_at=sa.func.now(),acked_at=sa.func.now(),updated_at=sa.func.now()))
             need(changed.rowcount==1,"SECOND_ACK_ORDER_CAS")
+            self._second_inventory(c,permit.identity,leg,body,before_send=True)
             self._ack_fault(c,"ack_after_order")
             snap=repo.record_observation(permit.identity,attempt_id=permit.claim.attempt_id,state="ACKED",
                 cumulative_filled_qty=None,authoritative=False,_conn=c)
@@ -743,7 +763,8 @@ class SelectedResidual(SelectedInitial):
                     changed=sorted(k for k in keys&expect if actual_response[k]!=response[k]))))
                 raise SelectedDenied("SECOND_ACK_RESPONSE_READBACK")
             need(saved["status"]=="ACKED" and saved["kis_odno"]==odno and saved["broker_order_id"]==odno
-                and saved["submitted_at"] is not None and saved["acked_at"] is not None,"SECOND_ACK_READBACK")
+                and saved["submitted_at"] is not None and saved["acked_at"] is not None
+                and _aware(raw["observed_at"])<=_aware(saved["submitted_at"])<=_aware(saved["acked_at"]),"SECOND_ACK_READBACK")
             self._second_order_exact(saved,body)
         # Test-only lost return after actual commit, not a real source failure.
         if self.validation_fault=="ack_commit_unknown":raise SelectedDenied("SECOND_ACK_COMMIT_RESULT_UNKNOWN")
