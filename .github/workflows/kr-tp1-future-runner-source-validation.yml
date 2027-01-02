@@ -1,0 +1,38 @@
+name: KR V3 future completed native source validation only
+on:
+  push:
+    branches: [cc-v4-kr-tp1-future-runner-source-0102-validation]
+permissions:
+  contents: read
+jobs:
+  actual-native-fake-http-source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt pytest
+      - name: Exact original future-session native daily source only
+        run: |
+          test "$(git rev-parse HEAD^)" = "125e85198a7ef05a3f633f8ee4256965591575da"
+          test "$(git rev-parse HEAD^^^)" = "d232515e7375610fc4e94e9bcbdd788dbb818827"
+          test "$(git hash-object tests/compact_core_v4_validation/kr_tp1_future_runner_source_fixture.py)" = "3e9ad07957dafdc82ac17153eec406918d78f865"
+          test "$(git hash-object tests/compact_core_v4_validation/test_kr_tp1_future_runner_source_fixture.py)" = "74ff1683d1648fb9bbea6da08dfa1cf681dd9c79"
+          test -z "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations scripts)"
+          rm -f .env .env.local .env.price_limit
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/kr:$PWD/tests/compact_core_v4_validation" PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 python - <<'PY'
+          import sys,unittest
+          def guard(event,args):
+              if event in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system"}:
+                  raise RuntimeError("External network/process prohibited in future Runner native source fixture")
+          sys.addaudithook(guard)
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_kr_tp1_future_runner_source_fixture.KRFutureRunnerNativeSourceFixture")
+          assert suite.countTestCases()==2
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          raise SystemExit(0 if result.wasSuccessful() and result.testsRun==2 and not result.skipped else 1)
+          PY
