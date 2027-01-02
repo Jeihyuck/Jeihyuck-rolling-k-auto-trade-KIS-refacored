@@ -1,0 +1,66 @@
+{
+  "run": 53299441768,
+  "results": [
+    {
+      "name": "source (5, pg)",
+      "job": 165061710532,
+      "conclusion": "failure",
+      "errs": [
+        "2027-01-02T12:48:15.9627300Z \u001b[36;1mrequests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError(\"no real HTTP\"))\u001b[0m",
+        "2027-01-02T12:48:15.9642616Z \u001b[36;1mtest \"$(grep -c 'DA_HARD_PRIOR_LINEAGE {' \"$RUNNER_TEMP/da-source.log\")\" = 1\u001b[0m",
+        "2027-01-02T12:48:20.1508528Z E       psycopg2.errors.SyntaxError: syntax error at or near \"[\"",
+        "2027-01-02T12:48:20.1593091Z E       sqlalchemy.exc.ProgrammingError: (psycopg2.errors.SyntaxError) syntax error at or near \"[\"",
+        "2027-01-02T12:48:20.2999863Z Traceback (most recent call last):",
+        "2027-01-02T12:48:20.3008241Z AssertionError",
+        "2027-01-02T12:48:20.3016532Z FAILED tests/kr/test_da_kr_hard_prior_lineage_0102.py::test_actual_prior_native_lineage"
+      ]
+    },
+    {
+      "name": "source (5, sqlite)",
+      "job": 165061710855,
+      "conclusion": "failure",
+      "errs": [
+        "2027-01-02T12:48:14.8191939Z \u001b[36;1mrequests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError(\"no real HTTP\"))\u001b[0m",
+        "2027-01-02T12:48:14.8207041Z \u001b[36;1mtest \"$(grep -c 'DA_HARD_PRIOR_LINEAGE {' \"$RUNNER_TEMP/da-source.log\")\" = 1\u001b[0m",
+        "2027-01-02T12:48:18.4933269Z DA_HARD_LINEAGE_CONTROL {\"dialect\": \"sqlite\", \"reason\": \"ORDER_IDENTITY\", \"result\": null, \"window\": \"day\"}",
+        "2027-01-02T12:48:18.5077439Z                 print(\"DA_HARD_LINEAGE_CONTROL \"+json.dumps(dict(dialect=dialect,window=window,reason=reason,",
+        "2027-01-02T12:48:18.5081282Z E                   AssertionError: ORDER_IDENTITY",
+        "2027-01-02T12:48:18.5082861Z tests/kr/test_da_kr_hard_prior_lineage_0102.py:276: AssertionError",
+        "2027-01-02T12:48:18.6442899Z Traceback (most recent call last):",
+        "2027-01-02T12:48:18.6452448Z AssertionError",
+        "2027-01-02T12:48:18.6467234Z FAILED tests/kr/test_da_kr_hard_prior_lineage_0102.py::test_actual_prior_native_lineage"
+      ]
+    },
+    {
+      "name": "source (15, pg)",
+      "job": 165061710868,
+      "conclusion": "failure",
+      "errs": [
+        "2027-01-02T12:48:16.8024892Z \u001b[36;1mrequests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError(\"no real HTTP\"))\u001b[0m",
+        "2027-01-02T12:48:16.8039971Z \u001b[36;1mtest \"$(grep -c 'DA_HARD_PRIOR_LINEAGE {' \"$RUNNER_TEMP/da-source.log\")\" = 1\u001b[0m",
+        "2027-01-02T12:48:21.6426356Z E       psycopg2.errors.SyntaxError: syntax error at or near \"[\"",
+        "2027-01-02T12:48:21.6527413Z E       sqlalchemy.exc.ProgrammingError: (psycopg2.errors.SyntaxError) syntax error at or near \"[\"",
+        "2027-01-02T12:48:21.8445530Z Traceback (most recent call last):",
+        "2027-01-02T12:48:21.8453741Z AssertionError",
+        "2027-01-02T12:48:21.8463021Z FAILED tests/kr/test_da_kr_hard_prior_lineage_0102.py::test_actual_prior_native_lineage"
+      ]
+    },
+    {
+      "name": "source (10, pg)",
+      "job": 165061710869,
+      "conclusion": "failure",
+      "errs": [
+        "2027-01-02T12:48:13.2866644Z \u001b[36;1mrequests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError(\"no real HTTP\"))\u001b[0m",
+        "2027-01-02T12:48:13.2875152Z \u001b[36;1mtest \"$(grep -c 'DA_HARD_PRIOR_LINEAGE {' \"$RUNNER_TEMP/da-source.log\")\" = 1\u001b[0m",
+        "2027-01-02T12:48:16.6470214Z E       psycopg2.errors.SyntaxError: syntax error at or near \"[\"",
+        "2027-01-02T12:48:16.6529280Z E       sqlalchemy.exc.ProgrammingError: (psycopg2.errors.SyntaxError) syntax error at or near \"[\"",
+        "2027-01-02T12:48:16.8591073Z Traceback (most recent call last):",
+        "2027-01-02T12:48:16.8599666Z AssertionError",
+        "2027-01-02T12:48:16.8604439Z FAILED tests/kr/test_da_kr_hard_prior_lineage_0102.py::test_actual_prior_native_lineage"
+      ]
+    }
+  ],
+  "disposition": "0/4 raw HOLD: PG original FillsRepo SQLAlchemy 2.0.44 CAST JSONB bracket syntax 42601 before first native partial economic commit; SQLite actual first3 settled but read-only historical proof denied ORDER_IDENTITY before naive timestamp. No prior-lineage success/no second leg.",
+  "official_compiler_fix": "https://docs.sqlalchemy.org/en/20/changelog/changelog_20.html#change-2.0.46",
+  "dependency_scope": "Exact repo requirements SQLAlchemy>=2.0,<3.0; official 2.0.46 fixes CAST JSONB subscript syntax. No operating dependencies changed or assumed."
+}
