@@ -1,0 +1,563 @@
+{
+  "source": "67e6a72bac9d04c47993b5225262b94f89173642",
+  "initial_run": 53296779049,
+  "initial_passed": 18,
+  "initial_failed": 3,
+  "fixture_only_generation_run": 53297155375,
+  "generation_passed": 3,
+  "final_selected": 21,
+  "source_auth": false,
+  "whole_book_quantity_authority": false,
+  "order_authority": false,
+  "raw_initial": [
+    {
+      "id": 165053295346,
+      "name": "source (5, inflight)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "calls": 4,
+        "candidates": 8,
+        "case": "inflight",
+        "holds": 5,
+        "order_authority": false,
+        "production": false,
+        "result": "actual_inflight_and_invalidation",
+        "source_auth": false,
+        "whole_book_quantity_authority": false
+      },
+      "raw": [
+        "2027-01-02T12:23:27.9440819Z DA_KR_HARD_BALANCE_SOURCE {\"actual_orders\": 0, \"calls\": 4, \"candidates\": 8, \"case\": \"inflight\", \"holds\": 5, \"order_authority\": false, \"production\": false, \"result\": \"actual_inflight_and_invalidation\", \"source_auth\": false, \"whole_book_quantity_authority\": false}",
+        "2027-01-02T12:23:28.0746101Z 1 passed in 0.46s"
+      ]
+    },
+    {
+      "id": 165053295559,
+      "name": "source (10, pages)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "calls": 10,
+        "candidates": 8,
+        "case": "pages",
+        "faults": [
+          "absent_header",
+          "unknown_header",
+          "more_without_cursor",
+          "terminal_with_cursor",
+          "missing_cursor",
+          "numeric_rt",
+          "duplicate_raw_key",
+          "invalid_second_shape"
+        ],
+        "holds": 10,
+        "order_authority": false,
+        "production": false,
+        "result": "page_faults",
+        "source_auth": false,
+        "whole_book_quantity_authority": false
+      },
+      "raw": [
+        "2027-01-02T12:23:24.3907315Z DA_KR_HARD_BALANCE_SOURCE {\"actual_orders\": 0, \"calls\": 10, \"candidates\": 8, \"case\": \"pages\", \"faults\": [\"absent_header\", \"unknown_header\", \"more_without_cursor\", \"terminal_with_cursor\", \"missing_cursor\", \"numeric_rt\", \"duplicate_raw_key\", \"invalid_second_shape\"], \"holds\": 10, \"order_authority\": false, \"production\": false, \"result\": \"page_faults\", \"source_auth\": false, \"whole_book_quantity_authority\": false}",
+        "2027-01-02T12:23:24.5539587Z 1 passed in 0.39s"
+      ]
+    },
+    {
+      "id": 165053295581,
+      "name": "source (10, rows)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "calls": 22,
+        "candidates": 8,
+        "case": "rows",
+        "faults": [
+          "missing",
+          "bool",
+          "fraction",
+          "negative",
+          "greater",
+          "alias",
+          "quantity_alias",
+          "duplicate",
+          "same_duplicate",
+          "code_alias",
+          "ambiguous_other_symbol"
+        ],
+        "holds": 10,
+        "order_authority": false,
+        "production": false,
+        "result": "row_faults_target_only",
+        "source_auth": false,
+        "whole_book_quantity_authority": false
+      },
+      "raw": [
+        "2027-01-02T12:23:24.1445728Z DA_KR_HARD_BALANCE_SOURCE {\"actual_orders\": 0, \"calls\": 22, \"candidates\": 8, \"case\": \"rows\", \"faults\": [\"missing\", \"bool\", \"fraction\", \"negative\", \"greater\", \"alias\", \"quantity_alias\", \"duplicate\", \"same_duplicate\", \"code_alias\", \"ambiguous_other_symbol\"], \"holds\": 10, \"order_authority\": false, \"production\": false, \"result\": \"row_faults_target_only\", \"source_auth\": false, \"whole_book_quantity_authority\": false}",
+        "2027-01-02T12:23:24.3084352Z 1 passed in 0.49s"
+      ]
+    },
+    {
+      "id": 165053295587,
+      "name": "source (10, publication)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "calls": 4,
+        "candidates": 8,
+        "case": "publication",
+        "holds": 10,
+        "order_authority": false,
+        "production": false,
+        "result": "actual_lease_release_publication_race",
+        "source_auth": false,
+        "whole_book_quantity_authority": false
+      },
+      "raw": [
+        "2027-01-02T12:23:15.4936479Z DA_KR_HARD_BALANCE_SOURCE {\"actual_orders\": 0, \"calls\": 4, \"candidates\": 8, \"case\": \"publication\", \"holds\": 10, \"order_authority\": false, \"production\": false, \"result\": \"actual_lease_release_publication_race\", \"source_auth\": false, \"whole_book_quantity_authority\": false}",
+        "2027-01-02T12:23:15.6275210Z 1 passed in 0.30s"
+      ]
+    },
+    {
+      "id": 165053295602,
+      "name": "source (15, return_race)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "calls": 4,
+        "candidates": 8,
+        "case": "return_race",
+        "holds": 15,
+        "order_authority": false,
+        "production": false,
+        "result": "actual_runner_copy_return_race",
+        "source_auth": false,
+        "whole_book_quantity_authority": false
+      },
+      "raw": [
+        "2027-01-02T12:23:27.4936799Z DA_KR_HARD_BALANCE_SOURCE {\"actual_orders\": 0, \"calls\": 4, \"candidates\": 8, \"case\": \"return_race\", \"holds\": 15, \"order_authority\": false, \"production\": false, \"result\": \"actual_runner_copy_return_race\", \"source_auth\": false, \"whole_book_quantity_authority\": false}",
+        "2027-01-02T12:23:27.6894228Z 1 passed in 0.42s"
+      ]
+    },
+    {
+      "id": 165053295609,
+      "name": "source (10, generation)",
+      "status": "failure",
+      "result": null,
+      "raw": [
+        "2027-01-02T12:23:28.7689897Z E       AssertionError: assert ('OK' == 'OK'",
+        "2027-01-02T12:23:28.9086147Z FAILED tests/kr/test_da_kr_hard_balance_source_0102.py::test_actual_native_hard_balance_source",
+        "2027-01-02T12:23:28.9086865Z 1 failed in 0.58s"
+      ]
+    },
+    {
+      "id": 165053295616,
+      "name": "source (5, rows)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "calls": 22,
+        "candidates": 8,
+        "case": "rows",
+        "faults": [
+          "missing",
+          "bool",
+          "fraction",
+          "negative",
+          "greater",
+          "alias",
+          "quantity_alias",
+          "duplicate",
+          "same_duplicate",
+          "code_alias",
+          "ambiguous_other_symbol"
+        ],
+        "holds": 5,
+        "order_authority": false,
+        "production": false,
+        "result": "row_faults_target_only",
+        "source_auth": false,
+        "whole_book_quantity_authority": false
+      },
+      "raw": [
+        "2027-01-02T12:23:30.0436331Z DA_KR_HARD_BALANCE_SOURCE {\"actual_orders\": 0, \"calls\": 22, \"candidates\": 8, \"case\": \"rows\", \"faults\": [\"missing\", \"bool\", \"fraction\", \"negative\", \"greater\", \"alias\", \"quantity_alias\", \"duplicate\", \"same_duplicate\", \"code_alias\", \"ambiguous_other_symbol\"], \"holds\": 5, \"order_authority\": false, \"production\": false, \"result\": \"row_faults_target_only\", \"source_auth\": false, \"whole_book_quantity_authority\": false}",
+        "2027-01-02T12:23:30.1621251Z 1 passed in 0.39s"
+      ]
+    },
+    {
+      "id": 165053295620,
+      "name": "source (5, clean)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "calls": 6,
+        "candidates": 8,
+        "case": "clean",
+        "holds": 5,
+        "order_authority": false,
+        "production": false,
+        "result": "clean_fresh_cache_aged_refetch",
+        "source_auth": false,
+        "whole_book_quantity_authority": false
+      },
+      "raw": [
+        "2027-01-02T12:23:49.8791126Z DA_KR_HARD_BALANCE_SOURCE {\"actual_orders\": 0, \"calls\": 6, \"candidates\": 8, \"case\": \"clean\", \"holds\": 5, \"order_authority\": false, \"production\": false, \"result\": \"clean_fresh_cache_aged_refetch\", \"source_auth\": false, \"whole_book_quantity_authority\": false}",
+        "2027-01-02T12:23:50.0047744Z 1 passed in 20.50s"
+      ]
+    },
+    {
+      "id": 165053295627,
+      "name": "source (15, generation)",
+      "status": "failure",
+      "result": null,
+      "raw": [
+        "2027-01-02T12:23:30.9556115Z E       AssertionError: assert ('OK' == 'OK'",
+        "2027-01-02T12:23:31.1082806Z FAILED tests/kr/test_da_kr_hard_balance_source_0102.py::test_actual_native_hard_balance_source",
+        "2027-01-02T12:23:31.1083390Z 1 failed in 0.58s"
+      ]
+    },
+    {
+      "id": 165053295643,
+      "name": "source (15, rows)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "calls": 22,
+        "candidates": 8,
+        "case": "rows",
+        "faults": [
+          "missing",
+          "bool",
+          "fraction",
+          "negative",
+          "greater",
+          "alias",
+          "quantity_alias",
+          "duplicate",
+          "same_duplicate",
+          "code_alias",
+          "ambiguous_other_symbol"
+        ],
+        "holds": 15,
+        "order_authority": false,
+        "production": false,
+        "result": "row_faults_target_only",
+        "source_auth": false,
+        "whole_book_quantity_authority": false
+      },
+      "raw": [
+        "2027-01-02T12:23:12.8318053Z DA_KR_HARD_BALANCE_SOURCE {\"actual_orders\": 0, \"calls\": 22, \"candidates\": 8, \"case\": \"rows\", \"faults\": [\"missing\", \"bool\", \"fraction\", \"negative\", \"greater\", \"alias\", \"quantity_alias\", \"duplicate\", \"same_duplicate\", \"code_alias\", \"ambiguous_other_symbol\"], \"holds\": 15, \"order_authority\": false, \"production\": false, \"result\": \"row_faults_target_only\", \"source_auth\": false, \"whole_book_quantity_authority\": false}",
+        "2027-01-02T12:23:12.9649504Z 1 passed in 0.31s"
+      ]
+    },
+    {
+      "id": 165053295651,
+      "name": "source (5, publication)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "calls": 4,
+        "candidates": 8,
+        "case": "publication",
+        "holds": 5,
+        "order_authority": false,
+        "production": false,
+        "result": "actual_lease_release_publication_race",
+        "source_auth": false,
+        "whole_book_quantity_authority": false
+      },
+      "raw": [
+        "2027-01-02T12:23:34.1961456Z DA_KR_HARD_BALANCE_SOURCE {\"actual_orders\": 0, \"calls\": 4, \"candidates\": 8, \"case\": \"publication\", \"holds\": 5, \"order_authority\": false, \"production\": false, \"result\": \"actual_lease_release_publication_race\", \"source_auth\": false, \"whole_book_quantity_authority\": false}",
+        "2027-01-02T12:23:34.3369728Z 1 passed in 0.46s"
+      ]
+    },
+    {
+      "id": 165053295654,
+      "name": "source (10, clean)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "calls": 6,
+        "candidates": 8,
+        "case": "clean",
+        "holds": 10,
+        "order_authority": false,
+        "production": false,
+        "result": "clean_fresh_cache_aged_refetch",
+        "source_auth": false,
+        "whole_book_quantity_authority": false
+      },
+      "raw": [
+        "2027-01-02T12:23:49.3307011Z DA_KR_HARD_BALANCE_SOURCE {\"actual_orders\": 0, \"calls\": 6, \"candidates\": 8, \"case\": \"clean\", \"holds\": 10, \"order_authority\": false, \"production\": false, \"result\": \"clean_fresh_cache_aged_refetch\", \"source_auth\": false, \"whole_book_quantity_authority\": false}",
+        "2027-01-02T12:23:49.5038195Z 1 passed in 20.58s"
+      ]
+    },
+    {
+      "id": 165053295655,
+      "name": "source (5, return_race)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "calls": 4,
+        "candidates": 8,
+        "case": "return_race",
+        "holds": 5,
+        "order_authority": false,
+        "production": false,
+        "result": "actual_runner_copy_return_race",
+        "source_auth": false,
+        "whole_book_quantity_authority": false
+      },
+      "raw": [
+        "2027-01-02T12:23:32.9180519Z DA_KR_HARD_BALANCE_SOURCE {\"actual_orders\": 0, \"calls\": 4, \"candidates\": 8, \"case\": \"return_race\", \"holds\": 5, \"order_authority\": false, \"production\": false, \"result\": \"actual_runner_copy_return_race\", \"source_auth\": false, \"whole_book_quantity_authority\": false}",
+        "2027-01-02T12:23:33.0273460Z 1 passed in 0.38s"
+      ]
+    },
+    {
+      "id": 165053295660,
+      "name": "source (10, return_race)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "calls": 4,
+        "candidates": 8,
+        "case": "return_race",
+        "holds": 10,
+        "order_authority": false,
+        "production": false,
+        "result": "actual_runner_copy_return_race",
+        "source_auth": false,
+        "whole_book_quantity_authority": false
+      },
+      "raw": [
+        "2027-01-02T12:23:34.7522465Z DA_KR_HARD_BALANCE_SOURCE {\"actual_orders\": 0, \"calls\": 4, \"candidates\": 8, \"case\": \"return_race\", \"holds\": 10, \"order_authority\": false, \"production\": false, \"result\": \"actual_runner_copy_return_race\", \"source_auth\": false, \"whole_book_quantity_authority\": false}",
+        "2027-01-02T12:23:34.9169356Z 1 passed in 0.39s"
+      ]
+    },
+    {
+      "id": 165053295680,
+      "name": "source (15, inflight)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "calls": 4,
+        "candidates": 8,
+        "case": "inflight",
+        "holds": 15,
+        "order_authority": false,
+        "production": false,
+        "result": "actual_inflight_and_invalidation",
+        "source_auth": false,
+        "whole_book_quantity_authority": false
+      },
+      "raw": [
+        "2027-01-02T12:23:26.8912354Z DA_KR_HARD_BALANCE_SOURCE {\"actual_orders\": 0, \"calls\": 4, \"candidates\": 8, \"case\": \"inflight\", \"holds\": 15, \"order_authority\": false, \"production\": false, \"result\": \"actual_inflight_and_invalidation\", \"source_auth\": false, \"whole_book_quantity_authority\": false}",
+        "2027-01-02T12:23:27.0383752Z 1 passed in 0.38s"
+      ]
+    },
+    {
+      "id": 165053295684,
+      "name": "source (15, publication)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "calls": 4,
+        "candidates": 8,
+        "case": "publication",
+        "holds": 15,
+        "order_authority": false,
+        "production": false,
+        "result": "actual_lease_release_publication_race",
+        "source_auth": false,
+        "whole_book_quantity_authority": false
+      },
+      "raw": [
+        "2027-01-02T12:24:01.1719865Z DA_KR_HARD_BALANCE_SOURCE {\"actual_orders\": 0, \"calls\": 4, \"candidates\": 8, \"case\": \"publication\", \"holds\": 15, \"order_authority\": false, \"production\": false, \"result\": \"actual_lease_release_publication_race\", \"source_auth\": false, \"whole_book_quantity_authority\": false}",
+        "2027-01-02T12:24:01.5546217Z 1 passed in 0.35s"
+      ]
+    },
+    {
+      "id": 165053295694,
+      "name": "source (5, pages)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "calls": 10,
+        "candidates": 8,
+        "case": "pages",
+        "faults": [
+          "absent_header",
+          "unknown_header",
+          "more_without_cursor",
+          "terminal_with_cursor",
+          "missing_cursor",
+          "numeric_rt",
+          "duplicate_raw_key",
+          "invalid_second_shape"
+        ],
+        "holds": 5,
+        "order_authority": false,
+        "production": false,
+        "result": "page_faults",
+        "source_auth": false,
+        "whole_book_quantity_authority": false
+      },
+      "raw": [
+        "2027-01-02T12:23:16.4066614Z DA_KR_HARD_BALANCE_SOURCE {\"actual_orders\": 0, \"calls\": 10, \"candidates\": 8, \"case\": \"pages\", \"faults\": [\"absent_header\", \"unknown_header\", \"more_without_cursor\", \"terminal_with_cursor\", \"missing_cursor\", \"numeric_rt\", \"duplicate_raw_key\", \"invalid_second_shape\"], \"holds\": 5, \"order_authority\": false, \"production\": false, \"result\": \"page_faults\", \"source_auth\": false, \"whole_book_quantity_authority\": false}",
+        "2027-01-02T12:23:16.5396702Z 1 passed in 0.29s"
+      ]
+    },
+    {
+      "id": 165053295715,
+      "name": "source (15, clean)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "calls": 6,
+        "candidates": 8,
+        "case": "clean",
+        "holds": 15,
+        "order_authority": false,
+        "production": false,
+        "result": "clean_fresh_cache_aged_refetch",
+        "source_auth": false,
+        "whole_book_quantity_authority": false
+      },
+      "raw": [
+        "2027-01-02T12:24:29.4874100Z DA_KR_HARD_BALANCE_SOURCE {\"actual_orders\": 0, \"calls\": 6, \"candidates\": 8, \"case\": \"clean\", \"holds\": 15, \"order_authority\": false, \"production\": false, \"result\": \"clean_fresh_cache_aged_refetch\", \"source_auth\": false, \"whole_book_quantity_authority\": false}",
+        "2027-01-02T12:24:29.6146824Z 1 passed in 20.51s"
+      ]
+    },
+    {
+      "id": 165053295734,
+      "name": "source (10, inflight)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "calls": 4,
+        "candidates": 8,
+        "case": "inflight",
+        "holds": 10,
+        "order_authority": false,
+        "production": false,
+        "result": "actual_inflight_and_invalidation",
+        "source_auth": false,
+        "whole_book_quantity_authority": false
+      },
+      "raw": [
+        "2027-01-02T12:24:00.5430071Z DA_KR_HARD_BALANCE_SOURCE {\"actual_orders\": 0, \"calls\": 4, \"candidates\": 8, \"case\": \"inflight\", \"holds\": 10, \"order_authority\": false, \"production\": false, \"result\": \"actual_inflight_and_invalidation\", \"source_auth\": false, \"whole_book_quantity_authority\": false}",
+        "2027-01-02T12:24:00.7122082Z 1 passed in 0.46s"
+      ]
+    },
+    {
+      "id": 165053295749,
+      "name": "source (15, pages)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "calls": 10,
+        "candidates": 8,
+        "case": "pages",
+        "faults": [
+          "absent_header",
+          "unknown_header",
+          "more_without_cursor",
+          "terminal_with_cursor",
+          "missing_cursor",
+          "numeric_rt",
+          "duplicate_raw_key",
+          "invalid_second_shape"
+        ],
+        "holds": 15,
+        "order_authority": false,
+        "production": false,
+        "result": "page_faults",
+        "source_auth": false,
+        "whole_book_quantity_authority": false
+      },
+      "raw": [
+        "2027-01-02T12:23:27.8785331Z DA_KR_HARD_BALANCE_SOURCE {\"actual_orders\": 0, \"calls\": 10, \"candidates\": 8, \"case\": \"pages\", \"faults\": [\"absent_header\", \"unknown_header\", \"more_without_cursor\", \"terminal_with_cursor\", \"missing_cursor\", \"numeric_rt\", \"duplicate_raw_key\", \"invalid_second_shape\"], \"holds\": 15, \"order_authority\": false, \"production\": false, \"result\": \"page_faults\", \"source_auth\": false, \"whole_book_quantity_authority\": false}",
+        "2027-01-02T12:23:28.0229334Z 1 passed in 0.49s"
+      ]
+    },
+    {
+      "id": 165053295776,
+      "name": "source (5, generation)",
+      "status": "failure",
+      "result": null,
+      "raw": [
+        "2027-01-02T12:23:54.7134703Z E       AssertionError: assert ('OK' == 'OK'",
+        "2027-01-02T12:23:54.8538042Z FAILED tests/kr/test_da_kr_hard_balance_source_0102.py::test_actual_native_hard_balance_source",
+        "2027-01-02T12:23:54.8538505Z 1 failed in 0.37s"
+      ]
+    }
+  ],
+  "raw_generation": [
+    {
+      "id": 165054484143,
+      "name": "source (15, generation)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "calls": 8,
+        "candidates": 8,
+        "case": "generation",
+        "evicted": 65,
+        "holds": 15,
+        "order_authority": false,
+        "production": false,
+        "result": "cross_instance_invalidation_eviction",
+        "source_auth": false,
+        "whole_book_quantity_authority": false
+      },
+      "raw": [
+        "2027-01-02T12:26:59.8608255Z DA_KR_HARD_BALANCE_SOURCE {\"actual_orders\": 0, \"calls\": 8, \"candidates\": 8, \"case\": \"generation\", \"evicted\": 65, \"holds\": 15, \"order_authority\": false, \"production\": false, \"result\": \"cross_instance_invalidation_eviction\", \"source_auth\": false, \"whole_book_quantity_authority\": false}",
+        "2027-01-02T12:27:00.0398462Z 1 passed in 0.54s"
+      ]
+    },
+    {
+      "id": 165054484303,
+      "name": "source (10, generation)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "calls": 8,
+        "candidates": 8,
+        "case": "generation",
+        "evicted": 65,
+        "holds": 10,
+        "order_authority": false,
+        "production": false,
+        "result": "cross_instance_invalidation_eviction",
+        "source_auth": false,
+        "whole_book_quantity_authority": false
+      },
+      "raw": [
+        "2027-01-02T12:26:46.2003307Z DA_KR_HARD_BALANCE_SOURCE {\"actual_orders\": 0, \"calls\": 8, \"candidates\": 8, \"case\": \"generation\", \"evicted\": 65, \"holds\": 10, \"order_authority\": false, \"production\": false, \"result\": \"cross_instance_invalidation_eviction\", \"source_auth\": false, \"whole_book_quantity_authority\": false}",
+        "2027-01-02T12:26:46.4154026Z 1 passed in 0.39s"
+      ]
+    },
+    {
+      "id": 165054484330,
+      "name": "source (5, generation)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "calls": 8,
+        "candidates": 8,
+        "case": "generation",
+        "evicted": 65,
+        "holds": 5,
+        "order_authority": false,
+        "production": false,
+        "result": "cross_instance_invalidation_eviction",
+        "source_auth": false,
+        "whole_book_quantity_authority": false
+      },
+      "raw": [
+        "2027-01-02T12:26:56.3030507Z DA_KR_HARD_BALANCE_SOURCE {\"actual_orders\": 0, \"calls\": 8, \"candidates\": 8, \"case\": \"generation\", \"evicted\": 65, \"holds\": 5, \"order_authority\": false, \"production\": false, \"result\": \"cross_instance_invalidation_eviction\", \"source_auth\": false, \"whole_book_quantity_authority\": false}",
+        "2027-01-02T12:26:56.4463732Z 1 passed in 0.50s"
+      ]
+    }
+  ],
+  "production": false
+}
