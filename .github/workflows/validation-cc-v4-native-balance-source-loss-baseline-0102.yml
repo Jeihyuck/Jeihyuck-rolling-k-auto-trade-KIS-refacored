@@ -1,0 +1,91 @@
+name: Validation only original KR US native account source loss baseline
+on:
+  push:
+    branches: ["validation-cc-v4-native-balance-source-loss-baseline-0102"]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5, 10, 15]
+        pg: [0, 1]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original source and isolated dependencies
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 7e90310f985c955a5e96ffcb437c170bc2696432
+          test "$(git rev-parse HEAD^^)" = d232515e7375610fc4e94e9bcbdd788dbb818827
+          git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations scripts
+          test "$(git hash-object tests/compact_core_v4_validation/test_common_native_balance_source_loss_0102.py)" = 24027416b1a32945d18de1acde422866a3faefd9
+          test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = ef880405bdcae2e2d039238459074cd029978af9
+          test "$(git hash-object trader/compact_core_v4/preio_fence.py)" = c3e823a3049132eea54d71b46b63138cefff76b1
+          test "$(git hash-object trader/compact_core_v4/balance_poll.py)" = 5cdc29b2ba2c5efd1d5b04f010524c174c2e5138
+          test "$(git hash-object trader/compact_core_v4/balance_custody_evidence.py)" = e80df891861a8736694d08839093ad9cbed59114
+          test "$(git hash-object trader/compact_core_v4/custody_refresh.py)" = 49d976af35ea03e782f0eb2c49931e8597cf859f
+          test "$(git hash-object trader/compact_core_v4/us_session_runtime.py)" = c24857f22415ee11fbaafdec79bb002fabdb6dd5
+          test "$(git hash-object trader/compact_core_v4/kr_session_runtime.py)" = 81f8ed2c253e72f057ab21d22463d9765d004d4a
+          test "$(git hash-object tests/compact_core_v4_db/test_balance_poll.py)" = 709749436427070492dd9dc0b005e2663100e33f
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_session_runtime.py)" = ced375c19d2ada18d7898e1290f3a80227f64230
+          test "$(git hash-object tests/compact_core_v4_db/test_us_session_runtime.py)" = 1e9716676e209411e87070ef104f9b47e42f7691
+          test "$(git hash-object tests/compact_core_v4_db/test_reservation_gateway.py)" = 2d53ff81c5c151b4c2ec8bb822610ca93c4135c5
+          test "$(git hash-object tests/compact_core_v4_db/test_preio_fence.py)" = dfb30bfa0ca1577df9fa56af823b259c37e93711
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11
+      - name: Original actual fake protection source-generation loss characterization and old controls
+        run: |
+          set -euo pipefail
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/tests/compact_core_v4_validation" ALLOW_REAL_ORDER=0 DRY_RUN=1 KIS_ENV=practice DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 PYTHON_DOTENV_DISABLED=1 CC_V4_SOURCE_LOAD="${{ matrix.load }}" CC_V4_ISOLATED_PG="${{ matrix.pg }}" python - <<'PY' | tee "$RUNNER_TEMP/source-loss.log"
+          import os,sys,unittest,requests
+          def guard(event,args):
+              if event in {"subprocess.Popen","os.system","socket.sendto"}:
+                  raise RuntimeError("No external process or transport")
+              if event in {"socket.connect","socket.connect_ex"}:
+                  if not (os.getenv("CC_V4_ISOLATED_PG")=="1" and isinstance(args[1],tuple) and args[1][:2]==("127.0.0.1",5432)):
+                      raise RuntimeError("Only exact isolated PG permitted")
+              if event=="socket.getaddrinfo" and args[0] not in {"127.0.0.1","localhost"}:
+                  raise RuntimeError("No external DNS")
+          sys.addaudithook(guard)
+          requests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError("No real HTTP"))
+          methods=("test_initial_healthy_original","test_omitted_before_reserve","test_failed_before_reserve",
+              "test_omitted_before_arm","test_failed_before_arm","test_omitted_after_arm","test_failed_after_arm",
+              "test_contradictory_after_arm","test_same_complete_after_arm_policy_control")
+          names=["test_common_native_balance_source_loss_0102."+c+"."+m for c in ("USSourceLossBaseline","KRSourceLossBaseline") for m in methods]
+          names += ["test_balance_poll.USAccountBalanceRefresh.test_verified_account_snapshot_to_us_hard_stop_and_native_receipt",
+              "test_balance_poll.USAccountBalanceRefresh.test_us_expired_armed_balance_records_exact_no_transport",
+              "test_balance_poll.KRAccountBalanceRefresh.test_expiry_after_arming_records_no_transport_without_releasing_attempt",
+              "test_reservation_gateway.ReservationGatewayContract.test_two_native_owners_compete_for_same_physical_inventory",
+              "test_reservation_gateway.ReservationGatewayContract.test_partial_capacity_and_exact_attempt_replay",
+              "test_preio_fence.PreIOFenceContract.test_pending_receipt_after_arm_fences_and_other_symbol_is_independent"]
+          suite=unittest.defaultTestLoader.loadTestsFromNames(names)
+          assert suite.countTestCases()==24
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.testsRun==24 and not result.skipped and result.wasSuccessful()
+          PY
+          test "$(grep -Fc COMMON_NATIVE_SOURCE_LOSS_BASELINE "$RUNNER_TEMP/source-loss.log")" = 18
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: original-native-source-loss-${{ matrix.load }}-${{ matrix.pg }}
+          path: ${{ runner.temp }}/source-loss.log
