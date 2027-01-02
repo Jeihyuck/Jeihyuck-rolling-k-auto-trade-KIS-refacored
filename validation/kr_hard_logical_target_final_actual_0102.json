@@ -1,0 +1,1969 @@
+{
+  "held": "23f069b9394dca2d09f2a7a877154c0269263fd4",
+  "source": "0faff59d3a942d9afde253db5793fc3e6c2adf64",
+  "workflow": "f360bcf789e95191400f605093a63814b7628aa0",
+  "run": 53293421605,
+  "passed": 21,
+  "raw": [
+    {
+      "id": 165042779021,
+      "name": "actual-logical-final (5, first_unknown)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "candidates": 8,
+        "case": "first_unknown",
+        "economics": [
+          [
+            "SELL",
+            10,
+            "940.00000000"
+          ]
+        ],
+        "evidence_rows": 2,
+        "first": {
+          "ack": false,
+          "action": [
+            "UNCERTAIN",
+            10,
+            null,
+            null,
+            "target-lower_orderable-3"
+          ],
+          "attempt": [
+            "UNRESOLVED",
+            null,
+            false
+          ],
+          "journal": "FAKE_ACK_LOST",
+          "outcome": 3,
+          "receipts": 0,
+          "reservation": [
+            3,
+            0,
+            false
+          ]
+        },
+        "holds": 5,
+        "native_minute_gets": 16,
+        "outcome": "first_unknown_no_continuation",
+        "pending": 0,
+        "production": false,
+        "receipt_rows": 2,
+        "second": null,
+        "sibling_fake": 1,
+        "sibling_holding": 0,
+        "sibling_postfake_ms": 78.16850599999725,
+        "source_auth": false,
+        "source_observations": [
+          {
+            "observed": "2026-12-24T09:38:02+09:00",
+            "physical_rows": 5,
+            "rows": "17e26ff0634714afeb83c44f0263d41f69f4e8070967fa6730f82d7cab46a7b3",
+            "shape": "orderable3"
+          },
+          {
+            "observed": "2026-12-24T09:38:04+09:00",
+            "physical_rows": 5,
+            "rows": "9f5e52c55be0b151ad228a3feb9e20bc33b24af92078f4d93bccebb5effde072",
+            "shape": "unknown_first"
+          }
+        ],
+        "target_fake": 1,
+        "target_holding": 10,
+        "whole_ms": 1504.9344690000055
+      },
+      "raw": [
+        "2027-01-02T11:52:51.0395841Z KR_HARD_LOGICAL_FINAL {\"actual_orders\":0,\"candidates\":8,\"case\":\"first_unknown\",\"economics\":[[\"SELL\",10,\"940.00000000\"]],\"evidence_rows\":2,\"first\":{\"ack\":false,\"action\":[\"UNCERTAIN\",10,null,null,\"target-lower_orderable-3\"],\"attempt\":[\"UNRESOLVED\",null,false],\"journal\":\"FAKE_ACK_LOST\",\"outcome\":3,\"receipts\":0,\"reservation\":[3,0,false]},\"holds\":5,\"native_minute_gets\":16,\"outcome\":\"first_unknown_no_continuation\",\"pending\":0,\"production\":false,\"receipt_rows\":2,\"second\":null,\"sibling_fake\":1,\"sibling_holding\":0,\"sibling_postfake_ms\":78.16850599999725,\"source_auth\":false,\"source_observations\":[{\"observed\":\"2026-12-24T09:38:02+09:00\",\"physical_rows\":5,\"rows\":\"17e26ff0634714afeb83c44f0263d41f69f4e8070967fa6730f82d7cab46a7b3\",\"shape\":\"orderable3\"},{\"observed\":\"2026-12-24T09:38:04+09:00\",\"physical_rows\":5,\"rows\":\"9f5e52c55be0b151ad228a3feb9e20bc33b24af92078f4d93bccebb5effde072\",\"shape\":\"unknown_first\"}],\"target_fake\":1,\"target_holding\":10,\"whole_ms\":1504.9344690000055}",
+        "2027-01-02T11:52:51.0402613Z Ran 1 test in 1.824s",
+        "2027-01-02T11:52:51.0403173Z OK"
+      ]
+    },
+    {
+      "id": 165042779211,
+      "name": "actual-logical-final (15, normal)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "candidates": 8,
+        "case": "normal",
+        "economics": [
+          [
+            "SELL",
+            3,
+            "282.00000000"
+          ],
+          [
+            "SELL",
+            7,
+            "658.00000000"
+          ],
+          [
+            "SELL",
+            10,
+            "940.00000000"
+          ]
+        ],
+        "evidence_rows": 6,
+        "first": {
+          "ack": true,
+          "action": [
+            "SATISFIED",
+            10,
+            10,
+            0,
+            null
+          ],
+          "attempt": [
+            "FILLED",
+            3,
+            true
+          ],
+          "journal": "FAKE_ACK_LOST",
+          "outcome": 3,
+          "receipts": 2,
+          "reservation": [
+            3,
+            3,
+            true
+          ]
+        },
+        "holds": 15,
+        "native_minute_gets": 16,
+        "outcome": "both_exact_legs_settled",
+        "pending": 0,
+        "production": false,
+        "receipt_rows": 6,
+        "second": {
+          "ack": true,
+          "action": [
+            "SATISFIED",
+            10,
+            10,
+            0,
+            null
+          ],
+          "attempt": [
+            "FILLED",
+            7,
+            true
+          ],
+          "journal": "FAKE_ACK_LOST",
+          "outcome": 7,
+          "receipts": 2,
+          "reservation": [
+            7,
+            7,
+            true
+          ]
+        },
+        "sibling_fake": 1,
+        "sibling_holding": 0,
+        "sibling_postfake_ms": 144.3441160000134,
+        "source_auth": false,
+        "source_observations": [
+          {
+            "observed": "2026-12-24T09:38:02+09:00",
+            "physical_rows": 15,
+            "rows": "c215289636a88d64368d72902078f35d5986e351b0775941de2a14e2b83249f7",
+            "shape": "orderable3"
+          },
+          {
+            "observed": "2026-12-24T09:38:05+09:00",
+            "physical_rows": 15,
+            "rows": "ae41820e6d9373385e97fb13542fa1b5f7174489fba99e86e18e02fc35e72292",
+            "shape": "residual7"
+          }
+        ],
+        "target_fake": 2,
+        "target_holding": 0,
+        "whole_ms": 3031.404384000041
+      },
+      "raw": [
+        "2027-01-02T11:52:51.6863985Z KR_HARD_LOGICAL_FINAL {\"actual_orders\":0,\"candidates\":8,\"case\":\"normal\",\"economics\":[[\"SELL\",3,\"282.00000000\"],[\"SELL\",7,\"658.00000000\"],[\"SELL\",10,\"940.00000000\"]],\"evidence_rows\":6,\"first\":{\"ack\":true,\"action\":[\"SATISFIED\",10,10,0,null],\"attempt\":[\"FILLED\",3,true],\"journal\":\"FAKE_ACK_LOST\",\"outcome\":3,\"receipts\":2,\"reservation\":[3,3,true]},\"holds\":15,\"native_minute_gets\":16,\"outcome\":\"both_exact_legs_settled\",\"pending\":0,\"production\":false,\"receipt_rows\":6,\"second\":{\"ack\":true,\"action\":[\"SATISFIED\",10,10,0,null],\"attempt\":[\"FILLED\",7,true],\"journal\":\"FAKE_ACK_LOST\",\"outcome\":7,\"receipts\":2,\"reservation\":[7,7,true]},\"sibling_fake\":1,\"sibling_holding\":0,\"sibling_postfake_ms\":144.3441160000134,\"source_auth\":false,\"source_observations\":[{\"observed\":\"2026-12-24T09:38:02+09:00\",\"physical_rows\":15,\"rows\":\"c215289636a88d64368d72902078f35d5986e351b0775941de2a14e2b83249f7\",\"shape\":\"orderable3\"},{\"observed\":\"2026-12-24T09:38:05+09:00\",\"physical_rows\":15,\"rows\":\"ae41820e6d9373385e97fb13542fa1b5f7174489fba99e86e18e02fc35e72292\",\"shape\":\"residual7\"}],\"target_fake\":2,\"target_holding\":0,\"whole_ms\":3031.404384000041}",
+        "2027-01-02T11:52:51.6871142Z Ran 1 test in 3.461s",
+        "2027-01-02T11:52:51.6871454Z OK"
+      ]
+    },
+    {
+      "id": 165042779217,
+      "name": "actual-logical-final (10, first_unknown)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "candidates": 8,
+        "case": "first_unknown",
+        "economics": [
+          [
+            "SELL",
+            10,
+            "940.00000000"
+          ]
+        ],
+        "evidence_rows": 2,
+        "first": {
+          "ack": false,
+          "action": [
+            "UNCERTAIN",
+            10,
+            null,
+            null,
+            "target-lower_orderable-3"
+          ],
+          "attempt": [
+            "UNRESOLVED",
+            null,
+            false
+          ],
+          "journal": "FAKE_ACK_LOST",
+          "outcome": 3,
+          "receipts": 0,
+          "reservation": [
+            3,
+            0,
+            false
+          ]
+        },
+        "holds": 10,
+        "native_minute_gets": 16,
+        "outcome": "first_unknown_no_continuation",
+        "pending": 0,
+        "production": false,
+        "receipt_rows": 2,
+        "second": null,
+        "sibling_fake": 1,
+        "sibling_holding": 0,
+        "sibling_postfake_ms": 81.30075600000453,
+        "source_auth": false,
+        "source_observations": [
+          {
+            "observed": "2026-12-24T09:38:02+09:00",
+            "physical_rows": 10,
+            "rows": "ab2cd95986df5012f83263d8ca8453dec36408686c25232c5808f1e7765376e9",
+            "shape": "orderable3"
+          },
+          {
+            "observed": "2026-12-24T09:38:04+09:00",
+            "physical_rows": 10,
+            "rows": "d72cd27c96a01abc8d305a9ee934a38a4aad42cb68da1c4ac6bb7c0c290fd01c",
+            "shape": "unknown_first"
+          }
+        ],
+        "target_fake": 1,
+        "target_holding": 10,
+        "whole_ms": 1404.3227490000022
+      },
+      "raw": [
+        "2027-01-02T11:53:03.6311446Z Ran 1 test in 1.688s",
+        "2027-01-02T11:53:03.6311744Z OK",
+        "2027-01-02T11:53:03.6315375Z KR_HARD_LOGICAL_FINAL {\"actual_orders\":0,\"candidates\":8,\"case\":\"first_unknown\",\"economics\":[[\"SELL\",10,\"940.00000000\"]],\"evidence_rows\":2,\"first\":{\"ack\":false,\"action\":[\"UNCERTAIN\",10,null,null,\"target-lower_orderable-3\"],\"attempt\":[\"UNRESOLVED\",null,false],\"journal\":\"FAKE_ACK_LOST\",\"outcome\":3,\"receipts\":0,\"reservation\":[3,0,false]},\"holds\":10,\"native_minute_gets\":16,\"outcome\":\"first_unknown_no_continuation\",\"pending\":0,\"production\":false,\"receipt_rows\":2,\"second\":null,\"sibling_fake\":1,\"sibling_holding\":0,\"sibling_postfake_ms\":81.30075600000453,\"source_auth\":false,\"source_observations\":[{\"observed\":\"2026-12-24T09:38:02+09:00\",\"physical_rows\":10,\"rows\":\"ab2cd95986df5012f83263d8ca8453dec36408686c25232c5808f1e7765376e9\",\"shape\":\"orderable3\"},{\"observed\":\"2026-12-24T09:38:04+09:00\",\"physical_rows\":10,\"rows\":\"d72cd27c96a01abc8d305a9ee934a38a4aad42cb68da1c4ac6bb7c0c290fd01c\",\"shape\":\"unknown_first\"}],\"target_fake\":1,\"target_holding\":10,\"whole_ms\":1404.3227490000022}"
+      ]
+    },
+    {
+      "id": 165042779233,
+      "name": "actual-logical-final (5, prior_tamper)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "candidates": 8,
+        "case": "prior_tamper",
+        "economics": [
+          [
+            "SELL",
+            3,
+            "282.00000000"
+          ],
+          [
+            "SELL",
+            10,
+            "940.00000000"
+          ]
+        ],
+        "evidence_rows": 4,
+        "first": {
+          "ack": true,
+          "action": [
+            "PARTIALLY_SATISFIED",
+            10,
+            3,
+            7,
+            null
+          ],
+          "attempt": [
+            "FILLED",
+            3,
+            true
+          ],
+          "journal": "FAKE_ACK_LOST",
+          "outcome": 3,
+          "receipts": 2,
+          "reservation": [
+            3,
+            3,
+            true
+          ]
+        },
+        "holds": 5,
+        "native_minute_gets": 16,
+        "outcome": "KR_HARD_TARGET_PROOF_UNPROVEN",
+        "pending": 0,
+        "production": false,
+        "receipt_rows": 4,
+        "second": null,
+        "sibling_fake": 1,
+        "sibling_holding": 0,
+        "sibling_postfake_ms": 63.34715900000276,
+        "source_auth": false,
+        "source_observations": [
+          {
+            "observed": "2026-12-24T09:38:02+09:00",
+            "physical_rows": 5,
+            "rows": "17e26ff0634714afeb83c44f0263d41f69f4e8070967fa6730f82d7cab46a7b3",
+            "shape": "orderable3"
+          },
+          {
+            "observed": "2026-12-24T09:38:05+09:00",
+            "physical_rows": 5,
+            "rows": "3fee631d21849a5268d9ffc57b8dcf6cd3c12a3ee0d71f56ade927ef97fa8637",
+            "shape": "residual7"
+          }
+        ],
+        "target_fake": 1,
+        "target_holding": 7,
+        "whole_ms": 1445.3290609999954
+      },
+      "raw": [
+        "2027-01-02T11:52:36.3812239Z Ran 1 test in 1.820s",
+        "2027-01-02T11:52:36.3826321Z OK",
+        "2027-01-02T11:52:36.3830408Z KR_HARD_LOGICAL_FINAL {\"actual_orders\":0,\"candidates\":8,\"case\":\"prior_tamper\",\"economics\":[[\"SELL\",3,\"282.00000000\"],[\"SELL\",10,\"940.00000000\"]],\"evidence_rows\":4,\"first\":{\"ack\":true,\"action\":[\"PARTIALLY_SATISFIED\",10,3,7,null],\"attempt\":[\"FILLED\",3,true],\"journal\":\"FAKE_ACK_LOST\",\"outcome\":3,\"receipts\":2,\"reservation\":[3,3,true]},\"holds\":5,\"native_minute_gets\":16,\"outcome\":\"KR_HARD_TARGET_PROOF_UNPROVEN\",\"pending\":0,\"production\":false,\"receipt_rows\":4,\"second\":null,\"sibling_fake\":1,\"sibling_holding\":0,\"sibling_postfake_ms\":63.34715900000276,\"source_auth\":false,\"source_observations\":[{\"observed\":\"2026-12-24T09:38:02+09:00\",\"physical_rows\":5,\"rows\":\"17e26ff0634714afeb83c44f0263d41f69f4e8070967fa6730f82d7cab46a7b3\",\"shape\":\"orderable3\"},{\"observed\":\"2026-12-24T09:38:05+09:00\",\"physical_rows\":5,\"rows\":\"3fee631d21849a5268d9ffc57b8dcf6cd3c12a3ee0d71f56ade927ef97fa8637\",\"shape\":\"residual7\"}],\"target_fake\":1,\"target_holding\":7,\"whole_ms\":1445.3290609999954}"
+      ]
+    },
+    {
+      "id": 165042779254,
+      "name": "actual-logical-final (15, first_unknown)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "candidates": 8,
+        "case": "first_unknown",
+        "economics": [
+          [
+            "SELL",
+            10,
+            "940.00000000"
+          ]
+        ],
+        "evidence_rows": 2,
+        "first": {
+          "ack": false,
+          "action": [
+            "UNCERTAIN",
+            10,
+            null,
+            null,
+            "target-lower_orderable-3"
+          ],
+          "attempt": [
+            "UNRESOLVED",
+            null,
+            false
+          ],
+          "journal": "FAKE_ACK_LOST",
+          "outcome": 3,
+          "receipts": 0,
+          "reservation": [
+            3,
+            0,
+            false
+          ]
+        },
+        "holds": 15,
+        "native_minute_gets": 16,
+        "outcome": "first_unknown_no_continuation",
+        "pending": 0,
+        "production": false,
+        "receipt_rows": 2,
+        "second": null,
+        "sibling_fake": 1,
+        "sibling_holding": 0,
+        "sibling_postfake_ms": 66.03960500000028,
+        "source_auth": false,
+        "source_observations": [
+          {
+            "observed": "2026-12-24T09:38:02+09:00",
+            "physical_rows": 15,
+            "rows": "c215289636a88d64368d72902078f35d5986e351b0775941de2a14e2b83249f7",
+            "shape": "orderable3"
+          },
+          {
+            "observed": "2026-12-24T09:38:04+09:00",
+            "physical_rows": 15,
+            "rows": "9107a17be3182648978da3efe323149833cee8a1688e01858f1952702a2d7c07",
+            "shape": "unknown_first"
+          }
+        ],
+        "target_fake": 1,
+        "target_holding": 10,
+        "whole_ms": 1766.1869869999975
+      },
+      "raw": [
+        "2027-01-02T11:52:45.1731600Z Ran 1 test in 2.095s",
+        "2027-01-02T11:52:45.1731782Z OK",
+        "2027-01-02T11:52:45.1745760Z KR_HARD_LOGICAL_FINAL {\"actual_orders\":0,\"candidates\":8,\"case\":\"first_unknown\",\"economics\":[[\"SELL\",10,\"940.00000000\"]],\"evidence_rows\":2,\"first\":{\"ack\":false,\"action\":[\"UNCERTAIN\",10,null,null,\"target-lower_orderable-3\"],\"attempt\":[\"UNRESOLVED\",null,false],\"journal\":\"FAKE_ACK_LOST\",\"outcome\":3,\"receipts\":0,\"reservation\":[3,0,false]},\"holds\":15,\"native_minute_gets\":16,\"outcome\":\"first_unknown_no_continuation\",\"pending\":0,\"production\":false,\"receipt_rows\":2,\"second\":null,\"sibling_fake\":1,\"sibling_holding\":0,\"sibling_postfake_ms\":66.03960500000028,\"source_auth\":false,\"source_observations\":[{\"observed\":\"2026-12-24T09:38:02+09:00\",\"physical_rows\":15,\"rows\":\"c215289636a88d64368d72902078f35d5986e351b0775941de2a14e2b83249f7\",\"shape\":\"orderable3\"},{\"observed\":\"2026-12-24T09:38:04+09:00\",\"physical_rows\":15,\"rows\":\"9107a17be3182648978da3efe323149833cee8a1688e01858f1952702a2d7c07\",\"shape\":\"unknown_first\"}],\"target_fake\":1,\"target_holding\":10,\"whole_ms\":1766.1869869999975}"
+      ]
+    },
+    {
+      "id": 165042779267,
+      "name": "actual-logical-final (10, active_final)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "candidates": 8,
+        "case": "active_final",
+        "economics": [
+          [
+            "SELL",
+            3,
+            "282.00000000"
+          ],
+          [
+            "SELL",
+            10,
+            "940.00000000"
+          ]
+        ],
+        "evidence_rows": 4,
+        "first": {
+          "ack": true,
+          "action": [
+            "UNCERTAIN",
+            10,
+            null,
+            null,
+            "target-lower_orderable-4"
+          ],
+          "attempt": [
+            "FILLED",
+            3,
+            true
+          ],
+          "journal": "FAKE_ACK_LOST",
+          "outcome": 3,
+          "receipts": 2,
+          "reservation": [
+            3,
+            3,
+            true
+          ]
+        },
+        "holds": 10,
+        "native_minute_gets": 16,
+        "outcome": "active_final_no_transport_retained",
+        "pending": 0,
+        "production": false,
+        "receipt_rows": 4,
+        "second": {
+          "ack": false,
+          "action": [
+            "UNCERTAIN",
+            10,
+            null,
+            null,
+            "target-lower_orderable-4"
+          ],
+          "attempt": [
+            "UNRESOLVED",
+            null,
+            false
+          ],
+          "journal": "PROVEN_NO_TRANSPORT_BALANCE",
+          "outcome": 7,
+          "receipts": 0,
+          "reservation": [
+            7,
+            0,
+            false
+          ]
+        },
+        "sibling_fake": 1,
+        "sibling_holding": 0,
+        "sibling_postfake_ms": 68.10357399999134,
+        "source_auth": false,
+        "source_observations": [
+          {
+            "observed": "2026-12-24T09:38:02+09:00",
+            "physical_rows": 10,
+            "rows": "ab2cd95986df5012f83263d8ca8453dec36408686c25232c5808f1e7765376e9",
+            "shape": "orderable3"
+          },
+          {
+            "observed": "2026-12-24T09:38:05+09:00",
+            "physical_rows": 10,
+            "rows": "58b6a7e45ba6697ff0a7561e6b4d759b7e844b67b47e9a7ae40f264b2ff547ca",
+            "shape": "residual7"
+          },
+          {
+            "observed": "2026-12-24T09:38:06+09:00",
+            "physical_rows": 10,
+            "rows": "58b6a7e45ba6697ff0a7561e6b4d759b7e844b67b47e9a7ae40f264b2ff547ca",
+            "shape": "residual7"
+          }
+        ],
+        "target_fake": 1,
+        "target_holding": 7,
+        "whole_ms": 1669.2681619999944
+      },
+      "raw": [
+        "2027-01-02T11:52:42.5383634Z Ran 1 test in 1.944s",
+        "2027-01-02T11:52:42.5384115Z OK",
+        "2027-01-02T11:52:42.5408077Z KR_HARD_LOGICAL_FINAL {\"actual_orders\":0,\"candidates\":8,\"case\":\"active_final\",\"economics\":[[\"SELL\",3,\"282.00000000\"],[\"SELL\",10,\"940.00000000\"]],\"evidence_rows\":4,\"first\":{\"ack\":true,\"action\":[\"UNCERTAIN\",10,null,null,\"target-lower_orderable-4\"],\"attempt\":[\"FILLED\",3,true],\"journal\":\"FAKE_ACK_LOST\",\"outcome\":3,\"receipts\":2,\"reservation\":[3,3,true]},\"holds\":10,\"native_minute_gets\":16,\"outcome\":\"active_final_no_transport_retained\",\"pending\":0,\"production\":false,\"receipt_rows\":4,\"second\":{\"ack\":false,\"action\":[\"UNCERTAIN\",10,null,null,\"target-lower_orderable-4\"],\"attempt\":[\"UNRESOLVED\",null,false],\"journal\":\"PROVEN_NO_TRANSPORT_BALANCE\",\"outcome\":7,\"receipts\":0,\"reservation\":[7,0,false]},\"sibling_fake\":1,\"sibling_holding\":0,\"sibling_postfake_ms\":68.10357399999134,\"source_auth\":false,\"source_observations\":[{\"observed\":\"2026-12-24T09:38:02+09:00\",\"physical_rows\":10,\"rows\":\"ab2cd95986df5012f83263d8ca8453dec36408686c25232c5808f1e7765376e9\",\"shape\":\"orderable3\"},{\"observed\":\"2026-12-24T09:38:05+09:00\",\"physical_rows\":10,\"rows\":\"58b6a7e45ba6697ff0a7561e6b4d759b7e844b67b47e9a7ae40f264b2ff547ca\",\"shape\":\"residual7\"},{\"observed\":\"2026-12-24T09:38:06+09:00\",\"physical_rows\":10,\"rows\":\"58b6a7e45ba6697ff0a7561e6b4d759b7e844b67b47e9a7ae40f264b2ff547ca\",\"shape\":\"residual7\"}],\"target_fake\":1,\"target_holding\":7,\"whole_ms\":1669.2681619999944}"
+      ]
+    },
+    {
+      "id": 165042779273,
+      "name": "actual-logical-final (10, lower_residual)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "candidates": 8,
+        "case": "lower_residual",
+        "economics": [
+          [
+            "SELL",
+            3,
+            "282.00000000"
+          ],
+          [
+            "SELL",
+            10,
+            "940.00000000"
+          ]
+        ],
+        "evidence_rows": 4,
+        "first": {
+          "ack": true,
+          "action": [
+            "PARTIALLY_SATISFIED",
+            10,
+            3,
+            7,
+            null
+          ],
+          "attempt": [
+            "FILLED",
+            3,
+            true
+          ],
+          "journal": "FAKE_ACK_LOST",
+          "outcome": 3,
+          "receipts": 2,
+          "reservation": [
+            3,
+            3,
+            true
+          ]
+        },
+        "holds": 10,
+        "native_minute_gets": 16,
+        "outcome": "KR_HARD_TARGET_CONTINUATION_UNPROVEN",
+        "pending": 0,
+        "production": false,
+        "receipt_rows": 4,
+        "second": null,
+        "sibling_fake": 1,
+        "sibling_holding": 0,
+        "sibling_postfake_ms": 93.34767999999372,
+        "source_auth": false,
+        "source_observations": [
+          {
+            "observed": "2026-12-24T09:38:02+09:00",
+            "physical_rows": 10,
+            "rows": "ab2cd95986df5012f83263d8ca8453dec36408686c25232c5808f1e7765376e9",
+            "shape": "orderable3"
+          },
+          {
+            "observed": "2026-12-24T09:38:05+09:00",
+            "physical_rows": 10,
+            "rows": "dd00249fdbbadf0a0ea19205b2706773190bd116930d5a236842ed2453bd5ab2",
+            "shape": "residual3"
+          }
+        ],
+        "target_fake": 1,
+        "target_holding": 7,
+        "whole_ms": 2127.229818999993
+      },
+      "raw": [
+        "2027-01-02T11:52:55.9404602Z KR_HARD_LOGICAL_FINAL {\"actual_orders\":0,\"candidates\":8,\"case\":\"lower_residual\",\"economics\":[[\"SELL\",3,\"282.00000000\"],[\"SELL\",10,\"940.00000000\"]],\"evidence_rows\":4,\"first\":{\"ack\":true,\"action\":[\"PARTIALLY_SATISFIED\",10,3,7,null],\"attempt\":[\"FILLED\",3,true],\"journal\":\"FAKE_ACK_LOST\",\"outcome\":3,\"receipts\":2,\"reservation\":[3,3,true]},\"holds\":10,\"native_minute_gets\":16,\"outcome\":\"KR_HARD_TARGET_CONTINUATION_UNPROVEN\",\"pending\":0,\"production\":false,\"receipt_rows\":4,\"second\":null,\"sibling_fake\":1,\"sibling_holding\":0,\"sibling_postfake_ms\":93.34767999999372,\"source_auth\":false,\"source_observations\":[{\"observed\":\"2026-12-24T09:38:02+09:00\",\"physical_rows\":10,\"rows\":\"ab2cd95986df5012f83263d8ca8453dec36408686c25232c5808f1e7765376e9\",\"shape\":\"orderable3\"},{\"observed\":\"2026-12-24T09:38:05+09:00\",\"physical_rows\":10,\"rows\":\"dd00249fdbbadf0a0ea19205b2706773190bd116930d5a236842ed2453bd5ab2\",\"shape\":\"residual3\"}],\"target_fake\":1,\"target_holding\":7,\"whole_ms\":2127.229818999993}",
+        "2027-01-02T11:52:55.9428778Z Ran 1 test in 2.557s",
+        "2027-01-02T11:52:55.9429612Z OK"
+      ]
+    },
+    {
+      "id": 165042779276,
+      "name": "actual-logical-final (10, late_prior_conflict)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "candidates": 8,
+        "case": "late_prior_conflict",
+        "economics": [
+          [
+            "SELL",
+            3,
+            "282.00000000"
+          ],
+          [
+            "SELL",
+            10,
+            "940.00000000"
+          ]
+        ],
+        "evidence_rows": 4,
+        "first": {
+          "ack": true,
+          "action": [
+            "IN_FLIGHT",
+            10,
+            3,
+            7,
+            "target-lower_orderable-4"
+          ],
+          "attempt": [
+            "FILLED",
+            3,
+            true
+          ],
+          "journal": "FAKE_ACK_LOST",
+          "outcome": 3,
+          "receipts": 3,
+          "reservation": [
+            3,
+            3,
+            true
+          ]
+        },
+        "holds": 10,
+        "native_minute_gets": 16,
+        "outcome": "CONFLICTING_CONFIRMED_EXECUTION_PRICE / later_second_PENDING",
+        "pending": 2,
+        "production": false,
+        "receipt_rows": 6,
+        "second": {
+          "ack": true,
+          "action": [
+            "IN_FLIGHT",
+            10,
+            3,
+            7,
+            "target-lower_orderable-4"
+          ],
+          "attempt": [
+            "ACKED",
+            0,
+            true
+          ],
+          "journal": "FAKE_ACK_LOST",
+          "outcome": 7,
+          "receipts": 1,
+          "reservation": [
+            7,
+            0,
+            false
+          ]
+        },
+        "sibling_fake": 1,
+        "sibling_holding": 0,
+        "sibling_postfake_ms": 115.36416399999894,
+        "source_auth": false,
+        "source_observations": [
+          {
+            "observed": "2026-12-24T09:38:02+09:00",
+            "physical_rows": 10,
+            "rows": "ab2cd95986df5012f83263d8ca8453dec36408686c25232c5808f1e7765376e9",
+            "shape": "orderable3"
+          },
+          {
+            "observed": "2026-12-24T09:38:05+09:00",
+            "physical_rows": 10,
+            "rows": "58b6a7e45ba6697ff0a7561e6b4d759b7e844b67b47e9a7ae40f264b2ff547ca",
+            "shape": "residual7"
+          }
+        ],
+        "target_fake": 2,
+        "target_holding": 7,
+        "whole_ms": 2637.3352340000056
+      },
+      "raw": [
+        "2027-01-02T11:52:54.1098748Z KR_HARD_LOGICAL_FINAL {\"actual_orders\":0,\"candidates\":8,\"case\":\"late_prior_conflict\",\"economics\":[[\"SELL\",3,\"282.00000000\"],[\"SELL\",10,\"940.00000000\"]],\"evidence_rows\":4,\"first\":{\"ack\":true,\"action\":[\"IN_FLIGHT\",10,3,7,\"target-lower_orderable-4\"],\"attempt\":[\"FILLED\",3,true],\"journal\":\"FAKE_ACK_LOST\",\"outcome\":3,\"receipts\":3,\"reservation\":[3,3,true]},\"holds\":10,\"native_minute_gets\":16,\"outcome\":\"CONFLICTING_CONFIRMED_EXECUTION_PRICE / later_second_PENDING\",\"pending\":2,\"production\":false,\"receipt_rows\":6,\"second\":{\"ack\":true,\"action\":[\"IN_FLIGHT\",10,3,7,\"target-lower_orderable-4\"],\"attempt\":[\"ACKED\",0,true],\"journal\":\"FAKE_ACK_LOST\",\"outcome\":7,\"receipts\":1,\"reservation\":[7,0,false]},\"sibling_fake\":1,\"sibling_holding\":0,\"sibling_postfake_ms\":115.36416399999894,\"source_auth\":false,\"source_observations\":[{\"observed\":\"2026-12-24T09:38:02+09:00\",\"physical_rows\":10,\"rows\":\"ab2cd95986df5012f83263d8ca8453dec36408686c25232c5808f1e7765376e9\",\"shape\":\"orderable3\"},{\"observed\":\"2026-12-24T09:38:05+09:00\",\"physical_rows\":10,\"rows\":\"58b6a7e45ba6697ff0a7561e6b4d759b7e844b67b47e9a7ae40f264b2ff547ca\",\"shape\":\"residual7\"}],\"target_fake\":2,\"target_holding\":7,\"whole_ms\":2637.3352340000056}",
+        "2027-01-02T11:52:54.1110301Z Ran 1 test in 3.058s",
+        "2027-01-02T11:52:54.1111237Z OK"
+      ]
+    },
+    {
+      "id": 165042779286,
+      "name": "actual-logical-final (10, prior_tamper)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "candidates": 8,
+        "case": "prior_tamper",
+        "economics": [
+          [
+            "SELL",
+            3,
+            "282.00000000"
+          ],
+          [
+            "SELL",
+            10,
+            "940.00000000"
+          ]
+        ],
+        "evidence_rows": 4,
+        "first": {
+          "ack": true,
+          "action": [
+            "PARTIALLY_SATISFIED",
+            10,
+            3,
+            7,
+            null
+          ],
+          "attempt": [
+            "FILLED",
+            3,
+            true
+          ],
+          "journal": "FAKE_ACK_LOST",
+          "outcome": 3,
+          "receipts": 2,
+          "reservation": [
+            3,
+            3,
+            true
+          ]
+        },
+        "holds": 10,
+        "native_minute_gets": 16,
+        "outcome": "KR_HARD_TARGET_PROOF_UNPROVEN",
+        "pending": 0,
+        "production": false,
+        "receipt_rows": 4,
+        "second": null,
+        "sibling_fake": 1,
+        "sibling_holding": 0,
+        "sibling_postfake_ms": 132.1856739999987,
+        "source_auth": false,
+        "source_observations": [
+          {
+            "observed": "2026-12-24T09:38:02+09:00",
+            "physical_rows": 10,
+            "rows": "ab2cd95986df5012f83263d8ca8453dec36408686c25232c5808f1e7765376e9",
+            "shape": "orderable3"
+          },
+          {
+            "observed": "2026-12-24T09:38:05+09:00",
+            "physical_rows": 10,
+            "rows": "58b6a7e45ba6697ff0a7561e6b4d759b7e844b67b47e9a7ae40f264b2ff547ca",
+            "shape": "residual7"
+          }
+        ],
+        "target_fake": 1,
+        "target_holding": 7,
+        "whole_ms": 1930.9297300000026
+      },
+      "raw": [
+        "2027-01-02T11:52:51.6594168Z Ran 1 test in 2.317s",
+        "2027-01-02T11:52:51.6594667Z OK",
+        "2027-01-02T11:52:51.6617436Z KR_HARD_LOGICAL_FINAL {\"actual_orders\":0,\"candidates\":8,\"case\":\"prior_tamper\",\"economics\":[[\"SELL\",3,\"282.00000000\"],[\"SELL\",10,\"940.00000000\"]],\"evidence_rows\":4,\"first\":{\"ack\":true,\"action\":[\"PARTIALLY_SATISFIED\",10,3,7,null],\"attempt\":[\"FILLED\",3,true],\"journal\":\"FAKE_ACK_LOST\",\"outcome\":3,\"receipts\":2,\"reservation\":[3,3,true]},\"holds\":10,\"native_minute_gets\":16,\"outcome\":\"KR_HARD_TARGET_PROOF_UNPROVEN\",\"pending\":0,\"production\":false,\"receipt_rows\":4,\"second\":null,\"sibling_fake\":1,\"sibling_holding\":0,\"sibling_postfake_ms\":132.1856739999987,\"source_auth\":false,\"source_observations\":[{\"observed\":\"2026-12-24T09:38:02+09:00\",\"physical_rows\":10,\"rows\":\"ab2cd95986df5012f83263d8ca8453dec36408686c25232c5808f1e7765376e9\",\"shape\":\"orderable3\"},{\"observed\":\"2026-12-24T09:38:05+09:00\",\"physical_rows\":10,\"rows\":\"58b6a7e45ba6697ff0a7561e6b4d759b7e844b67b47e9a7ae40f264b2ff547ca\",\"shape\":\"residual7\"}],\"target_fake\":1,\"target_holding\":7,\"whole_ms\":1930.9297300000026}"
+      ]
+    },
+    {
+      "id": 165042779287,
+      "name": "actual-logical-final (15, prior_tamper)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "candidates": 8,
+        "case": "prior_tamper",
+        "economics": [
+          [
+            "SELL",
+            3,
+            "282.00000000"
+          ],
+          [
+            "SELL",
+            10,
+            "940.00000000"
+          ]
+        ],
+        "evidence_rows": 4,
+        "first": {
+          "ack": true,
+          "action": [
+            "PARTIALLY_SATISFIED",
+            10,
+            3,
+            7,
+            null
+          ],
+          "attempt": [
+            "FILLED",
+            3,
+            true
+          ],
+          "journal": "FAKE_ACK_LOST",
+          "outcome": 3,
+          "receipts": 2,
+          "reservation": [
+            3,
+            3,
+            true
+          ]
+        },
+        "holds": 15,
+        "native_minute_gets": 16,
+        "outcome": "KR_HARD_TARGET_PROOF_UNPROVEN",
+        "pending": 0,
+        "production": false,
+        "receipt_rows": 4,
+        "second": null,
+        "sibling_fake": 1,
+        "sibling_holding": 0,
+        "sibling_postfake_ms": 49.612202000048455,
+        "source_auth": false,
+        "source_observations": [
+          {
+            "observed": "2026-12-24T09:38:02+09:00",
+            "physical_rows": 15,
+            "rows": "c215289636a88d64368d72902078f35d5986e351b0775941de2a14e2b83249f7",
+            "shape": "orderable3"
+          },
+          {
+            "observed": "2026-12-24T09:38:05+09:00",
+            "physical_rows": 15,
+            "rows": "ae41820e6d9373385e97fb13542fa1b5f7174489fba99e86e18e02fc35e72292",
+            "shape": "residual7"
+          }
+        ],
+        "target_fake": 1,
+        "target_holding": 7,
+        "whole_ms": 1825.643465999974
+      },
+      "raw": [
+        "2027-01-02T11:52:40.0659737Z KR_HARD_LOGICAL_FINAL {\"actual_orders\":0,\"candidates\":8,\"case\":\"prior_tamper\",\"economics\":[[\"SELL\",3,\"282.00000000\"],[\"SELL\",10,\"940.00000000\"]],\"evidence_rows\":4,\"first\":{\"ack\":true,\"action\":[\"PARTIALLY_SATISFIED\",10,3,7,null],\"attempt\":[\"FILLED\",3,true],\"journal\":\"FAKE_ACK_LOST\",\"outcome\":3,\"receipts\":2,\"reservation\":[3,3,true]},\"holds\":15,\"native_minute_gets\":16,\"outcome\":\"KR_HARD_TARGET_PROOF_UNPROVEN\",\"pending\":0,\"production\":false,\"receipt_rows\":4,\"second\":null,\"sibling_fake\":1,\"sibling_holding\":0,\"sibling_postfake_ms\":49.612202000048455,\"source_auth\":false,\"source_observations\":[{\"observed\":\"2026-12-24T09:38:02+09:00\",\"physical_rows\":15,\"rows\":\"c215289636a88d64368d72902078f35d5986e351b0775941de2a14e2b83249f7\",\"shape\":\"orderable3\"},{\"observed\":\"2026-12-24T09:38:05+09:00\",\"physical_rows\":15,\"rows\":\"ae41820e6d9373385e97fb13542fa1b5f7174489fba99e86e18e02fc35e72292\",\"shape\":\"residual7\"}],\"target_fake\":1,\"target_holding\":7,\"whole_ms\":1825.643465999974}",
+        "2027-01-02T11:52:40.0663072Z Ran 1 test in 2.103s",
+        "2027-01-02T11:52:40.0663286Z OK"
+      ]
+    },
+    {
+      "id": 165042779296,
+      "name": "actual-logical-final (15, projection_faults)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "candidates": 8,
+        "case": "projection_faults",
+        "economics": [
+          [
+            "SELL",
+            3,
+            "282.00000000"
+          ],
+          [
+            "SELL",
+            7,
+            "658.00000000"
+          ],
+          [
+            "SELL",
+            10,
+            "940.00000000"
+          ]
+        ],
+        "evidence_rows": 6,
+        "first": {
+          "ack": true,
+          "action": [
+            "SATISFIED",
+            10,
+            10,
+            0,
+            null
+          ],
+          "attempt": [
+            "FILLED",
+            3,
+            true
+          ],
+          "journal": "FAKE_ACK_LOST",
+          "outcome": 3,
+          "receipts": 2,
+          "reservation": [
+            3,
+            3,
+            true
+          ]
+        },
+        "holds": 15,
+        "native_minute_gets": 16,
+        "outcome": "both_exact_legs_settled_with_insertion_replay_race_faults",
+        "pending": 0,
+        "production": false,
+        "receipt_rows": 6,
+        "second": {
+          "ack": true,
+          "action": [
+            "SATISFIED",
+            10,
+            10,
+            0,
+            null
+          ],
+          "attempt": [
+            "FILLED",
+            7,
+            true
+          ],
+          "journal": "FAKE_ACK_LOST",
+          "outcome": 7,
+          "receipts": 2,
+          "reservation": [
+            7,
+            7,
+            true
+          ]
+        },
+        "sibling_fake": 1,
+        "sibling_holding": 0,
+        "sibling_postfake_ms": 109.76059500001156,
+        "source_auth": false,
+        "source_observations": [
+          {
+            "observed": "2026-12-24T09:38:02+09:00",
+            "physical_rows": 15,
+            "rows": "c215289636a88d64368d72902078f35d5986e351b0775941de2a14e2b83249f7",
+            "shape": "orderable3"
+          },
+          {
+            "observed": "2026-12-24T09:38:05+09:00",
+            "physical_rows": 15,
+            "rows": "ae41820e6d9373385e97fb13542fa1b5f7174489fba99e86e18e02fc35e72292",
+            "shape": "residual7"
+          }
+        ],
+        "target_fake": 2,
+        "target_holding": 0,
+        "whole_ms": 2716.4735310000196
+      },
+      "raw": [
+        "2027-01-02T11:52:46.5339033Z Ran 1 test in 3.049s",
+        "2027-01-02T11:52:46.5339807Z OK",
+        "2027-01-02T11:52:46.5346219Z KR_HARD_LOGICAL_FINAL {\"actual_orders\":0,\"candidates\":8,\"case\":\"projection_faults\",\"economics\":[[\"SELL\",3,\"282.00000000\"],[\"SELL\",7,\"658.00000000\"],[\"SELL\",10,\"940.00000000\"]],\"evidence_rows\":6,\"first\":{\"ack\":true,\"action\":[\"SATISFIED\",10,10,0,null],\"attempt\":[\"FILLED\",3,true],\"journal\":\"FAKE_ACK_LOST\",\"outcome\":3,\"receipts\":2,\"reservation\":[3,3,true]},\"holds\":15,\"native_minute_gets\":16,\"outcome\":\"both_exact_legs_settled_with_insertion_replay_race_faults\",\"pending\":0,\"production\":false,\"receipt_rows\":6,\"second\":{\"ack\":true,\"action\":[\"SATISFIED\",10,10,0,null],\"attempt\":[\"FILLED\",7,true],\"journal\":\"FAKE_ACK_LOST\",\"outcome\":7,\"receipts\":2,\"reservation\":[7,7,true]},\"sibling_fake\":1,\"sibling_holding\":0,\"sibling_postfake_ms\":109.76059500001156,\"source_auth\":false,\"source_observations\":[{\"observed\":\"2026-12-24T09:38:02+09:00\",\"physical_rows\":15,\"rows\":\"c215289636a88d64368d72902078f35d5986e351b0775941de2a14e2b83249f7\",\"shape\":\"orderable3\"},{\"observed\":\"2026-12-24T09:38:05+09:00\",\"physical_rows\":15,\"rows\":\"ae41820e6d9373385e97fb13542fa1b5f7174489fba99e86e18e02fc35e72292\",\"shape\":\"residual7\"}],\"target_fake\":2,\"target_holding\":0,\"whole_ms\":2716.4735310000196}"
+      ]
+    },
+    {
+      "id": 165042779301,
+      "name": "actual-logical-final (5, active_final)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "candidates": 8,
+        "case": "active_final",
+        "economics": [
+          [
+            "SELL",
+            3,
+            "282.00000000"
+          ],
+          [
+            "SELL",
+            10,
+            "940.00000000"
+          ]
+        ],
+        "evidence_rows": 4,
+        "first": {
+          "ack": true,
+          "action": [
+            "UNCERTAIN",
+            10,
+            null,
+            null,
+            "target-lower_orderable-4"
+          ],
+          "attempt": [
+            "FILLED",
+            3,
+            true
+          ],
+          "journal": "FAKE_ACK_LOST",
+          "outcome": 3,
+          "receipts": 2,
+          "reservation": [
+            3,
+            3,
+            true
+          ]
+        },
+        "holds": 5,
+        "native_minute_gets": 16,
+        "outcome": "active_final_no_transport_retained",
+        "pending": 0,
+        "production": false,
+        "receipt_rows": 4,
+        "second": {
+          "ack": false,
+          "action": [
+            "UNCERTAIN",
+            10,
+            null,
+            null,
+            "target-lower_orderable-4"
+          ],
+          "attempt": [
+            "UNRESOLVED",
+            null,
+            false
+          ],
+          "journal": "PROVEN_NO_TRANSPORT_BALANCE",
+          "outcome": 7,
+          "receipts": 0,
+          "reservation": [
+            7,
+            0,
+            false
+          ]
+        },
+        "sibling_fake": 1,
+        "sibling_holding": 0,
+        "sibling_postfake_ms": 132.21714799999518,
+        "source_auth": false,
+        "source_observations": [
+          {
+            "observed": "2026-12-24T09:38:02+09:00",
+            "physical_rows": 5,
+            "rows": "17e26ff0634714afeb83c44f0263d41f69f4e8070967fa6730f82d7cab46a7b3",
+            "shape": "orderable3"
+          },
+          {
+            "observed": "2026-12-24T09:38:05+09:00",
+            "physical_rows": 5,
+            "rows": "3fee631d21849a5268d9ffc57b8dcf6cd3c12a3ee0d71f56ade927ef97fa8637",
+            "shape": "residual7"
+          },
+          {
+            "observed": "2026-12-24T09:38:06+09:00",
+            "physical_rows": 5,
+            "rows": "3fee631d21849a5268d9ffc57b8dcf6cd3c12a3ee0d71f56ade927ef97fa8637",
+            "shape": "residual7"
+          }
+        ],
+        "target_fake": 1,
+        "target_holding": 7,
+        "whole_ms": 1556.0082899999657
+      },
+      "raw": [
+        "2027-01-02T11:52:57.2768691Z Ran 1 test in 1.790s",
+        "2027-01-02T11:52:57.2769078Z OK",
+        "2027-01-02T11:52:57.2803171Z KR_HARD_LOGICAL_FINAL {\"actual_orders\":0,\"candidates\":8,\"case\":\"active_final\",\"economics\":[[\"SELL\",3,\"282.00000000\"],[\"SELL\",10,\"940.00000000\"]],\"evidence_rows\":4,\"first\":{\"ack\":true,\"action\":[\"UNCERTAIN\",10,null,null,\"target-lower_orderable-4\"],\"attempt\":[\"FILLED\",3,true],\"journal\":\"FAKE_ACK_LOST\",\"outcome\":3,\"receipts\":2,\"reservation\":[3,3,true]},\"holds\":5,\"native_minute_gets\":16,\"outcome\":\"active_final_no_transport_retained\",\"pending\":0,\"production\":false,\"receipt_rows\":4,\"second\":{\"ack\":false,\"action\":[\"UNCERTAIN\",10,null,null,\"target-lower_orderable-4\"],\"attempt\":[\"UNRESOLVED\",null,false],\"journal\":\"PROVEN_NO_TRANSPORT_BALANCE\",\"outcome\":7,\"receipts\":0,\"reservation\":[7,0,false]},\"sibling_fake\":1,\"sibling_holding\":0,\"sibling_postfake_ms\":132.21714799999518,\"source_auth\":false,\"source_observations\":[{\"observed\":\"2026-12-24T09:38:02+09:00\",\"physical_rows\":5,\"rows\":\"17e26ff0634714afeb83c44f0263d41f69f4e8070967fa6730f82d7cab46a7b3\",\"shape\":\"orderable3\"},{\"observed\":\"2026-12-24T09:38:05+09:00\",\"physical_rows\":5,\"rows\":\"3fee631d21849a5268d9ffc57b8dcf6cd3c12a3ee0d71f56ade927ef97fa8637\",\"shape\":\"residual7\"},{\"observed\":\"2026-12-24T09:38:06+09:00\",\"physical_rows\":5,\"rows\":\"3fee631d21849a5268d9ffc57b8dcf6cd3c12a3ee0d71f56ade927ef97fa8637\",\"shape\":\"residual7\"}],\"target_fake\":1,\"target_holding\":7,\"whole_ms\":1556.0082899999657}"
+      ]
+    },
+    {
+      "id": 165042779302,
+      "name": "actual-logical-final (5, normal)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "candidates": 8,
+        "case": "normal",
+        "economics": [
+          [
+            "SELL",
+            3,
+            "282.00000000"
+          ],
+          [
+            "SELL",
+            7,
+            "658.00000000"
+          ],
+          [
+            "SELL",
+            10,
+            "940.00000000"
+          ]
+        ],
+        "evidence_rows": 6,
+        "first": {
+          "ack": true,
+          "action": [
+            "SATISFIED",
+            10,
+            10,
+            0,
+            null
+          ],
+          "attempt": [
+            "FILLED",
+            3,
+            true
+          ],
+          "journal": "FAKE_ACK_LOST",
+          "outcome": 3,
+          "receipts": 2,
+          "reservation": [
+            3,
+            3,
+            true
+          ]
+        },
+        "holds": 5,
+        "native_minute_gets": 16,
+        "outcome": "both_exact_legs_settled",
+        "pending": 0,
+        "production": false,
+        "receipt_rows": 6,
+        "second": {
+          "ack": true,
+          "action": [
+            "SATISFIED",
+            10,
+            10,
+            0,
+            null
+          ],
+          "attempt": [
+            "FILLED",
+            7,
+            true
+          ],
+          "journal": "FAKE_ACK_LOST",
+          "outcome": 7,
+          "receipts": 2,
+          "reservation": [
+            7,
+            7,
+            true
+          ]
+        },
+        "sibling_fake": 1,
+        "sibling_holding": 0,
+        "sibling_postfake_ms": 117.15999499999441,
+        "source_auth": false,
+        "source_observations": [
+          {
+            "observed": "2026-12-24T09:38:02+09:00",
+            "physical_rows": 5,
+            "rows": "17e26ff0634714afeb83c44f0263d41f69f4e8070967fa6730f82d7cab46a7b3",
+            "shape": "orderable3"
+          },
+          {
+            "observed": "2026-12-24T09:38:05+09:00",
+            "physical_rows": 5,
+            "rows": "3fee631d21849a5268d9ffc57b8dcf6cd3c12a3ee0d71f56ade927ef97fa8637",
+            "shape": "residual7"
+          }
+        ],
+        "target_fake": 2,
+        "target_holding": 0,
+        "whole_ms": 2071.1112500000013
+      },
+      "raw": [
+        "2027-01-02T11:52:47.1262702Z KR_HARD_LOGICAL_FINAL {\"actual_orders\":0,\"candidates\":8,\"case\":\"normal\",\"economics\":[[\"SELL\",3,\"282.00000000\"],[\"SELL\",7,\"658.00000000\"],[\"SELL\",10,\"940.00000000\"]],\"evidence_rows\":6,\"first\":{\"ack\":true,\"action\":[\"SATISFIED\",10,10,0,null],\"attempt\":[\"FILLED\",3,true],\"journal\":\"FAKE_ACK_LOST\",\"outcome\":3,\"receipts\":2,\"reservation\":[3,3,true]},\"holds\":5,\"native_minute_gets\":16,\"outcome\":\"both_exact_legs_settled\",\"pending\":0,\"production\":false,\"receipt_rows\":6,\"second\":{\"ack\":true,\"action\":[\"SATISFIED\",10,10,0,null],\"attempt\":[\"FILLED\",7,true],\"journal\":\"FAKE_ACK_LOST\",\"outcome\":7,\"receipts\":2,\"reservation\":[7,7,true]},\"sibling_fake\":1,\"sibling_holding\":0,\"sibling_postfake_ms\":117.15999499999441,\"source_auth\":false,\"source_observations\":[{\"observed\":\"2026-12-24T09:38:02+09:00\",\"physical_rows\":5,\"rows\":\"17e26ff0634714afeb83c44f0263d41f69f4e8070967fa6730f82d7cab46a7b3\",\"shape\":\"orderable3\"},{\"observed\":\"2026-12-24T09:38:05+09:00\",\"physical_rows\":5,\"rows\":\"3fee631d21849a5268d9ffc57b8dcf6cd3c12a3ee0d71f56ade927ef97fa8637\",\"shape\":\"residual7\"}],\"target_fake\":2,\"target_holding\":0,\"whole_ms\":2071.1112500000013}",
+        "2027-01-02T11:52:47.1285458Z Ran 1 test in 2.450s",
+        "2027-01-02T11:52:47.1285646Z OK"
+      ]
+    },
+    {
+      "id": 165042779307,
+      "name": "actual-logical-final (5, late_prior_conflict)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "candidates": 8,
+        "case": "late_prior_conflict",
+        "economics": [
+          [
+            "SELL",
+            3,
+            "282.00000000"
+          ],
+          [
+            "SELL",
+            10,
+            "940.00000000"
+          ]
+        ],
+        "evidence_rows": 4,
+        "first": {
+          "ack": true,
+          "action": [
+            "IN_FLIGHT",
+            10,
+            3,
+            7,
+            "target-lower_orderable-4"
+          ],
+          "attempt": [
+            "FILLED",
+            3,
+            true
+          ],
+          "journal": "FAKE_ACK_LOST",
+          "outcome": 3,
+          "receipts": 3,
+          "reservation": [
+            3,
+            3,
+            true
+          ]
+        },
+        "holds": 5,
+        "native_minute_gets": 16,
+        "outcome": "CONFLICTING_CONFIRMED_EXECUTION_PRICE / later_second_PENDING",
+        "pending": 2,
+        "production": false,
+        "receipt_rows": 6,
+        "second": {
+          "ack": true,
+          "action": [
+            "IN_FLIGHT",
+            10,
+            3,
+            7,
+            "target-lower_orderable-4"
+          ],
+          "attempt": [
+            "ACKED",
+            0,
+            true
+          ],
+          "journal": "FAKE_ACK_LOST",
+          "outcome": 7,
+          "receipts": 1,
+          "reservation": [
+            7,
+            0,
+            false
+          ]
+        },
+        "sibling_fake": 1,
+        "sibling_holding": 0,
+        "sibling_postfake_ms": 71.30015399999934,
+        "source_auth": false,
+        "source_observations": [
+          {
+            "observed": "2026-12-24T09:38:02+09:00",
+            "physical_rows": 5,
+            "rows": "17e26ff0634714afeb83c44f0263d41f69f4e8070967fa6730f82d7cab46a7b3",
+            "shape": "orderable3"
+          },
+          {
+            "observed": "2026-12-24T09:38:05+09:00",
+            "physical_rows": 5,
+            "rows": "3fee631d21849a5268d9ffc57b8dcf6cd3c12a3ee0d71f56ade927ef97fa8637",
+            "shape": "residual7"
+          }
+        ],
+        "target_fake": 2,
+        "target_holding": 7,
+        "whole_ms": 1859.6904049999948
+      },
+      "raw": [
+        "2027-01-02T11:54:06.1740336Z KR_HARD_LOGICAL_FINAL {\"actual_orders\":0,\"candidates\":8,\"case\":\"late_prior_conflict\",\"economics\":[[\"SELL\",3,\"282.00000000\"],[\"SELL\",10,\"940.00000000\"]],\"evidence_rows\":4,\"first\":{\"ack\":true,\"action\":[\"IN_FLIGHT\",10,3,7,\"target-lower_orderable-4\"],\"attempt\":[\"FILLED\",3,true],\"journal\":\"FAKE_ACK_LOST\",\"outcome\":3,\"receipts\":3,\"reservation\":[3,3,true]},\"holds\":5,\"native_minute_gets\":16,\"outcome\":\"CONFLICTING_CONFIRMED_EXECUTION_PRICE / later_second_PENDING\",\"pending\":2,\"production\":false,\"receipt_rows\":6,\"second\":{\"ack\":true,\"action\":[\"IN_FLIGHT\",10,3,7,\"target-lower_orderable-4\"],\"attempt\":[\"ACKED\",0,true],\"journal\":\"FAKE_ACK_LOST\",\"outcome\":7,\"receipts\":1,\"reservation\":[7,0,false]},\"sibling_fake\":1,\"sibling_holding\":0,\"sibling_postfake_ms\":71.30015399999934,\"source_auth\":false,\"source_observations\":[{\"observed\":\"2026-12-24T09:38:02+09:00\",\"physical_rows\":5,\"rows\":\"17e26ff0634714afeb83c44f0263d41f69f4e8070967fa6730f82d7cab46a7b3\",\"shape\":\"orderable3\"},{\"observed\":\"2026-12-24T09:38:05+09:00\",\"physical_rows\":5,\"rows\":\"3fee631d21849a5268d9ffc57b8dcf6cd3c12a3ee0d71f56ade927ef97fa8637\",\"shape\":\"residual7\"}],\"target_fake\":2,\"target_holding\":7,\"whole_ms\":1859.6904049999948}",
+        "2027-01-02T11:54:06.1748007Z Ran 1 test in 2.246s",
+        "2027-01-02T11:54:06.1748280Z OK"
+      ]
+    },
+    {
+      "id": 165042779317,
+      "name": "actual-logical-final (10, projection_faults)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "candidates": 8,
+        "case": "projection_faults",
+        "economics": [
+          [
+            "SELL",
+            3,
+            "282.00000000"
+          ],
+          [
+            "SELL",
+            7,
+            "658.00000000"
+          ],
+          [
+            "SELL",
+            10,
+            "940.00000000"
+          ]
+        ],
+        "evidence_rows": 6,
+        "first": {
+          "ack": true,
+          "action": [
+            "SATISFIED",
+            10,
+            10,
+            0,
+            null
+          ],
+          "attempt": [
+            "FILLED",
+            3,
+            true
+          ],
+          "journal": "FAKE_ACK_LOST",
+          "outcome": 3,
+          "receipts": 2,
+          "reservation": [
+            3,
+            3,
+            true
+          ]
+        },
+        "holds": 10,
+        "native_minute_gets": 16,
+        "outcome": "both_exact_legs_settled_with_insertion_replay_race_faults",
+        "pending": 0,
+        "production": false,
+        "receipt_rows": 6,
+        "second": {
+          "ack": true,
+          "action": [
+            "SATISFIED",
+            10,
+            10,
+            0,
+            null
+          ],
+          "attempt": [
+            "FILLED",
+            7,
+            true
+          ],
+          "journal": "FAKE_ACK_LOST",
+          "outcome": 7,
+          "receipts": 2,
+          "reservation": [
+            7,
+            7,
+            true
+          ]
+        },
+        "sibling_fake": 1,
+        "sibling_holding": 0,
+        "sibling_postfake_ms": 69.78990999999723,
+        "source_auth": false,
+        "source_observations": [
+          {
+            "observed": "2026-12-24T09:38:02+09:00",
+            "physical_rows": 10,
+            "rows": "ab2cd95986df5012f83263d8ca8453dec36408686c25232c5808f1e7765376e9",
+            "shape": "orderable3"
+          },
+          {
+            "observed": "2026-12-24T09:38:05+09:00",
+            "physical_rows": 10,
+            "rows": "58b6a7e45ba6697ff0a7561e6b4d759b7e844b67b47e9a7ae40f264b2ff547ca",
+            "shape": "residual7"
+          }
+        ],
+        "target_fake": 2,
+        "target_holding": 0,
+        "whole_ms": 2044.2564879999736
+      },
+      "raw": [
+        "2027-01-02T11:53:00.0529801Z Ran 1 test in 2.300s",
+        "2027-01-02T11:53:00.0530173Z OK",
+        "2027-01-02T11:53:00.0543148Z KR_HARD_LOGICAL_FINAL {\"actual_orders\":0,\"candidates\":8,\"case\":\"projection_faults\",\"economics\":[[\"SELL\",3,\"282.00000000\"],[\"SELL\",7,\"658.00000000\"],[\"SELL\",10,\"940.00000000\"]],\"evidence_rows\":6,\"first\":{\"ack\":true,\"action\":[\"SATISFIED\",10,10,0,null],\"attempt\":[\"FILLED\",3,true],\"journal\":\"FAKE_ACK_LOST\",\"outcome\":3,\"receipts\":2,\"reservation\":[3,3,true]},\"holds\":10,\"native_minute_gets\":16,\"outcome\":\"both_exact_legs_settled_with_insertion_replay_race_faults\",\"pending\":0,\"production\":false,\"receipt_rows\":6,\"second\":{\"ack\":true,\"action\":[\"SATISFIED\",10,10,0,null],\"attempt\":[\"FILLED\",7,true],\"journal\":\"FAKE_ACK_LOST\",\"outcome\":7,\"receipts\":2,\"reservation\":[7,7,true]},\"sibling_fake\":1,\"sibling_holding\":0,\"sibling_postfake_ms\":69.78990999999723,\"source_auth\":false,\"source_observations\":[{\"observed\":\"2026-12-24T09:38:02+09:00\",\"physical_rows\":10,\"rows\":\"ab2cd95986df5012f83263d8ca8453dec36408686c25232c5808f1e7765376e9\",\"shape\":\"orderable3\"},{\"observed\":\"2026-12-24T09:38:05+09:00\",\"physical_rows\":10,\"rows\":\"58b6a7e45ba6697ff0a7561e6b4d759b7e844b67b47e9a7ae40f264b2ff547ca\",\"shape\":\"residual7\"}],\"target_fake\":2,\"target_holding\":0,\"whole_ms\":2044.2564879999736}"
+      ]
+    },
+    {
+      "id": 165042779324,
+      "name": "actual-logical-final (15, active_final)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "candidates": 8,
+        "case": "active_final",
+        "economics": [
+          [
+            "SELL",
+            3,
+            "282.00000000"
+          ],
+          [
+            "SELL",
+            10,
+            "940.00000000"
+          ]
+        ],
+        "evidence_rows": 4,
+        "first": {
+          "ack": true,
+          "action": [
+            "UNCERTAIN",
+            10,
+            null,
+            null,
+            "target-lower_orderable-4"
+          ],
+          "attempt": [
+            "FILLED",
+            3,
+            true
+          ],
+          "journal": "FAKE_ACK_LOST",
+          "outcome": 3,
+          "receipts": 2,
+          "reservation": [
+            3,
+            3,
+            true
+          ]
+        },
+        "holds": 15,
+        "native_minute_gets": 16,
+        "outcome": "active_final_no_transport_retained",
+        "pending": 0,
+        "production": false,
+        "receipt_rows": 4,
+        "second": {
+          "ack": false,
+          "action": [
+            "UNCERTAIN",
+            10,
+            null,
+            null,
+            "target-lower_orderable-4"
+          ],
+          "attempt": [
+            "UNRESOLVED",
+            null,
+            false
+          ],
+          "journal": "PROVEN_NO_TRANSPORT_BALANCE",
+          "outcome": 7,
+          "receipts": 0,
+          "reservation": [
+            7,
+            0,
+            false
+          ]
+        },
+        "sibling_fake": 1,
+        "sibling_holding": 0,
+        "sibling_postfake_ms": 95.40984900002059,
+        "source_auth": false,
+        "source_observations": [
+          {
+            "observed": "2026-12-24T09:38:02+09:00",
+            "physical_rows": 15,
+            "rows": "c215289636a88d64368d72902078f35d5986e351b0775941de2a14e2b83249f7",
+            "shape": "orderable3"
+          },
+          {
+            "observed": "2026-12-24T09:38:05+09:00",
+            "physical_rows": 15,
+            "rows": "ae41820e6d9373385e97fb13542fa1b5f7174489fba99e86e18e02fc35e72292",
+            "shape": "residual7"
+          },
+          {
+            "observed": "2026-12-24T09:38:06+09:00",
+            "physical_rows": 15,
+            "rows": "ae41820e6d9373385e97fb13542fa1b5f7174489fba99e86e18e02fc35e72292",
+            "shape": "residual7"
+          }
+        ],
+        "target_fake": 1,
+        "target_holding": 7,
+        "whole_ms": 2401.494834999994
+      },
+      "raw": [
+        "2027-01-02T11:52:46.5126120Z Ran 1 test in 2.963s",
+        "2027-01-02T11:52:46.5126766Z OK",
+        "2027-01-02T11:52:46.5135192Z KR_HARD_LOGICAL_FINAL {\"actual_orders\":0,\"candidates\":8,\"case\":\"active_final\",\"economics\":[[\"SELL\",3,\"282.00000000\"],[\"SELL\",10,\"940.00000000\"]],\"evidence_rows\":4,\"first\":{\"ack\":true,\"action\":[\"UNCERTAIN\",10,null,null,\"target-lower_orderable-4\"],\"attempt\":[\"FILLED\",3,true],\"journal\":\"FAKE_ACK_LOST\",\"outcome\":3,\"receipts\":2,\"reservation\":[3,3,true]},\"holds\":15,\"native_minute_gets\":16,\"outcome\":\"active_final_no_transport_retained\",\"pending\":0,\"production\":false,\"receipt_rows\":4,\"second\":{\"ack\":false,\"action\":[\"UNCERTAIN\",10,null,null,\"target-lower_orderable-4\"],\"attempt\":[\"UNRESOLVED\",null,false],\"journal\":\"PROVEN_NO_TRANSPORT_BALANCE\",\"outcome\":7,\"receipts\":0,\"reservation\":[7,0,false]},\"sibling_fake\":1,\"sibling_holding\":0,\"sibling_postfake_ms\":95.40984900002059,\"source_auth\":false,\"source_observations\":[{\"observed\":\"2026-12-24T09:38:02+09:00\",\"physical_rows\":15,\"rows\":\"c215289636a88d64368d72902078f35d5986e351b0775941de2a14e2b83249f7\",\"shape\":\"orderable3\"},{\"observed\":\"2026-12-24T09:38:05+09:00\",\"physical_rows\":15,\"rows\":\"ae41820e6d9373385e97fb13542fa1b5f7174489fba99e86e18e02fc35e72292\",\"shape\":\"residual7\"},{\"observed\":\"2026-12-24T09:38:06+09:00\",\"physical_rows\":15,\"rows\":\"ae41820e6d9373385e97fb13542fa1b5f7174489fba99e86e18e02fc35e72292\",\"shape\":\"residual7\"}],\"target_fake\":1,\"target_holding\":7,\"whole_ms\":2401.494834999994}"
+      ]
+    },
+    {
+      "id": 165042779329,
+      "name": "actual-logical-final (10, normal)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "candidates": 8,
+        "case": "normal",
+        "economics": [
+          [
+            "SELL",
+            3,
+            "282.00000000"
+          ],
+          [
+            "SELL",
+            7,
+            "658.00000000"
+          ],
+          [
+            "SELL",
+            10,
+            "940.00000000"
+          ]
+        ],
+        "evidence_rows": 6,
+        "first": {
+          "ack": true,
+          "action": [
+            "SATISFIED",
+            10,
+            10,
+            0,
+            null
+          ],
+          "attempt": [
+            "FILLED",
+            3,
+            true
+          ],
+          "journal": "FAKE_ACK_LOST",
+          "outcome": 3,
+          "receipts": 2,
+          "reservation": [
+            3,
+            3,
+            true
+          ]
+        },
+        "holds": 10,
+        "native_minute_gets": 16,
+        "outcome": "both_exact_legs_settled",
+        "pending": 0,
+        "production": false,
+        "receipt_rows": 6,
+        "second": {
+          "ack": true,
+          "action": [
+            "SATISFIED",
+            10,
+            10,
+            0,
+            null
+          ],
+          "attempt": [
+            "FILLED",
+            7,
+            true
+          ],
+          "journal": "FAKE_ACK_LOST",
+          "outcome": 7,
+          "receipts": 2,
+          "reservation": [
+            7,
+            7,
+            true
+          ]
+        },
+        "sibling_fake": 1,
+        "sibling_holding": 0,
+        "sibling_postfake_ms": 94.30210799973793,
+        "source_auth": false,
+        "source_observations": [
+          {
+            "observed": "2026-12-24T09:38:02+09:00",
+            "physical_rows": 10,
+            "rows": "ab2cd95986df5012f83263d8ca8453dec36408686c25232c5808f1e7765376e9",
+            "shape": "orderable3"
+          },
+          {
+            "observed": "2026-12-24T09:38:05+09:00",
+            "physical_rows": 10,
+            "rows": "58b6a7e45ba6697ff0a7561e6b4d759b7e844b67b47e9a7ae40f264b2ff547ca",
+            "shape": "residual7"
+          }
+        ],
+        "target_fake": 2,
+        "target_holding": 0,
+        "whole_ms": 1937.765858000148
+      },
+      "raw": [
+        "2027-01-02T11:52:53.3708638Z Ran 1 test in 2.198s",
+        "2027-01-02T11:52:53.3709258Z OK",
+        "2027-01-02T11:52:53.3743573Z KR_HARD_LOGICAL_FINAL {\"actual_orders\":0,\"candidates\":8,\"case\":\"normal\",\"economics\":[[\"SELL\",3,\"282.00000000\"],[\"SELL\",7,\"658.00000000\"],[\"SELL\",10,\"940.00000000\"]],\"evidence_rows\":6,\"first\":{\"ack\":true,\"action\":[\"SATISFIED\",10,10,0,null],\"attempt\":[\"FILLED\",3,true],\"journal\":\"FAKE_ACK_LOST\",\"outcome\":3,\"receipts\":2,\"reservation\":[3,3,true]},\"holds\":10,\"native_minute_gets\":16,\"outcome\":\"both_exact_legs_settled\",\"pending\":0,\"production\":false,\"receipt_rows\":6,\"second\":{\"ack\":true,\"action\":[\"SATISFIED\",10,10,0,null],\"attempt\":[\"FILLED\",7,true],\"journal\":\"FAKE_ACK_LOST\",\"outcome\":7,\"receipts\":2,\"reservation\":[7,7,true]},\"sibling_fake\":1,\"sibling_holding\":0,\"sibling_postfake_ms\":94.30210799973793,\"source_auth\":false,\"source_observations\":[{\"observed\":\"2026-12-24T09:38:02+09:00\",\"physical_rows\":10,\"rows\":\"ab2cd95986df5012f83263d8ca8453dec36408686c25232c5808f1e7765376e9\",\"shape\":\"orderable3\"},{\"observed\":\"2026-12-24T09:38:05+09:00\",\"physical_rows\":10,\"rows\":\"58b6a7e45ba6697ff0a7561e6b4d759b7e844b67b47e9a7ae40f264b2ff547ca\",\"shape\":\"residual7\"}],\"target_fake\":2,\"target_holding\":0,\"whole_ms\":1937.765858000148}"
+      ]
+    },
+    {
+      "id": 165042779332,
+      "name": "actual-logical-final (15, late_prior_conflict)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "candidates": 8,
+        "case": "late_prior_conflict",
+        "economics": [
+          [
+            "SELL",
+            3,
+            "282.00000000"
+          ],
+          [
+            "SELL",
+            10,
+            "940.00000000"
+          ]
+        ],
+        "evidence_rows": 4,
+        "first": {
+          "ack": true,
+          "action": [
+            "IN_FLIGHT",
+            10,
+            3,
+            7,
+            "target-lower_orderable-4"
+          ],
+          "attempt": [
+            "FILLED",
+            3,
+            true
+          ],
+          "journal": "FAKE_ACK_LOST",
+          "outcome": 3,
+          "receipts": 3,
+          "reservation": [
+            3,
+            3,
+            true
+          ]
+        },
+        "holds": 15,
+        "native_minute_gets": 16,
+        "outcome": "CONFLICTING_CONFIRMED_EXECUTION_PRICE / later_second_PENDING",
+        "pending": 2,
+        "production": false,
+        "receipt_rows": 6,
+        "second": {
+          "ack": true,
+          "action": [
+            "IN_FLIGHT",
+            10,
+            3,
+            7,
+            "target-lower_orderable-4"
+          ],
+          "attempt": [
+            "ACKED",
+            0,
+            true
+          ],
+          "journal": "FAKE_ACK_LOST",
+          "outcome": 7,
+          "receipts": 1,
+          "reservation": [
+            7,
+            0,
+            false
+          ]
+        },
+        "sibling_fake": 1,
+        "sibling_holding": 0,
+        "sibling_postfake_ms": 85.29099999999801,
+        "source_auth": false,
+        "source_observations": [
+          {
+            "observed": "2026-12-24T09:38:02+09:00",
+            "physical_rows": 15,
+            "rows": "c215289636a88d64368d72902078f35d5986e351b0775941de2a14e2b83249f7",
+            "shape": "orderable3"
+          },
+          {
+            "observed": "2026-12-24T09:38:05+09:00",
+            "physical_rows": 15,
+            "rows": "ae41820e6d9373385e97fb13542fa1b5f7174489fba99e86e18e02fc35e72292",
+            "shape": "residual7"
+          }
+        ],
+        "target_fake": 2,
+        "target_holding": 7,
+        "whole_ms": 2166.627680000005
+      },
+      "raw": [
+        "2027-01-02T11:53:00.2131670Z KR_HARD_LOGICAL_FINAL {\"actual_orders\":0,\"candidates\":8,\"case\":\"late_prior_conflict\",\"economics\":[[\"SELL\",3,\"282.00000000\"],[\"SELL\",10,\"940.00000000\"]],\"evidence_rows\":4,\"first\":{\"ack\":true,\"action\":[\"IN_FLIGHT\",10,3,7,\"target-lower_orderable-4\"],\"attempt\":[\"FILLED\",3,true],\"journal\":\"FAKE_ACK_LOST\",\"outcome\":3,\"receipts\":3,\"reservation\":[3,3,true]},\"holds\":15,\"native_minute_gets\":16,\"outcome\":\"CONFLICTING_CONFIRMED_EXECUTION_PRICE / later_second_PENDING\",\"pending\":2,\"production\":false,\"receipt_rows\":6,\"second\":{\"ack\":true,\"action\":[\"IN_FLIGHT\",10,3,7,\"target-lower_orderable-4\"],\"attempt\":[\"ACKED\",0,true],\"journal\":\"FAKE_ACK_LOST\",\"outcome\":7,\"receipts\":1,\"reservation\":[7,0,false]},\"sibling_fake\":1,\"sibling_holding\":0,\"sibling_postfake_ms\":85.29099999999801,\"source_auth\":false,\"source_observations\":[{\"observed\":\"2026-12-24T09:38:02+09:00\",\"physical_rows\":15,\"rows\":\"c215289636a88d64368d72902078f35d5986e351b0775941de2a14e2b83249f7\",\"shape\":\"orderable3\"},{\"observed\":\"2026-12-24T09:38:05+09:00\",\"physical_rows\":15,\"rows\":\"ae41820e6d9373385e97fb13542fa1b5f7174489fba99e86e18e02fc35e72292\",\"shape\":\"residual7\"}],\"target_fake\":2,\"target_holding\":7,\"whole_ms\":2166.627680000005}",
+        "2027-01-02T11:53:00.2141612Z Ran 1 test in 2.437s",
+        "2027-01-02T11:53:00.2142707Z OK"
+      ]
+    },
+    {
+      "id": 165042779346,
+      "name": "actual-logical-final (5, projection_faults)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "candidates": 8,
+        "case": "projection_faults",
+        "economics": [
+          [
+            "SELL",
+            3,
+            "282.00000000"
+          ],
+          [
+            "SELL",
+            7,
+            "658.00000000"
+          ],
+          [
+            "SELL",
+            10,
+            "940.00000000"
+          ]
+        ],
+        "evidence_rows": 6,
+        "first": {
+          "ack": true,
+          "action": [
+            "SATISFIED",
+            10,
+            10,
+            0,
+            null
+          ],
+          "attempt": [
+            "FILLED",
+            3,
+            true
+          ],
+          "journal": "FAKE_ACK_LOST",
+          "outcome": 3,
+          "receipts": 2,
+          "reservation": [
+            3,
+            3,
+            true
+          ]
+        },
+        "holds": 5,
+        "native_minute_gets": 16,
+        "outcome": "both_exact_legs_settled_with_insertion_replay_race_faults",
+        "pending": 0,
+        "production": false,
+        "receipt_rows": 6,
+        "second": {
+          "ack": true,
+          "action": [
+            "SATISFIED",
+            10,
+            10,
+            0,
+            null
+          ],
+          "attempt": [
+            "FILLED",
+            7,
+            true
+          ],
+          "journal": "FAKE_ACK_LOST",
+          "outcome": 7,
+          "receipts": 2,
+          "reservation": [
+            7,
+            7,
+            true
+          ]
+        },
+        "sibling_fake": 1,
+        "sibling_holding": 0,
+        "sibling_postfake_ms": 75.35760799999025,
+        "source_auth": false,
+        "source_observations": [
+          {
+            "observed": "2026-12-24T09:38:02+09:00",
+            "physical_rows": 5,
+            "rows": "17e26ff0634714afeb83c44f0263d41f69f4e8070967fa6730f82d7cab46a7b3",
+            "shape": "orderable3"
+          },
+          {
+            "observed": "2026-12-24T09:38:05+09:00",
+            "physical_rows": 5,
+            "rows": "3fee631d21849a5268d9ffc57b8dcf6cd3c12a3ee0d71f56ade927ef97fa8637",
+            "shape": "residual7"
+          }
+        ],
+        "target_fake": 2,
+        "target_holding": 0,
+        "whole_ms": 2325.4850689999957
+      },
+      "raw": [
+        "2027-01-02T11:52:48.7874368Z KR_HARD_LOGICAL_FINAL {\"actual_orders\":0,\"candidates\":8,\"case\":\"projection_faults\",\"economics\":[[\"SELL\",3,\"282.00000000\"],[\"SELL\",7,\"658.00000000\"],[\"SELL\",10,\"940.00000000\"]],\"evidence_rows\":6,\"first\":{\"ack\":true,\"action\":[\"SATISFIED\",10,10,0,null],\"attempt\":[\"FILLED\",3,true],\"journal\":\"FAKE_ACK_LOST\",\"outcome\":3,\"receipts\":2,\"reservation\":[3,3,true]},\"holds\":5,\"native_minute_gets\":16,\"outcome\":\"both_exact_legs_settled_with_insertion_replay_race_faults\",\"pending\":0,\"production\":false,\"receipt_rows\":6,\"second\":{\"ack\":true,\"action\":[\"SATISFIED\",10,10,0,null],\"attempt\":[\"FILLED\",7,true],\"journal\":\"FAKE_ACK_LOST\",\"outcome\":7,\"receipts\":2,\"reservation\":[7,7,true]},\"sibling_fake\":1,\"sibling_holding\":0,\"sibling_postfake_ms\":75.35760799999025,\"source_auth\":false,\"source_observations\":[{\"observed\":\"2026-12-24T09:38:02+09:00\",\"physical_rows\":5,\"rows\":\"17e26ff0634714afeb83c44f0263d41f69f4e8070967fa6730f82d7cab46a7b3\",\"shape\":\"orderable3\"},{\"observed\":\"2026-12-24T09:38:05+09:00\",\"physical_rows\":5,\"rows\":\"3fee631d21849a5268d9ffc57b8dcf6cd3c12a3ee0d71f56ade927ef97fa8637\",\"shape\":\"residual7\"}],\"target_fake\":2,\"target_holding\":0,\"whole_ms\":2325.4850689999957}",
+        "2027-01-02T11:52:48.7884033Z Ran 1 test in 2.716s",
+        "2027-01-02T11:52:48.7884776Z OK"
+      ]
+    },
+    {
+      "id": 165042779357,
+      "name": "actual-logical-final (5, lower_residual)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "candidates": 8,
+        "case": "lower_residual",
+        "economics": [
+          [
+            "SELL",
+            3,
+            "282.00000000"
+          ],
+          [
+            "SELL",
+            10,
+            "940.00000000"
+          ]
+        ],
+        "evidence_rows": 4,
+        "first": {
+          "ack": true,
+          "action": [
+            "PARTIALLY_SATISFIED",
+            10,
+            3,
+            7,
+            null
+          ],
+          "attempt": [
+            "FILLED",
+            3,
+            true
+          ],
+          "journal": "FAKE_ACK_LOST",
+          "outcome": 3,
+          "receipts": 2,
+          "reservation": [
+            3,
+            3,
+            true
+          ]
+        },
+        "holds": 5,
+        "native_minute_gets": 16,
+        "outcome": "KR_HARD_TARGET_CONTINUATION_UNPROVEN",
+        "pending": 0,
+        "production": false,
+        "receipt_rows": 4,
+        "second": null,
+        "sibling_fake": 1,
+        "sibling_holding": 0,
+        "sibling_postfake_ms": 162.33733499998948,
+        "source_auth": false,
+        "source_observations": [
+          {
+            "observed": "2026-12-24T09:38:02+09:00",
+            "physical_rows": 5,
+            "rows": "17e26ff0634714afeb83c44f0263d41f69f4e8070967fa6730f82d7cab46a7b3",
+            "shape": "orderable3"
+          },
+          {
+            "observed": "2026-12-24T09:38:05+09:00",
+            "physical_rows": 5,
+            "rows": "7afd9a1c2e5954879e26fbaf5b241e943ff25d48baf9626fbd74f9ad1bcfd4f5",
+            "shape": "residual3"
+          }
+        ],
+        "target_fake": 1,
+        "target_holding": 7,
+        "whole_ms": 2278.860168000023
+      },
+      "raw": [
+        "2027-01-02T11:52:52.6366772Z Ran 1 test in 2.688s",
+        "2027-01-02T11:52:52.6373592Z KR_HARD_LOGICAL_FINAL {\"actual_orders\":0,\"candidates\":8,\"case\":\"lower_residual\",\"economics\":[[\"SELL\",3,\"282.00000000\"],[\"SELL\",10,\"940.00000000\"]],\"evidence_rows\":4,\"first\":{\"ack\":true,\"action\":[\"PARTIALLY_SATISFIED\",10,3,7,null],\"attempt\":[\"FILLED\",3,true],\"journal\":\"FAKE_ACK_LOST\",\"outcome\":3,\"receipts\":2,\"reservation\":[3,3,true]},\"holds\":5,\"native_minute_gets\":16,\"outcome\":\"KR_HARD_TARGET_CONTINUATION_UNPROVEN\",\"pending\":0,\"production\":false,\"receipt_rows\":4,\"second\":null,\"sibling_fake\":1,\"sibling_holding\":0,\"sibling_postfake_ms\":162.33733499998948,\"source_auth\":false,\"source_observations\":[{\"observed\":\"2026-12-24T09:38:02+09:00\",\"physical_rows\":5,\"rows\":\"17e26ff0634714afeb83c44f0263d41f69f4e8070967fa6730f82d7cab46a7b3\",\"shape\":\"orderable3\"},{\"observed\":\"2026-12-24T09:38:05+09:00\",\"physical_rows\":5,\"rows\":\"7afd9a1c2e5954879e26fbaf5b241e943ff25d48baf9626fbd74f9ad1bcfd4f5\",\"shape\":\"residual3\"}],\"target_fake\":1,\"target_holding\":7,\"whole_ms\":2278.860168000023}",
+        "2027-01-02T11:52:52.6379932Z OK"
+      ]
+    },
+    {
+      "id": 165042779387,
+      "name": "actual-logical-final (15, lower_residual)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "candidates": 8,
+        "case": "lower_residual",
+        "economics": [
+          [
+            "SELL",
+            3,
+            "282.00000000"
+          ],
+          [
+            "SELL",
+            10,
+            "940.00000000"
+          ]
+        ],
+        "evidence_rows": 4,
+        "first": {
+          "ack": true,
+          "action": [
+            "PARTIALLY_SATISFIED",
+            10,
+            3,
+            7,
+            null
+          ],
+          "attempt": [
+            "FILLED",
+            3,
+            true
+          ],
+          "journal": "FAKE_ACK_LOST",
+          "outcome": 3,
+          "receipts": 2,
+          "reservation": [
+            3,
+            3,
+            true
+          ]
+        },
+        "holds": 15,
+        "native_minute_gets": 16,
+        "outcome": "KR_HARD_TARGET_CONTINUATION_UNPROVEN",
+        "pending": 0,
+        "production": false,
+        "receipt_rows": 4,
+        "second": null,
+        "sibling_fake": 1,
+        "sibling_holding": 0,
+        "sibling_postfake_ms": 61.750641999992695,
+        "source_auth": false,
+        "source_observations": [
+          {
+            "observed": "2026-12-24T09:38:02+09:00",
+            "physical_rows": 15,
+            "rows": "c215289636a88d64368d72902078f35d5986e351b0775941de2a14e2b83249f7",
+            "shape": "orderable3"
+          },
+          {
+            "observed": "2026-12-24T09:38:05+09:00",
+            "physical_rows": 15,
+            "rows": "92dbb0bf350768094f0c39a8476dde43ec3694486487fc9c3d9dd93bc5049caf",
+            "shape": "residual3"
+          }
+        ],
+        "target_fake": 1,
+        "target_holding": 7,
+        "whole_ms": 2009.5524129999944
+      },
+      "raw": [
+        "2027-01-02T11:52:58.8950882Z KR_HARD_LOGICAL_FINAL {\"actual_orders\":0,\"candidates\":8,\"case\":\"lower_residual\",\"economics\":[[\"SELL\",3,\"282.00000000\"],[\"SELL\",10,\"940.00000000\"]],\"evidence_rows\":4,\"first\":{\"ack\":true,\"action\":[\"PARTIALLY_SATISFIED\",10,3,7,null],\"attempt\":[\"FILLED\",3,true],\"journal\":\"FAKE_ACK_LOST\",\"outcome\":3,\"receipts\":2,\"reservation\":[3,3,true]},\"holds\":15,\"native_minute_gets\":16,\"outcome\":\"KR_HARD_TARGET_CONTINUATION_UNPROVEN\",\"pending\":0,\"production\":false,\"receipt_rows\":4,\"second\":null,\"sibling_fake\":1,\"sibling_holding\":0,\"sibling_postfake_ms\":61.750641999992695,\"source_auth\":false,\"source_observations\":[{\"observed\":\"2026-12-24T09:38:02+09:00\",\"physical_rows\":15,\"rows\":\"c215289636a88d64368d72902078f35d5986e351b0775941de2a14e2b83249f7\",\"shape\":\"orderable3\"},{\"observed\":\"2026-12-24T09:38:05+09:00\",\"physical_rows\":15,\"rows\":\"92dbb0bf350768094f0c39a8476dde43ec3694486487fc9c3d9dd93bc5049caf\",\"shape\":\"residual3\"}],\"target_fake\":1,\"target_holding\":7,\"whole_ms\":2009.5524129999944}",
+        "2027-01-02T11:52:58.8964516Z Ran 1 test in 2.320s",
+        "2027-01-02T11:52:58.8964755Z OK"
+      ]
+    }
+  ],
+  "prior_intermediate_run": 53292258515,
+  "prior_intermediate_evidence": "5f78ac360ecc6bd4f1536145aeb98cfa29878c1c",
+  "readiness": "HOLD: selected cooperative validation only; historical prior proof required; no mixed writers/auth/production or speed claim; second leg only exact full residual",
+  "production": false
+}
