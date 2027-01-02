@@ -1,0 +1,82 @@
+name: Validation-only DA exact minute receipt v2 one original isolated shell control
+on:
+  push:
+    branches: ["validation-da-kr-minute-receipt-v2-stock-shell-0102"]
+permissions:
+  contents: read
+jobs:
+  exact-shell-control:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original and detached candidate artifact only
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 1bc2c8c372d4b035260135787dbf05d8a9495965
+          git diff --exit-code 206e2604104f1d5dd9d1e824fb200cf9ad9238f2 HEAD -- trader tests migrations scripts
+          git worktree add --detach "$RUNNER_TEMP/fixed" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git hash-object "$RUNNER_TEMP/fixed/trader/kis_wrapper.py")" = fbfe63b2456f7a2f247a36d0921ed003fd65f42a
+          test "$(git hash-object "$RUNNER_TEMP/fixed/trader/kr/opening_bar_contract.py")" = 2552bb70dec99c203e52a7469bc4f2287254c447
+          test "$(git hash-object validation/kr_minute_receipt_candidate/trader/kr/native_minute_receipt.py)" = b722bcd754dc1021b01e3247538ad7ec3f2be2ee
+          test "$(git hash-object validation/kr_minute_receipt_candidate/trader/kis_wrapper.py)" = ff2e4ab82d09341825e019a8a5ce49bfa5aa7a6c
+          test "$(git hash-object validation/kr_minute_receipt_candidate/trader/kr/opening_bar_contract.py)" = 80a720e826b36d0ef160c989abc8dbc612b4005f
+          cp validation/kr_minute_receipt_candidate/trader/kr/native_minute_receipt.py "$RUNNER_TEMP/fixed/trader/kr/native_minute_receipt.py"
+          cp validation/kr_minute_receipt_candidate/trader/kis_wrapper.py "$RUNNER_TEMP/fixed/trader/kis_wrapper.py"
+          cp validation/kr_minute_receipt_candidate/trader/kr/opening_bar_contract.py "$RUNNER_TEMP/fixed/trader/kr/opening_bar_contract.py"
+          test "$(git -C "$RUNNER_TEMP/fixed" status --short --untracked-files=all -- trader tests migrations | wc -l)" = 3
+          cd "$RUNNER_TEMP/fixed"
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1 pytest
+          mkdir -p "$RUNNER_TEMP/font" "$RUNNER_TEMP/receipt"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+          git worktree add --detach "$RUNNER_TEMP/old" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+      - name: Original exact read-only local bash defaults only, both isolated arms
+        run: |
+          set -euo pipefail
+          status=0
+          for arm in old fixed; do
+            cd "$RUNNER_TEMP/$arm"
+            test "$(git hash-object tests/kr/test_kr_20261110_timing_activation_cjenm.py)" = 68a3c96492b40ad2d09058f1b4ef547eb3f182bf
+            test "$(git hash-object scripts/wsl/kr-entry-timing-activation.sh)" = 27c1d264533ab6a74720f4a611eb9a0eec8e55e3
+            test "$(git hash-object scripts/wsl/kr-shared-http-budget-activation.sh)" = e7870aa19e4add98838b281901b0946afc8153c7
+            test "$(git hash-object trader/kr/kis_shared_http_budget.py)" = 936028bb4b6edb4d2b7f5c054a092bb7a2089bc4
+            test "$(git hash-object trader/__init__.py)" = ea701cae89053fdaaac7d0db9a9ec7e9b1e0f1af
+            test "$(git hash-object trader/kr/__init__.py)" = e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+            set +e
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" MPLCONFIGDIR="$RUNNER_TEMP/font" GITHUB_ACTIONS=true KIS_HTTP_BLOCK=1 ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice STRATEGY_ENV=practice PYTHON_DOTENV_DISABLED=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 RAW_ARM="$arm" python - <<'PY' | tee "$RUNNER_TEMP/shell-$arm.log"
+          import os,sys,requests,shutil
+          exact='source "$1"; kr_pb1_entry_timing_defaults; printf "RESULT:%s|%s|%s\\n" "$KR_PB1_ENTRY_TIMING_MODE" "$KR_PB1_ENTRY_TIMING_APPROVED" "$KR_PB1_OPENING_OBSERVER_ENABLED"'
+          args_expected=["bash","-c",exact,"bash","scripts/wsl/kr-entry-timing-activation.sh"]
+          assert os.path.realpath(shutil.which("bash")) == "/usr/bin/bash"
+          allowed={"PATH","STRATEGY_ENV","KIS_ENV","KR_PB1_ENTRY_TIMING_SHADOW_ENABLED","KR_PB1_ENTRY_TIMING_MODE","KR_PB1_ENTRY_TIMING_APPROVED"}
+          calls=[]
+          def guard(e,a):
+              if e=="subprocess.Popen":
+                  exe,argv,cwd,env=a
+                  assert exe=="bash" and list(argv)==args_expected and cwd is None and type(env) is dict
+                  assert set(env)<=allowed and env["PATH"]==os.environ["PATH"]
+                  assert env["STRATEGY_ENV"]==env["KIS_ENV"] and env["KIS_ENV"] in ("practice","real")
+                  assert all(type(x) is str for x in env.values())
+                  calls.append(1);return
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          requests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError("no real HTTP"))
+          import pytest
+          rc=pytest.main(["-q","tests/kr/test_kr_20261110_timing_activation_cjenm.py::test_practice_wsl_legacy_shadow_upgrades_and_emergency_off_halts_buy"])
+          assert rc==0 and len(calls)==9,(rc,len(calls))
+          print("KR_RECEIPT_V2_EXACT_SHELL "+os.environ["RAW_ARM"]+" test=1 calls=9 local_defaults_only=1 no_credentials=1")
+          PY
+            rc=$?
+            set -e
+            if [ "$rc" -ne 0 ]; then status=1; fi
+          done
+          test "$(grep -c '^KR_RECEIPT_V2_EXACT_SHELL old ' "$RUNNER_TEMP/shell-old.log")" = 1
+          test "$(grep -c '^KR_RECEIPT_V2_EXACT_SHELL fixed ' "$RUNNER_TEMP/shell-fixed.log")" = 1
+          exit "$status"
