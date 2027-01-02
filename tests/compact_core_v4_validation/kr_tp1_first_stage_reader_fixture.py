@@ -13,6 +13,7 @@ from kr_tp1_selected_cancel_fixture import capture_payload,ATTEMPT,CLIENT,PARENT
 from kr_tp1_selective_fake_execution_fixture import need,KIND
 from tp1_common_orderless_continuation import StageAttemptTerminalAudit,dump,digest
 from trader.compact_core_v4.kr_pb1_native_proposal import kr_proof_digest
+from trader.compact_core_v4.decision_events import Scope
 from trader.compact_core_v4.kr_tp_stage_ledger import (_collect_stage_rows,_exact_terminal_stage_identity,
     _exact_terminal_stage_economics,KRStageLedger,STAGES,RUNNER_STAGES)
 from trader.settlement.core import SettlementConflict
@@ -34,10 +35,12 @@ def read_historical_first_prefix(c,x,cap,*,current_scope):
     deny=lambda reason:HistoricalFirstStageAudit(reason)
     try:
         e=x.e;g=x.g;rt=x.rt
-        need(current_scope.market=="KR" and current_scope.account==e.scope.account
+        need(c.engine is g.engine and c.in_transaction() and type(current_scope) is Scope
+            and current_scope.market=="KR" and current_scope.account==e.scope.account
             and current_scope.epoch==e.scope.epoch and current_scope.trading_date>=e.scope.trading_date)
         w=g._locked(c,g.writer,x.account,"term");h=g._locked(c,g.custody,x.physical,"holding")
         need(w is not None and h is not None and w["epoch"]==current_scope.epoch and w["term"]==1)
+        need(not c.execute(sa.select(x.cancel_source).limit(1)).first())
         result=x.econ(c,cap)
         p,item,r,j,obs,ack,ed,root=result
         o,events=rt._sell.outcomes,rt._inbox.events;contract=p["contract_sha"]

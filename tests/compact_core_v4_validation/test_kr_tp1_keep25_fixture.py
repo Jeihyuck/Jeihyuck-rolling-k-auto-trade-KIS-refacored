@@ -272,6 +272,11 @@ class KRKeep25Fixture(KRSelectedCancelFixture):
             self.assertEqual("BALANCE_SOURCE_UNVERIFIED",self.rt.poll_balance_source(read_balance=lambda s:None).status)
             self.assertEqual("FIXTURE_KR_TERMINAL_UNPROVEN",x.audit(cap,balance=native)[0].status)
             self.assertEqual(prefix,hist().prefix)  # historical, not current stage authority
+            with self.engine.begin() as c:c.execute(x.cancel_source.insert().values(attempt_id="orphan-typed-cancel",
+                body="{}",digest="e"*64))
+            self.assertEqual("KR_TYPED_FIRST_HISTORICAL_UNPROVEN",hist().status)
+            with self.engine.begin() as c:c.execute(x.cancel_source.delete().where(x.cancel_source.c.attempt_id=="orphan-typed-cancel"))
+            self.assertEqual(prefix,hist().prefix)
             retained=self.registry.read_audit(scope=self.scope,symbol=self.symbol,cycle=self.ident.lifecycle_id,contract_sha=self.original_buy.candidate_sha)
             self.assertEqual(("ORIGINAL_TARGET_AUDIT_ONLY",self.first_target.digest),(retained.status,retained.digest))
             # Original native TP2 route still cannot be entered without an
