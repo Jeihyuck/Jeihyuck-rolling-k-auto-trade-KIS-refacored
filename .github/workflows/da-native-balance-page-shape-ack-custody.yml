@@ -1,0 +1,59 @@
+name: DA native page shape actual ACK custody provider (validation only)
+on:
+  push:
+    branches: ["validation-da-balance-page-shape-ack-custody-0101"]
+permissions:
+  contents: read
+jobs:
+  ack-custody:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original source and isolated two-file candidate
+        run: |
+          set -euo pipefail
+          DA=206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test -z "$(git diff --name-only "$DA" HEAD -- trader migrations tests)"
+          git worktree add --detach "$RUNNER_TEMP/ack-old" "$DA"
+          git worktree add --detach "$RUNNER_TEMP/ack-fixed" "$DA"
+          python validation/da_native_balance_shape_patch.py "$RUNNER_TEMP/ack-fixed"
+          test "$(git hash-object "$RUNNER_TEMP/ack-fixed/trader/us/execution/kis_us_client.py")" = "b88430a919f26bf29d084753978c27f41c43eeb7"
+          test "$(git hash-object "$RUNNER_TEMP/ack-fixed/trader/us/runner/protection_balance_observation.py")" = "b8a4bb7200b644f95c189657676fa05d3057e15e"
+          test "$(git -C "$RUNNER_TEMP/ack-fixed" diff --name-only HEAD -- trader migrations tests)" = "$(printf '%s\n' trader/us/execution/kis_us_client.py trader/us/runner/protection_balance_observation.py)"
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 pytest
+          mkdir -p "$RUNNER_TEMP/font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: Original actual read-only provider synthetic local scope
+        run: |
+          set -euo pipefail
+          for arm in old fixed; do
+            cd "$RUNNER_TEMP/ack-$arm"
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" MPLCONFIGDIR="$RUNNER_TEMP/font" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice CANO=00000000 ACNT_PRDT_CD=01 US_BALANCE_EXCHANGES="NASD,NYSE,AMEX" PYTHON_DOTENV_DISABLED=1 GITHUB_WORKSPACE="$GITHUB_WORKSPACE" SHAPE_ARM="$arm" python - <<'PY' | tee "$RUNNER_TEMP/ack-$arm.log"
+          import os,sys,runpy
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn","sqlite3.connect"}:raise RuntimeError("no external network DB or process")
+          sys.addaudithook(guard)
+          import requests
+          def deny(*a,**kw):raise AssertionError("No actual HTTP session")
+          requests.sessions.Session.request=deny
+          runpy.run_path(os.environ["GITHUB_WORKSPACE"]+"/validation/da_native_balance_shape_ack_custody.py",run_name="__main__")
+          PY
+          done
+          python - "$RUNNER_TEMP" <<'PY'
+          import json,sys
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          for arm in ("old","fixed"):
+              rs=[json.loads(x.split("DA_ACK_CUSTODY_SHAPE ",1)[1]) for x in (p/f"ack-{arm}.log").read_text().splitlines() if x.startswith("DA_ACK_CUSTODY_SHAPE ")]
+              assert len(rs)==6 and all(x["fake_gets"]==3 and not x["broker_authenticated"] and not x["order_authority"] for x in rs)
+              assert [x["status"] for x in rs]==(["OK"]*6 if arm=="old" else ["OK","UNAVAILABLE","UNAVAILABLE","UNAVAILABLE","UNAVAILABLE","OK"])
+          print("DA_ACK_CUSTODY_SHAPE_ACTUAL",12,"GET-only synthetic fixture")
+          PY
