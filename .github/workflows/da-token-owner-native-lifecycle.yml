@@ -1,0 +1,113 @@
+name: DA exact token-owner full native lifecycle (validation only)
+on:
+  push:
+    branches: ["validation-da-token-owner-native-lifecycle-0102"]
+permissions:
+  contents: read
+jobs:
+  broader-native-scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: us_ci
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d us_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original DA and token-only candidate
+        run: |
+          set -euo pipefail
+          DA=206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          FIX=f9740be27bb03a21e734b219f1288e7af525c82e
+          test -z "$(git diff --name-only "$DA" HEAD -- trader migrations tests)"
+          test "$(git hash-object validation/da_us_breakout_native_route.py)" = aa6948716967d0b2eecce3a5623a6a617bf294d2
+          git worktree add --detach "$RUNNER_TEMP/token-da-old" "$DA"
+          git worktree add --detach "$RUNNER_TEMP/token-da-fixed" "$DA"
+          cp "$RUNNER_TEMP/token-da-old/trader/us/entry_timing/opportunity.py" "$RUNNER_TEMP/token-da-original-op.py"
+          test "$(git hash-object "$RUNNER_TEMP/token-da-original-op.py")" = c3ed8b699641274ab6d9c95cff1cadcd4ce4a0b2
+          for tree in "$RUNNER_TEMP/token-da-old" "$RUNNER_TEMP/token-da-fixed"; do
+            test "$(git -C "$tree" rev-parse HEAD)" = "$DA"
+            test "$(git hash-object "$tree/trader/us/execution/kis_us_client.py")" = eb5e015fbeb40570a34afa7f9152f97280985a76
+            test "$(git hash-object "$tree/trader/us/execution/order_router.py")" = 05997f00292c978b0b4d6770c4ff1d068ea8f05d
+            test "$(git hash-object "$tree/tests/us/test_us_buy_preclaim_fastpath_20261230.py")" = 8c703662d388f68b25c1afb52bfa31d407dc0acf
+            test "$(git hash-object "$tree/tests/us/test_us_route_order_claim_boundary.py")" = fc0701218d527794f65cd1e364c3721c3618d1c4
+            test "$(git hash-object "$tree/tests/us/test_us_postgres_integration_real.py")" = 4ef20c6a80378e4b883e2089a9655c2099d45f42
+            test "$(git hash-object "$tree/tests/us/test_us_price_aware_opening_entry_20261029.py")" = dc12958fe54a98cdb82aab97c0988bf9d79a5d97
+            test "$(git hash-object "$tree/tests/us/test_us_preclaim_scoped_worker_and_atomic_sell_20261231.py")" = a8d6bd1b9d61993809af66c13179eff65ae8d2ec
+          done
+          git show "$FIX:validation/token_owner_candidate/kis_us_client.py" > "$RUNNER_TEMP/token-da-fixed/trader/us/execution/kis_us_client.py"
+          test "$(git hash-object "$RUNNER_TEMP/token-da-fixed/trader/us/execution/kis_us_client.py")" = b1d880bdd3c44eef954e56af5fb0e0863f6a30b5
+          test -z "$(git -C "$RUNNER_TEMP/token-da-old" diff --name-only HEAD -- trader migrations tests)"
+          test "$(git -C "$RUNNER_TEMP/token-da-fixed" diff --name-only HEAD -- trader migrations tests)" = trader/us/execution/kis_us_client.py
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1 pytest
+          mkdir -p "$RUNNER_TEMP/token-font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/token-font" python -c 'import matplotlib.font_manager'
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import ipaddress,os,psycopg2
+          assert os.environ["GITHUB_ACTIONS"]=="true"
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="us_ci")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="us_ci" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+      - name: Actual original native routes and token-owner controls
+        run: |
+          set -euo pipefail
+          status=0
+          for arm in old fixed; do
+            cd "$RUNNER_TEMP/token-da-$arm"
+            set +e
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$GITHUB_WORKSPACE/validation" MPLCONFIGDIR="$RUNNER_TEMP/token-font" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 RUNNER_TEMP="$RUNNER_TEMP" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" PBCORE_TEST_POSTGRES_URL="postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/us_ci" DA_CHASE_ARM="$arm" DA_CHASE_ORIGINAL_PATH="$RUNNER_TEMP/token-da-original-op.py" python - <<'PY' | tee "$RUNNER_TEMP/token-native-$arm.log"
+          import os,sys
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network or process")
+          sys.addaudithook(guard)
+          import pytest
+          arm=os.environ["DA_CHASE_ARM"]
+          raise SystemExit(pytest.main(["-q","-s","--basetemp="+os.environ["RUNNER_TEMP"]+"/token-native-tmp-"+arm,
+              "--junitxml="+os.environ["RUNNER_TEMP"]+"/token-native-"+arm+".xml",
+              os.environ["GITHUB_WORKSPACE"]+"/validation/da_token_owner_native_lifecycle.py"]))
+          PY
+            rc=$?
+            set -e
+            if [ "$rc" -ne 0 ]; then status=1; fi
+          done
+          python - "$RUNNER_TEMP" <<'PY'
+          import json,sys,statistics,xml.etree.ElementTree as ET
+          from pathlib import Path
+          p=Path(sys.argv[1]);results={}
+          for arm in ("old","fixed"):
+              r=ET.parse(p/f"token-native-{arm}.xml")
+              assert len(r.findall(".//testcase"))==7 and not r.findall(".//error") and not r.findall(".//failure") and not r.findall(".//skipped")
+              prefix="DA_TOKEN_OWNER_NATIVE_LIFECYCLE "
+              rows=[json.loads(x.split(prefix,1)[1]) for x in (p/f"token-native-{arm}.log").read_text().splitlines() if prefix in x and x.split(prefix,1)[1].startswith("{")]
+              assert len(rows)==6 and [x["rep"] for x in rows]==list(range(6))
+              for r in rows:
+                  assert r["actual_native_fake_posts"]==3 and r["transport"]["token"]==1 and r["real_orders"]==0 and r["exact_claim_failure_rollback"] and r["partial_full_replay_no_duplicate"] and r["protective_sell_and_fill_completed_before_buy_release"]
+              results[arm]=rows
+              for phase in ("whole_ms","buy_seed_ms","sell_ms","sell_and_receipts_ms","buy_wait_route_ms"):
+                  v=[x[phase] for x in rows[1:]]
+                  print("DA_TOKEN_OWNER_NATIVE_COST",arm,phase,json.dumps(dict(raw=[x[phase] for x in rows],warmups=1,n=len(v),mean=statistics.mean(v),p95=max(v),max=max(v))))
+          for a,b in zip(results["old"],results["fixed"]):
+              for field in ("transport","posts","final_holdings","cash","actual_native_fake_posts"):
+                  assert a[field]==b[field],(field,a,b)
+          print("DA_TOKEN_OWNER_FULL_NATIVE_SCOPE HOLD: one original native BUY-backed holding and independent candidate; no simultaneous full 5/10/15+8 harness")
+          PY
+          exit "$status"
