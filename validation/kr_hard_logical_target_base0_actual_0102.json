@@ -1,0 +1,44 @@
+{
+  "held": "23f069b9394dca2d09f2a7a877154c0269263fd4",
+  "source": "981c142de2e1ba3305f0b8e2868352632bc1f137",
+  "fixture": "538cddbd9e5b7c58ebb7757724888f6d23602a94",
+  "workflow": "ebdee64fbee00a281ae824827c64c4225b8b7fd6",
+  "run": 53292258515,
+  "selected": 3,
+  "passed": 3,
+  "settlement": "original unmodified; actual partial4/full7 both rollback and remain PENDING; no second economic apply",
+  "raw": [
+    {
+      "id": 165039151314,
+      "name": "actual-logical-base0 (15)",
+      "markers": [
+        "2027-01-02T11:41:55.2308517Z \u001b[36;1mtest \"$(grep -c '^KR_HARD_LOGICAL_BASE0 ' \"$RUNNER_TEMP/owner.log\")\" = 1\u001b[0m",
+        "2027-01-02T11:42:00.5299995Z Ran 1 test in 3.278s",
+        "2027-01-02T11:42:00.5300487Z OK",
+        "2027-01-02T11:42:00.5317134Z KR_HARD_LOGICAL_BASE0 {\"actual_orders\":0,\"candidates\":8,\"first_leg_qty\":3,\"first_marker_target\":10,\"first_target\":[\"PARTIALLY_SATISFIED\",10,3,7,null],\"first_terminal\":true,\"holds\":15,\"native_minute_gets\":16,\"original_base0_rollback\":[4,7],\"partial_full_original_rollback\":true,\"production\":false,\"residual_holding\":7,\"second_action\":[\"IN_FLIGHT\",10,3,7,\"target-lower_orderable-4\"],\"second_leg_qty\":7,\"second_marker_ordinal\":2,\"second_receipt_pending\":2,\"sibling_fake\":1,\"source_auth\":false,\"whole_ms\":2463.4135999999953}"
+      ]
+    },
+    {
+      "id": 165039151674,
+      "name": "actual-logical-base0 (10)",
+      "markers": [
+        "2027-01-02T11:41:54.7074740Z \u001b[36;1mtest \"$(grep -c '^KR_HARD_LOGICAL_BASE0 ' \"$RUNNER_TEMP/owner.log\")\" = 1\u001b[0m",
+        "2027-01-02T11:41:59.5671060Z Ran 1 test in 2.774s",
+        "2027-01-02T11:41:59.5671616Z OK",
+        "2027-01-02T11:41:59.5712304Z KR_HARD_LOGICAL_BASE0 {\"actual_orders\":0,\"candidates\":8,\"first_leg_qty\":3,\"first_marker_target\":10,\"first_target\":[\"PARTIALLY_SATISFIED\",10,3,7,null],\"first_terminal\":true,\"holds\":10,\"native_minute_gets\":16,\"original_base0_rollback\":[4,7],\"partial_full_original_rollback\":true,\"production\":false,\"residual_holding\":7,\"second_action\":[\"IN_FLIGHT\",10,3,7,\"target-lower_orderable-4\"],\"second_leg_qty\":7,\"second_marker_ordinal\":2,\"second_receipt_pending\":2,\"sibling_fake\":1,\"source_auth\":false,\"whole_ms\":2197.507912000006}"
+      ]
+    },
+    {
+      "id": 165039151705,
+      "name": "actual-logical-base0 (5)",
+      "markers": [
+        "2027-01-02T11:41:44.8547826Z \u001b[36;1mtest \"$(grep -c '^KR_HARD_LOGICAL_BASE0 ' \"$RUNNER_TEMP/owner.log\")\" = 1\u001b[0m",
+        "2027-01-02T11:41:48.7257287Z KR_HARD_LOGICAL_BASE0 {\"actual_orders\":0,\"candidates\":8,\"first_leg_qty\":3,\"first_marker_target\":10,\"first_target\":[\"PARTIALLY_SATISFIED\",10,3,7,null],\"first_terminal\":true,\"holds\":5,\"native_minute_gets\":16,\"original_base0_rollback\":[4,7],\"partial_full_original_rollback\":true,\"production\":false,\"residual_holding\":7,\"second_action\":[\"IN_FLIGHT\",10,3,7,\"target-lower_orderable-4\"],\"second_leg_qty\":7,\"second_marker_ordinal\":2,\"second_receipt_pending\":2,\"sibling_fake\":1,\"source_auth\":false,\"whole_ms\":1664.598122000001}",
+        "2027-01-02T11:41:48.7262067Z Ran 1 test in 2.047s",
+        "2027-01-02T11:41:48.7262423Z OK"
+      ]
+    }
+  ],
+  "production": false,
+  "source_auth": false
+}
