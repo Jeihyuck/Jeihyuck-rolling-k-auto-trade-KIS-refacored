@@ -12,6 +12,7 @@ import sqlalchemy as sa
 from trader.compact_core_v4.kr_tp_stage_ledger import KRStageGuard
 from trader.compact_core_v4.kr_pb1_native_proposal import KRProtectionProof,propose_pb1_protection,kr_proof_digest
 from trader.compact_core_v4.decision_events import Lane
+from trader.compact_core_v4.decision_reservation_handoff import HandoffResult
 from trader.compact_core_v4.decision_payload import encode,event_identity
 from trader.compact_core_v4.holding_ownership import BrokerHolding,OwnershipWitness,verify_holdings
 from trader.settlement.core import SettlementConflict,preview_decision,canonical_settlement_key,_evidence_id,ExactKRCumulativeSellObservation
@@ -188,6 +189,7 @@ class KRThirdFinalFixture(KRSelectedRetryFixture):
         self.atomic_apply=ContextVar("selected_kr_tp1_third_atomic_apply",default=None)
         self.retention=ContextVar("selected_kr_tp1_third_retention_only",default=None)
         self.admission=None
+        self.io_admission=ContextVar("selected_kr_third_preio_admission",default=None)
         self.closed={};self.acks={};self.books={};self._installed=False
         self.preio=TypedFixturePreIO(self);self.receipts=SelectedThirdReceipt(self);self.manager=self
 
@@ -207,10 +209,25 @@ class KRThirdFinalFixture(KRSelectedRetryFixture):
             # Capture what the actual original committed new attempt bound,
             # only when the full independent prior proof still verifies.
             # Deliberately in-process fixture retention, not production auth.
-            with self.g.engine.begin() as c:
-                _,_,live,_=self.chain(c,current=False)
-                self.admission=(dump(live["p"]),kr_proof_digest(live["p"]))
+            try:
+                with self.g.engine.begin() as c:
+                    _,_,live,_=self.chain(c,current=False)
+                    self.admission=(dump(live["p"]),kr_proof_digest(live["p"]))
+            except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError,SettlementConflict):
+                # The original reservation is already committed. Report a
+                # linked HOLD, never pretend it rolled back or arm it.
+                self.admission=None
+                return HandoffResult("FIXTURE_THIRD_LINKED_ADMISSION_HOLD",THIRD_SPEC.attempt)
         return result
+
+    def complete_preio_roots(self,c,p,r,j):
+        # Never arm a committed reservation if the own receipt retention
+        # anchor did not survive capture. Full native current/source and
+        # prior economic proof remain mandatory under the original writer.
+        native=p["_native_payload"]
+        need(self.admission==(dump(native),kr_proof_digest(native)))
+        super().complete_preio_roots(c,p,r,j)
+        self.io_admission.set(self.admission)
 
     def retention_matches(self,mode,kw):
         ctx=self.retention.get()
@@ -273,6 +290,10 @@ class KRThirdFinalFixture(KRSelectedRetryFixture):
 
     def current(self,item,deadline,custody=None):
         try:
+            if self.preio.checked.get() is not None:
+                # Final local check AFTER original last SQL: no new query,
+                # no send if the retained original own anchor disappeared.
+                need(self.admission is not None and self.admission==self.io_admission.get())
             need(type(self.cutoff) is ThirdCutoffSource and self.cutoff.event_id==event_identity(item)
                 and self.cutoff.event_digest==encode(item)[1] and self.cutoff.observed_at==item.event.observed_at
                 and self.fx.ws_gate.is_event_current(self.fx.ws_owner,item.event) and self.e.current(item,deadline,custody))

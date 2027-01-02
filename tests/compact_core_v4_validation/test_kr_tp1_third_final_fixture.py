@@ -150,6 +150,9 @@ class KRActualThirdFinal(KRActualSecondPartialCancel):
             with self.engine.begin() as c:c.execute(self.g.dispatch_journal.delete().where(self.g.dispatch_journal.c.attempt_id==orphan["attempt_id"]))
             self.assertIsNone(self.rt.arm_sell(identity=e.identity,symbol=self.symbol,attempt_id=THIRD_SPEC.attempt,writer_term=1,
                 custody_snapshot_id=snapshot,verified_fresh_quote=True))
+            admission=m.admission;self.assertIsNotNone(admission);m.admission=None
+            self.assertIsNone(m.preio.arm_selected(THIRD_SPEC.attempt,snapshot))
+            m.admission=admission
             permit=m.preio.arm_selected(THIRD_SPEC.attempt,snapshot);self.assertIsNotNone(permit)
             self.third_state(a_state="UNCERTAIN",total=None,remaining=None,active=THIRD_SPEC.attempt,t_state="UNRESOLVED",fill=None,auth=False)
             self.assertEqual("FIXTURE_DEDICATED_DISPATCH_ONLY",m.preio.dispatch_fake(permit,self.transport,verified_fresh_quote=True))
