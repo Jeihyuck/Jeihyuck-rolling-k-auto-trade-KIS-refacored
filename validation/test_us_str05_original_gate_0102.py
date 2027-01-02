@@ -2,8 +2,9 @@
 
 No STR05 policy, reserve authorization or send is created. Synthetic native
 source is passed through original adapter and genuine native quote fixture.
-Two distinct old generic reservation identities may coexist within residual
-physical quantity; this is not proof of simultaneous valid strategy signals.
+Two distinct old generic reservation identities are tested within residual
+physical quantity; original active-sibling arbitration is preserved. This is
+not proof of simultaneous valid strategy signals.
 """
 import os
 from datetime import timedelta
@@ -127,7 +128,13 @@ class OriginalSTR05RiskGate(GenericUSStandardTP1Gap):
                 attempts=db.execute(sa.select(self.g.attempts)).mappings().all()
                 outcomes=db.execute(sa.select(self.rt._sell.outcomes)).mappings().all()
                 self.assertEqual(before,dict(next(r for r in reserves if r["attempt_id"]=="orig-tp1")))
-                self.assertEqual(first_action,dict(next(r for r in acts if r["action_key"]==tp1.action_key)))
+                after_first_action=dict(next(r for r in acts if r["action_key"]==tp1.action_key))
+                if b.status=="SEMANTIC_CLAIM_BLOCKED":
+                    self.assertEqual(first_action["claim_conflicts"]+1,after_first_action["claim_conflicts"])
+                    self.assertNotEqual(first_action["updated_at"],after_first_action["updated_at"])
+                    self.assertEqual({k:v for k,v in first_action.items() if k not in ("claim_conflicts","updated_at")},
+                                     {k:v for k,v in after_first_action.items() if k not in ("claim_conflicts","updated_at")})
+                else:self.assertEqual(first_action,after_first_action)
                 self.assertEqual(first_attempt,dict(next(r for r in attempts if r["attempt_id"]=="orig-tp1")))
             self.assertEqual(custody,get(self.g.custody,physical))
             if b.status=="LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED":
@@ -146,6 +153,7 @@ class OriginalSTR05RiskGate(GenericUSStandardTP1Gap):
             print("US_STR05_ORIGINAL_LOWER_CONFLICT",dict(load=n,original_tp1_signal=2,
                  str05_cumulative_proof=False,str05_actual_route=False,same_physical=True,reopened_runtime=True,
                  current_account_source=True,str05_lower_status=b.status,active_reservations=len(reserves),
+                 original_claim_conflict_delta=after_first_action["claim_conflicts"]-first_action["claim_conflicts"],
                  reserved_total=sum(r["requested"]-r["filled"] for r in reserves),holding=10,
                  fake_or_real_orders=0,first_reserve_ms=elapsed1,second_reserve_ms=elapsed2),flush=True)
         finally:self.end()
