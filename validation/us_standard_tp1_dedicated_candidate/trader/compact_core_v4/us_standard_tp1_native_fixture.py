@@ -196,6 +196,27 @@ class USStandardTP1FixtureRoute:
             applied_buy=applied,prior=ctx.prior,position=ctx.position,evidence=ctx.evidence,risk=ctx.risk,
             runner=ctx.runner,stage_clear=True,current_native_quote_proven=self._quote_current(ctx,now))
 
+    def _capture_historical_context(self,c,ctx,data):
+        if self._historical_capture is None:return None
+        from copy import deepcopy
+        old_ctx=_dump(_fixture_value(ctx));old_data=_dump(data)
+        sc=ctx.claim.scope;key=dict(market="US",account=_hash(sc.account));sym=data["symbol"];g=self.g
+        _check(c.engine is g.engine and c.in_transaction(),"same actual original historical stage connection")
+        writer=self._one(c,g.writer,key);custody=self._one(c,g.custody,dict(**key,symbol=sym))
+        binding=self._one(c,g.binding,dict(**key,epoch=sc.epoch,owner="US_STANDARD",lifecycle=data["cycle"]))
+        poll=self._one(c,g.balance_poll_state,key)
+        _check(writer is not None and custody is not None and binding is not None and poll is not None
+            and writer["epoch"]==sc.epoch and writer["term"]==ctx.term and binding["symbol"]==sym
+            and custody["snapshot_id"]==ctx.snapshot_id and (custody["holding"],custody["orderable"])==(data["holding"],data["orderable"])
+            and custody["uncertain"] is False and ("custody_revision" not in data or data["custody_revision"]==custody["revision"]),
+            "exact original stage writer/custody/source")
+        result=self._historical_capture(deepcopy(ctx),deepcopy(data),writer=deepcopy(dict(writer)),custody=deepcopy(dict(custody)),
+            binding=deepcopy(dict(binding)),poll=deepcopy(dict(poll)))
+        _check(type(result) is dict and set(result)=={"body","digest"} and type(result["body"]) is str
+            and 0<len(result["body"].encode())<=262144 and _hash(result["body"])==result["digest"]
+            and _dump(_fixture_value(ctx))==old_ctx and _dump(data)==old_data,"exact isolated historical context after capture")
+        return result
+
     def _build(self,c,ctx,attempt_id):
         claim=ctx.claim;item=claim.item;event=item.event;sym=event.symbol;scope=claim.scope
         _check(type(claim) is DurableDecisionClaim and claim.lane is Lane.PB1_PROTECTION
@@ -225,7 +246,7 @@ class USStandardTP1FixtureRoute:
             event_id=claim.identity,event_digest=event_digest,claim_token_digest=_hash(claim.token),
             source_generation=event.generation,source_sequence=event.sequence,decision_at=ctx.now.isoformat(),
             deadline=deadline.isoformat(),fixture_only=True,order_authorized=False)
-        if self._historical_capture is not None:data["historical_source"]=self._historical_capture(ctx,data)
+        if self._historical_capture is not None:data["historical_source"]=self._capture_historical_context(c,ctx,data)
         body=_dump(data)
         proof=USStandardTP1Proof(scope,identity,claim.identity,event_digest,attempt_id,client,qty,body,_hash(body))
         _check(proof.valid(),"canonical proof")

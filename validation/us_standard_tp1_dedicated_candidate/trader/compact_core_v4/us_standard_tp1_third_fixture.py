@@ -222,7 +222,7 @@ class USStandardTP1ThirdFixture:
             event_id=ctx.claim.identity,event_digest=ed,event_observed_at=ev.observed_at.isoformat(),source_generation=ev.generation,source_sequence=ev.sequence,
             current_bid=str(ctx.claim.item.quote.bid),current_ask=str(ctx.claim.item.quote.ask),decision_at=ctx.now.isoformat(),
             deadline=(min(ev.source_at,ev.observed_at)+AGE).isoformat(),fixture_only=True,order_authorized=False)
-        if self.parent._historical_capture is not None:d["historical_source"]=self.parent._historical_capture(ctx,d)
+        if self.parent._historical_capture is not None:d["historical_source"]=self.parent._capture_historical_context(c,ctx,d)
         body=_dump(d);proof=USStandardTP1ThirdProof(ctx.claim.scope,identity,ctx.claim.identity,ed,attempt,client,qty,body,_hash(body))
         _check(proof.valid(),"exact private third proof")
         return proof

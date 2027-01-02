@@ -261,8 +261,14 @@ class FixtureRegistry:
             capture=getattr(self,"_historical_target_capture",None)
             if capture is not None:
                 from copy import deepcopy
-                extra=capture(claim=claim,holdings=holdings,decision=decision,inventory=dict(inv),body=deepcopy(body))
-                if type(extra) is not dict or set(extra)!={"historical_source"} or not fresh():
+                writer=c.execute(sa.select(self.g.writer).where(self.g._where(self.g.writer,dict(market=key["market"],account=key["account"])))).mappings().one()
+                binding_row=c.execute(sa.select(self.g.binding).where(self.g._where(self.g.binding,dict(market=key["market"],account=key["account"],
+                    epoch=claim.scope.epoch,owner=key["owner"],lifecycle=key["cycle"])))).mappings().one()
+                extra=capture(claim=deepcopy(claim),holdings=deepcopy(holdings),decision=deepcopy(decision),inventory=deepcopy(dict(inv)),
+                    body=deepcopy(body),writer=deepcopy(dict(writer)),binding_row=deepcopy(dict(binding_row)),capture_at=start)
+                if (type(extra) is not dict or set(extra)!={"historical_source"} or type(extra["historical_source"]) is not dict
+                    or set(extra["historical_source"])!={"body","digest"} or type(extra["historical_source"]["body"]) is not str
+                    or len(extra["historical_source"]["body"].encode())>262144 or sha256(extra["historical_source"]["body"].encode()).hexdigest()!=extra["historical_source"]["digest"] or not fresh()):
                     raise RuntimeError("FIXTURE_HISTORICAL_TARGET_CAPTURE_UNPROVEN")
                 body.update(extra)
             body_json=dump(body);body_digest=digest(body)

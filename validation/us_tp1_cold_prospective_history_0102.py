@@ -39,10 +39,10 @@ PINS=(
     ("trader.compact_core_v4.decision_events","trader/compact_core_v4/decision_events.py","b8f8bffa6acec40ef7a073e54c9951a611df8091"),
     ("trader.compact_core_v4.reservation_gateway","trader/compact_core_v4/reservation_gateway.py","b2d817ff52ae3a6edfc0974f44d640fb4f351572"),
     ("trader.compact_core_v4.decision_reservation_handoff","trader/compact_core_v4/decision_reservation_handoff.py","777e34c4dda1d8c3a204e4f034e48d9b17629c3d"),
-    ("trader.compact_core_v4.us_standard_tp1_native_fixture","trader/compact_core_v4/us_standard_tp1_native_fixture.py","34332490aa04ba8d2e5a46b926b4788971af0901"),
-    ("trader.compact_core_v4.us_standard_tp1_second_fixture","trader/compact_core_v4/us_standard_tp1_second_fixture.py","5c41c2fccd950d768adcd10a927bad1e1bb5a684"),
+    ("trader.compact_core_v4.us_standard_tp1_native_fixture","trader/compact_core_v4/us_standard_tp1_native_fixture.py","d185cb2be1be485c25c74b8698594bfbc154776e"),
+    ("trader.compact_core_v4.us_standard_tp1_second_fixture","trader/compact_core_v4/us_standard_tp1_second_fixture.py","3fe07a0713479d898aaa39577acc84c5a6b87f25"),
     ("trader.compact_core_v4.settlement_inbox","trader/compact_core_v4/settlement_inbox.py","532ac898a27058f7d798add183656449490fca28"),
-    ("trader.compact_core_v4.us_standard_tp1_third_fixture","trader/compact_core_v4/us_standard_tp1_third_fixture.py","f40170c5ca1badfc8774fe578ee76a80c27f397b"),
+    ("trader.compact_core_v4.us_standard_tp1_third_fixture","trader/compact_core_v4/us_standard_tp1_third_fixture.py","342d67d429c80ec33dc379c99f0b9cca4980c189"),
     ("trader.execution_claims","trader/execution_claims.py","c0f28353f75a197d09d0644d65cb8095f1e8d4a9"),
     ("tp1_common_orderless_continuation","validation/tp1_common_orderless_continuation.py","fe3b50e2c1daf9eb41859af2de0c61838d97efaa"),
     ("tp1_common_locked_continuation","validation/tp1_common_locked_continuation.py","3390fe5cbf713ecdc74db10a5efa967033497c77"),
@@ -50,7 +50,7 @@ PINS=(
     ("trader.compact_core_v4.us_tp1_policy_review","trader/compact_core_v4/us_tp1_policy_review.py","2740dea1517cc47008c33ffecca5e148fa0fc74e"),
     ("trader.compact_core_v4.us_tp1_native_buy_review","trader/compact_core_v4/us_tp1_native_buy_review.py","dde4ad7ceabaa29c137a87d2319540a31f3f789b"),
     ("tp1_common_typed_contract_bridge","validation/tp1_common_typed_contract_bridge.py","0a536fa1417e578c509266a7cd6560b5158bf3c2"),
-    ("tp1_common_target_fixture_registry","validation/tp1_common_target_fixture_registry.py","d8651a7a5cf52945623659ee77a69b40ab706327"),
+    ("tp1_common_target_fixture_registry","validation/tp1_common_target_fixture_registry.py","05640fdc1dbd51d5911c82bfc8ffb87c46989783"),
     ("us_tp1_native_cancel_fixture","validation/us_tp1_native_cancel_fixture.py","fe37d69da8875098feb3cd45f1ab41a6345ff841"),
     ("trader.us.data_provider","trader/us/data_provider.py","68a1f97e526a5ca9de9231c76bccbc63b2e18eba"),
     ("trader.us.entry_exit_contract","trader/us/entry_exit_contract.py","d84e58e89c664e0176ad42c8dfa7757e8afb7fd7"),
@@ -58,7 +58,7 @@ PINS=(
     ("trader.compact_core_v4.us_entry_advisory","trader/compact_core_v4/us_entry_advisory.py","39d614be123875c7e088986aaa54ead1b185e75d"),
     ("trader.compact_core_v4.original_ack_identity","trader/compact_core_v4/original_ack_identity.py","a9362a4cc604fe986dbbccde05c8119ab66f3deb"),
     ("trader.compact_core_v4.native_quote_generation_fence","trader/compact_core_v4/native_quote_generation_fence.py","83687176949139aeaf51cc3c95c1b24a6f916efb"),
-    ("us_tp1_prospective_history_0102","validation/us_tp1_prospective_history_0102.py","2208f8048b4cf8b7e59e3cdf74b8e2f6907f98c9"),
+    ("us_tp1_prospective_history_0102","validation/us_tp1_prospective_history_0102.py","3e2c0072c03c4a565925781225a54520afb7f286"),
     ("trader.compact_core_v4.native_ws_ingress","trader/compact_core_v4/native_ws_ingress.py","656cc6e7a26c5b9ac72686868169a5198d788593"),
     ("trader.compact_core_v4.native_ws_trade","trader/compact_core_v4/native_ws_trade.py","05af8272235eb3b73dfd9c54faedb0362b13c134"),
     ("trader.compact_core_v4.us_tp1_prior_daily","trader/compact_core_v4/us_tp1_prior_daily.py","03e78f47595868ac3c5eda66ec5681275760ed75"),
@@ -66,6 +66,7 @@ PINS=(
     ("trader.compact_core_v4.native_quote_adapter","trader/compact_core_v4/native_quote_adapter.py","df8949c1cc0c2d082e5c012ac58fac103460e826"),
     ("trader.compact_core_v4.ws_owner","trader/compact_core_v4/ws_owner.py","34f93f10f7c820aec91a3a50b32fcd90ca64c097"),
     ("trader.compact_core_v4.holding_ownership","trader/compact_core_v4/holding_ownership.py","fc9b547b965a52d40567ba980c8d91f25e5b1b76"),
+    ("trader.compact_core_v4.balance_custody_evidence","trader/compact_core_v4/balance_custody_evidence.py","e80df891861a8736694d08839093ad9cbed59114"),
 )
 for name,path,blob in PINS:
     mod=importlib.import_module(name);p=Path(mod.__file__).resolve()
@@ -423,7 +424,18 @@ try:
         try:validate_stage(bad,item=it3,enrollment=historical,ordinal=3,prior=prior_feature)
         except ValueError:checks+=1
         else:raise AssertionError("corrupt retained historical stage must deny")
-        assert checks==7
+        altered=deepcopy(td);wire=open_seal(altered["wire"],"US_HISTORICAL_NATIVE_WIRE_FIXTURE_V1");wire["owner_id"]+="-other"
+        altered["wire"]=seal("US_HISTORICAL_NATIVE_WIRE_FIXTURE_V1",wire);bad=deepcopy(tb)
+        bad["historical_source"]=seal("US_HISTORICAL_FIRST_TARGET_FIXTURE_V1",altered)
+        assert not validate_target(bad,original_item=fi,enrollment=historical);checks+=1
+        st=open_seal(b3["historical_source"],"US_HISTORICAL_STAGE_CONTEXT_FIXTURE_V1")
+        wire=open_seal(st["wire"],"US_HISTORICAL_NATIVE_WIRE_FIXTURE_V1");wire["term"]+=1
+        st["wire"]=seal("US_HISTORICAL_NATIVE_WIRE_FIXTURE_V1",wire);bad=deepcopy(b3)
+        bad["historical_source"]=seal("US_HISTORICAL_STAGE_CONTEXT_FIXTURE_V1",st)
+        try:validate_stage(bad,item=it3,enrollment=historical,ordinal=3,prior=prior_feature)
+        except ValueError:checks+=1
+        else:raise AssertionError("coherently changed historical owner term must deny")
+        assert checks==9
         # Never claim that any live source or receipt authority is restored.
         result=dict(independent_interpreter=True,read_only=True,retained_buy_timing_and_contract="PROVEN_FROM_RETAINED",
             retained_target_event_and_classifier_arithmetic="PROVEN_FROM_RETAINED_SUMMARY_ONLY",
