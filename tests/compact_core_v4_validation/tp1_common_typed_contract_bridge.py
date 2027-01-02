@@ -237,7 +237,7 @@ class SelectedTypedFixtureEnrollmentProbe(FixtureEnrollmentProbe):
             yield
 
 
-def read_typed_enrollment(c,*,runtime,enrollment_table,identity,symbol,receipt_digest,verify_historical_adapter):
+def read_typed_enrollment(c,*,runtime,enrollment_table,identity,symbol,receipt_digest,verify_historical_adapter,_projected_kr=False):
     """Read exact local original BUY and typed commitment on supplied connection.
 
     Caller fixture may hold writer/custody locks. No nested connections, DML or
@@ -246,13 +246,21 @@ def read_typed_enrollment(c,*,runtime,enrollment_table,identity,symbol,receipt_d
     """
     g=runtime._gateway;buy=runtime._cash_gate
     def bad(reason):return TypedEnrollmentAudit(reason)
-    def one(t,where):return c.execute(sa.select(t).where(g._where(t,where))).mappings().one_or_none()
+    projection=None
+    def one(t,where):
+        if projection is not None:return projection.one(t,where)
+        return c.execute(sa.select(t).where(g._where(t,where))).mappings().one_or_none()
     try:
         check(c.engine is g.engine and callable(verify_historical_adapter),"same isolated reader")
         ident=identity
         check(type(ident) is SemanticActionIdentity and ident.env=="practice" and ident.action_instance is None
             and ((ident.market=="KR" and ident.strategy_owner=="PB1" and ident.action=="BUY_ENTRY:ENTRY" and symbol!="122630")
                  or (ident.market=="US" and ident.strategy_owner=="US_STANDARD" and ident.action=="ENTRY" and symbol!="TQQQ")), "exact original standard BUY identity")
+        check(type(_projected_kr) is bool,"explicit validation-only projection flag")
+        if _projected_kr and ident.market=="KR":
+            from tp1_common_kr_read_projection import KRReadProjection
+            projection=KRReadProjection(c,runtime=runtime,enrollment=enrollment_table,enrollment_key=key(ident),
+                identity=ident,receipt_digest=receipt_digest)
         row=one(enrollment_table,key(ident))
         if row is None:return bad("TYPED_ENROLLMENT_ABSENT")
         body=_parse(row["body"]);binding=_parse(body["envelope"]);physical=dict(market=ident.market,account=ident.account_id,symbol=symbol)
@@ -278,7 +286,8 @@ def read_typed_enrollment(c,*,runtime,enrollment_table,identity,symbol,receipt_d
             and a["trading_epoch_id"]==ident.trading_epoch_id and a["strategy_owner"]==ident.strategy_owner
             and a["lifecycle_id"]==ident.lifecycle_id and a["action"]==ident.action and a["action_instance"] is None
             and a["trade_date"]==ident.trade_date and t["attempt_no"]==1
-            and c.execute(sa.select(g.attempts.c.attempt_id).where(g.attempts.c.action_key==ident.action_key).limit(2)).scalars().all()==[attempt]
+            and (not projection.other_attempt if projection is not None else
+                 c.execute(sa.select(g.attempts.c.attempt_id).where(g.attempts.c.action_key==ident.action_key).limit(2)).scalars().all()==[attempt])
             and out["native_evidence"]==body["native_evidence"] and out["native_kr_buy_digest"]==body["native_kr_digest"],
             "exact retained original BUY and DONE outcome")
         item=decode(ev["payload"],ev["digest"]);scope=item.event.scope
@@ -327,7 +336,8 @@ def read_typed_enrollment(c,*,runtime,enrollment_table,identity,symbol,receipt_d
             and obs.position_cycle_id==ident.lifecycle_id and obs.broker_trade_date==ident.trade_date
             and obs.currency==("KRW" if ident.market=="KR" else "USD"),
             "exact full original BUY receipt identity")
-        ack=original_ack_for_observation(c,g.ack_bindings,attempt,obs);j=one(g.dispatch_journal,{"attempt_id":attempt})
+        ack=(one(g.ack_bindings,{"attempt_id":attempt}) if projection is not None else
+             original_ack_for_observation(c,g.ack_bindings,attempt,obs));j=one(g.dispatch_journal,{"attempt_id":attempt})
         check(ack is not None and ack["side"]=="BUY" and ack["symbol"]==symbol and receipt_ack_matches(ack,obs)
             and j is not None and j["action_key"]==ident.action_key and j["writer_term"]==r["writer_term"]
             and j["status"] in ("POSSIBLE_SEND","FAKE_ACK_LOST","FAKE_ACK_OBSERVED"),"retained original ACK and journal")
@@ -340,7 +350,9 @@ def read_typed_enrollment(c,*,runtime,enrollment_table,identity,symbol,receipt_d
                 and verify_linked_native_buy_book(rr["native_kr_book_proof"],identity=ident,symbol=symbol,obs=obs,ack=ack,intent=intent),
                 "exact original KR intent and native BUY book")
         else:check(r["native_economics_mode"] is None and j["kr_native_intent"] is None,"US standard native reservation kind")
-        econ=canonical_settlement_key(obs);app=one(applications,{"settlement_key":econ});ee=one(evidence,{"evidence_id":_evidence_id(obs)})
+        econ=canonical_settlement_key(obs);evid=_evidence_id(obs)
+        if projection is not None:projection.read_economics(econ,evid)
+        app=one(applications,{"settlement_key":econ});ee=one(evidence,{"evidence_id":evid})
         fields=("env","market","account_scope","trading_epoch_id","strategy_owner","position_cycle_id","client_order_key","broker_trade_date","exchange","side","currency")
         notional=(obs.cumulative_notional if ident.market=="KR" else obs.execution_price*n)
         check(app is not None and ee is not None and all(app[f]==getattr(obs,f) and ee[f]==getattr(obs,f) for f in fields)
@@ -357,8 +369,10 @@ def read_typed_enrollment(c,*,runtime,enrollment_table,identity,symbol,receipt_d
             and refresh is not None and refresh["market"]==ident.market and refresh["account"]==ident.account_id and bool(refresh["proof_digest"])
             and _text(refresh["snapshot_id"]) and _text(refresh["previous_snapshot_id"]) and refresh["snapshot_id"]!=refresh["previous_snapshot_id"]
             and (ident.market!="KR" or refresh["previous_snapshot_id"]==native["cash_snapshot_id"])
-            and c.execute(sa.select(g.receipts.c.digest).where(g.receipts.c.attempt_id==attempt,g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).first() is None
-            and c.execute(sa.select(g.cancel_proofs.c.attempt_id).where(g.cancel_proofs.c.attempt_id==attempt).limit(1)).first() is None,
+            and (not projection.pending if projection is not None else
+                 c.execute(sa.select(g.receipts.c.digest).where(g.receipts.c.attempt_id==attempt,g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).first() is None)
+            and (not projection.cancelled if projection is not None else
+                 c.execute(sa.select(g.cancel_proofs.c.attempt_id).where(g.cancel_proofs.c.attempt_id==attempt).limit(1)).first() is None),
             "terminal first original native BUY and no debt")
         return TypedEnrollmentAudit("TYPED_TERMINAL_BUY_COMMITMENT_AUDIT_ONLY",body["envelope"],row["contract_sha"],row["digest"],receipt_digest,ctx,
             verified_applied_qty=n,verified_applied_notional=notional,price_basis="ACTUAL_BUY_FILL_NOTIONAL_BEFORE_FEE")
