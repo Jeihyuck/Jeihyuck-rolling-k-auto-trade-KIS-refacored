@@ -154,7 +154,7 @@ def plan(source,st,symbol,batch,now,batch_cls,record_cls):
     if st.blocked or st.generation is not None and batch.generation!=st.generation:
         return "MINUTE_REBUILD_REQUIRED",None
     if batch.generation!=catalog._generation:return "MINUTE_SOURCE_UNVERIFIED",None
-    index=dict(st.overlap_index);high=st.overlap_high;new=[];seen=set();prev=None
+    original_index=dict(st.overlap_index);index=dict(original_index);high=st.overlap_high;new=[];seen=set();prev=None
     old_last=st.last;last=old_last;expected=source._open if last is None else last.start+MINUTE
     page_members={};fresh=set();coherent=exact=0
     for record in batch.rows:
@@ -191,6 +191,20 @@ def plan(source,st,symbol,batch,now,batch_cls,record_cls):
             elif page.mono<=high.mono or page.observed_at<=high.observed_at or page.id==high.page_id:
                 return "MINUTE_REBUILD_REQUIRED",None
         high=_High(record.sequence,page.observed_at,page.ordinal,page.mono,page.id)
+        # Exact independently captured fixture membership of a fresh record gives
+        # this local diagnostic the immutable whole fake-native capture.
+        # A caller cannot hide a positively contradictory old record by
+        # selecting only coherent members of that same actual capture.
+        if page.id not in fresh:
+            for page_idx,text in enumerate(page.rows):
+                page_raw=_loads(text)
+                page_bar=adapt_verified_bar(page_raw,scope=source._scope,symbol=symbol,source=source._source,generation=batch.generation,
+                    local_sequence=page.sequence(page_idx),observed_at=page.observed_at,session_open=source._open,
+                    session_close=source._close,verified_native_scope=True)
+                if page_bar is None:return "MINUTE_SOURCE_UNVERIFIED",None
+                known=original_index.get(page_bar.start)
+                if known is not None and known.semantic!=_semantic(page_raw,page_bar):
+                    return "MINUTE_REBUILD_REQUIRED",None
         fresh.add(page.id)
         if prior is not None:
             index[b.start]=_MinuteProof(prior.semantic,prior.original,ident);coherent+=1

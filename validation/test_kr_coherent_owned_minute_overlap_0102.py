@@ -78,6 +78,10 @@ class ActualOverlap(f.OwnedNativeMinuteCandidate):
         elif phase=="original-replay":rows=self.original_by_symbol[symbol][-1:]
         elif phase=="evicted-replay":rows=self.original_by_symbol[symbol][30:31]
         else:rows=self.catalog.records(symbol,"overlap" if phase=="overlap-replay" else phase,self.Record)
+        if phase=="correction" and symbol==TARGET:
+            # Actual full captured page has known old minute30 correction;
+            # an omitted member cannot erase that independently known evidence.
+            rows=tuple(r for r in rows if json.loads(r.raw_json)["time"]!="093000")
         if phase=="overlap" and symbol==TARGET:
             self.enter_overlap.set()
             self.assertTrue(self.release_overlap.wait(20))
@@ -177,6 +181,9 @@ class ActualOverlap(f.OwnedNativeMinuteCandidate):
         # no partial batch state mutation even if prior page members were valid.
         status,stage=self.source._make_bars(st,TARGET,self.batch_for(TARGET,after,page),now)
         self.assertEqual("MINUTE_REBUILD_REQUIRED",status);self.assertIsNone(stage)
+        hidden=tuple(r for r in page if json.loads(r.raw_json)["time"]!="093000")
+        self.assertEqual(29,len(hidden))
+        self.assertEqual(("MINUTE_REBUILD_REQUIRED",None),self.source._make_bars(st,TARGET,self.batch_for(TARGET,after,hidden),now))
         self.assertEqual(before,self.state(TARGET));self.assertEqual(prior,self.lane_rows())
         # Explicit cap original-source batch too large, fresh source with old
         # actual history records repeated cannot silently pass bounded startup.
@@ -282,7 +289,7 @@ class ActualOverlap(f.OwnedNativeMinuteCandidate):
             self.assertEqual(1,len(self.h.fake.requests))
             print("KR_COHERENT_OVERLAP_RESULT "+json.dumps(dict(arm=MODE,holds=self.load,active_candidates=8,initial_rows=8,
                 exact_replay=True,overlap_blocked=0,coherent_progress=8,evicted_overlap=8,forward_progress=7,
-                actual_correction_sticky=True,no_partial_source_update=True,restart_denied=True,
+                actual_correction_sticky=True,actual_full_capture_omitted_correction_sticky=True,no_partial_source_update=True,restart_denied=True,
                 source_fault_controls=True,stop_stage_no_publish=True,pre_stop_rows=38,sibling_ms=boundary,
                 fake_sell=1,native_sell_qty=10,native_sell_gross=940,source_auth=False,target_orders=0,phase_ms=timings,whole_ms=(monotonic()-start)*1000),sort_keys=True))
         for d in digests:self.assertEqual("APPLIED",self.rt.receipts.drain_sell(d))
