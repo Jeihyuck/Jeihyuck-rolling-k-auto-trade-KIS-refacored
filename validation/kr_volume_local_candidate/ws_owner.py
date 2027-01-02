@@ -158,6 +158,9 @@ class ScopedWSOwner:
                 # this same owner lock. Invalid volume cannot clear a prior.
                 rows=self._kr_volume[owner.scope]
                 before=rows.get(symbol)
+                # SharedQuoteStore accepts exact equal replay without
+                # replacing its stored object. Keep that prior witness.
+                if before is not None and before.quote==quote:return quote
                 prior=before.high if before is not None else None
                 high=prior
                 if (quote.native_cumulative_volume is not None and

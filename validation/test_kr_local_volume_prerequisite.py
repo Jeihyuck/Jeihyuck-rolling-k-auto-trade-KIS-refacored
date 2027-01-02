@@ -11,6 +11,7 @@ from test_kr_native_cumulative_owner_continuity import KRVolumeContinuity
 from tests.compact_core_v4.test_native_ws_ingress import ack,kr_trade
 from tests.compact_core_v4.test_kr_ws_volume import DailyFixture
 from trader.compact_core_v4.native_ws_ingress import NativeWSIngress,NativeSubscription
+from trader.compact_core_v4.native_ws_trade import NativeTradeParser
 from trader.compact_core_v4.ws_owner import ScopedWSOwner,WSOwner,WSPhase
 from trader.compact_core_v4.kr_ack_evidence import KRBuyOrderWitness
 from trader.compact_core_v4 import buy_decision_handoff as handoff
@@ -29,6 +30,23 @@ class LocalContinuity(KRVolumeContinuity):
         if prior is None:self.assertIsNone(w.prior_high)
         else:self.assertIs(prior,w.prior_high)
         return w
+
+    def replay_exact(self,q,volume):
+        # Exercise original SharedQuoteStore exact same event identity and
+        # adapted native raw quote. Normal ingress generates fresh sequence;
+        # this is the exact replay seam, not a new native event.
+        f=kr_trade(q.event.symbol).split("^")
+        f[1]=q.event.source_at.strftime("%H%M%S");f[2]="25";f[6]="19";f[10]="25";f[11]="24"
+        f[13]=str(volume);f[33]=q.event.scope.trading_date.strftime("%Y%m%d")
+        row=NativeTradeParser.parse_kr_trade("^".join(f))
+        row.update(requested_symbol=q.event.symbol,source_identity="KIS_WS_PARSED_SYMBOL",
+            received_at=q.event.observed_at.timestamp(),source="KIS_WEBSOCKET",shared_generation=self.owner.generation,
+            acml_vol=f[13],wghn_avrg_stck_prc=f[6])
+        before=self.current(q.event.symbol)
+        duplicate=self.gate.publish_native_snapshot(self.owner,q.event.symbol,row,local_sequence=q.event.sequence)
+        self.assertEqual(q,duplicate);self.assertIsNot(q,duplicate)
+        self.assertIs(before,self.current(q.event.symbol))
+        self.assertIs(q,self.current(q.event.symbol).quote)
 
     def advance(self):
         self.now+=timedelta(seconds=1)
@@ -54,8 +72,12 @@ class LocalContinuity(KRVolumeContinuity):
         first=self.read_trade(self.target,13000)
         w=self.exact_read(first,"NO_COMPARABLE_PRIOR")
         self.assertIs(first,w.high)
+        self.replay_exact(first,13000)
+        self.assertEqual("NO_COMPARABLE_PRIOR",self.current().state)
         self.advance();lower=self.read_trade(self.target,12345)
         w=self.exact_read(lower,"KNOWN_REGRESSION",first);self.assertIs(first,w.high)
+        self.replay_exact(lower,12345)
+        self.assertEqual("KNOWN_REGRESSION",self.current().state)
         self.assertTrue(self.gate.is_event_current(self.owner,first.event))
         # No price or SELL effect: existing gate.read sees exact latest price.
         self.assertIs(lower,self.gate.read(self.scope,self.target,now=self.now,
@@ -118,7 +140,7 @@ class LocalContinuity(KRVolumeContinuity):
         self.assertEqual([0,0,0,0],[len(x) for x in self.target_rows()])
         sibling_ms=self.sibling_fill()
         print("KR_LOCAL_VOLUME_PREREQUISITE "+json.dumps(dict(mode="local",load=n,candidates=8,
-            known_regression=True,invalid_not_clear=True,wrong_day_rejected=True,same_gen_reack_retained=True,
+            known_regression=True,exact_duplicate_retained=True,invalid_not_clear=True,wrong_day_rejected=True,same_gen_reack_retained=True,
             recovery_at_high=True,decimal_one_unit=True,other_symbol_separate=True,runtime_reopen_same_gate=True,
             new_generation_unknown=True,new_date_unknown=True,new_gate_unknown=True,
             target_post=0,target_reserved=0,sibling_qty=10,sibling_gross=940,sibling_ms=sibling_ms),sort_keys=True))
