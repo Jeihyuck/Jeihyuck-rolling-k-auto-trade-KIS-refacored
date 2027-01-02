@@ -1,0 +1,98 @@
+[
+  {
+    "id": 164987786408,
+    "name": "active-callback-edges (5, new_minute)",
+    "data": {
+      "actual_orders": 0,
+      "balance_refresh": {
+        "actual_fixture_reads": 1,
+        "held_unchanged": true,
+        "new_current": true,
+        "new_observed": "2026-12-24T09:38:59+09:00",
+        "new_token_and_digest": true,
+        "old_current": false,
+        "old_source_age_sec": 59,
+        "source_auth": false
+      },
+      "callback_invocations": 1,
+      "case": "new_minute",
+      "holds": 5,
+      "marker_revision": 39,
+      "marker_state": "CURRENT",
+      "production_continuation": false,
+      "ready": false,
+      "resume_status": "EXACT_SOURCE_OR_CLAIM_UNPROVEN",
+      "second": null,
+      "sibling_fake": 1,
+      "sibling_gross": 940,
+      "sibling_ms": 132.54598500000725,
+      "source_auth": false,
+      "target_fake": 0,
+      "wait_ms": 146.45283799998765
+    }
+  },
+  {
+    "id": 164987786307,
+    "name": "active-callback-edges (10, new_minute)",
+    "data": {
+      "actual_orders": 0,
+      "balance_refresh": {
+        "actual_fixture_reads": 1,
+        "held_unchanged": true,
+        "new_current": true,
+        "new_observed": "2026-12-24T09:38:59+09:00",
+        "new_token_and_digest": true,
+        "old_current": false,
+        "old_source_age_sec": 59,
+        "source_auth": false
+      },
+      "callback_invocations": 1,
+      "case": "new_minute",
+      "holds": 10,
+      "marker_revision": 39,
+      "marker_state": "CURRENT",
+      "production_continuation": false,
+      "ready": false,
+      "resume_status": "EXACT_SOURCE_OR_CLAIM_UNPROVEN",
+      "second": null,
+      "sibling_fake": 1,
+      "sibling_gross": 940,
+      "sibling_ms": 161.138416,
+      "source_auth": false,
+      "target_fake": 0,
+      "wait_ms": 192.04580100000612
+    }
+  },
+  {
+    "id": 164987786105,
+    "name": "active-callback-edges (15, new_minute)",
+    "data": {
+      "actual_orders": 0,
+      "balance_refresh": {
+        "actual_fixture_reads": 1,
+        "held_unchanged": true,
+        "new_current": true,
+        "new_observed": "2026-12-24T09:38:59+09:00",
+        "new_token_and_digest": true,
+        "old_current": false,
+        "old_source_age_sec": 59,
+        "source_auth": false
+      },
+      "callback_invocations": 1,
+      "case": "new_minute",
+      "holds": 15,
+      "marker_revision": 39,
+      "marker_state": "CURRENT",
+      "production_continuation": false,
+      "ready": false,
+      "resume_status": "EXACT_SOURCE_OR_CLAIM_UNPROVEN",
+      "second": null,
+      "sibling_fake": 1,
+      "sibling_gross": 940,
+      "sibling_ms": 137.44011500000397,
+      "source_auth": false,
+      "target_fake": 0,
+      "wait_ms": 171.1462980000107
+    }
+  }
+]
