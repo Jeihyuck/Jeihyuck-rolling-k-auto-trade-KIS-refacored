@@ -145,6 +145,7 @@ class Permit:
     token:str
     used:bool=False
     ack_captured:bool=False
+    physical_started:bool=False
 
 class SelectedResidual(SelectedInitial):
     def __init__(self,engine,*,scratch_root,position,account,book):

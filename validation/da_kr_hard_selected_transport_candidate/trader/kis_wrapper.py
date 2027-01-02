@@ -56,6 +56,7 @@ from trader.kr_price_utils import krx_tick, normalize_kr_order_price, normalize_
 from trader.kr.tick_io_trace import (measure_kr_tick_io, kr_tick_io_wait_reason,
     current_kr_tick_wait_reason)
 from trader.kr import hard_exit_balance_source as _hard_balance
+from trader.kr.hard_exit_transport_context import ACTIVE as _validation_physical_active
 
 logger = logging.getLogger(__name__)
 
@@ -2187,7 +2188,7 @@ class KisAPI:
                     with measure_kr_tick_io("KIS_HTTP", endpoint_name) as io_sample:
                         if method.upper() == "POST" and path.endswith("/trading/order-cash"):
                             from trader._s03_transport_timing_candidate import invoke
-                            _selected_transport = getattr(self, "_validation_da_second_transport", None)
+                            _selected_transport = _validation_physical_active.get()
                             if _selected_transport is None:
                                 resp = invoke("KR", lambda: self.session.request(method, url, timeout=request_timeout, **kwargs), environment=self.env)
                             else:
@@ -5866,7 +5867,7 @@ class KisAPI:
 
         # TR 후보 순차 시도
         tr_list = _pick_tr(self.env, "ORDER_SELL" if is_sell else "ORDER_BUY")
-        _selected_transport = getattr(self, "_validation_da_second_transport", None)
+        _selected_transport = _validation_physical_active.get()
 
         now = now_kst()
         block_reason = _practice_krx_year_end_order_block(now, self.env) or _order_block_reason(now)
@@ -5901,6 +5902,8 @@ class KisAPI:
                     continue
 
                 headers = self._headers(tr_id, hk)
+                if _selected_transport is not None:
+                    _selected_transport.capture_headers(self,headers)
 
                 # 레이트리밋(주문은 hashkey 이후 최소 간격 포함)
                 self._wait_before_order_submit()

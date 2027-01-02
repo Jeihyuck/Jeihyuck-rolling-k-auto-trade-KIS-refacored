@@ -4,7 +4,7 @@ operating migration. Local actual wrapper bytes before the fake transport.
 """
 from __future__ import annotations
 from contextlib import contextmanager
-from contextvars import ContextVar
+from trader.kr.hard_exit_transport_context import ACTIVE as _ACTIVE
 from dataclasses import dataclass
 from datetime import datetime,timezone
 from hashlib import sha256
@@ -25,7 +25,6 @@ physical_receipts=sa.Table("validation_da_hard_second_physical_receipts",_META,
     sa.Column("http_status",sa.Integer,nullable=False),sa.Column("raw",sa.LargeBinary,nullable=False),
     sa.Column("digest",sa.String(64),nullable=False,unique=True),sa.Column("ack_digest",sa.String(64)),
     sa.Column("status",sa.String,nullable=False),sa.CheckConstraint("status IN ('PENDING','APPLIED')"))
-_ACTIVE=ContextVar("validation_da_second_physical",default=None)
 _URL="https://openapivts.koreainvestment.com:29443/uapi/domestic-stock/v1/trading/order-cash"
 _PATH="/uapi/domestic-stock/v1/trading/order-cash"
 _TR="VTTC0011U"
@@ -75,6 +74,7 @@ class _Invocation:
     hash_done:bool=False
     request_bytes:bytes|None=None
     hash_sha:str|None=None
+    header_snapshot:tuple|None=None
     attempted:bool=False
     entered:bool=False
     receipt_digest:str|None=None
@@ -106,9 +106,18 @@ class _Invocation:
         self.hash_sha=None if hk is None else sha256(hk.encode("ascii")).hexdigest()
         self.hash_done=True
 
+    def capture_headers(self,api,headers):
+        self.current(api)
+        need(self.hash_done and self.header_snapshot is None and type(headers) is dict
+            and all(type(k) is str and type(v) is str for k,v in headers.items()),"PHYSICAL_HEADERS_CAPTURE")
+        # Only invocation-local exact equality, no credential persistence or log.
+        self.header_snapshot=tuple(sorted(headers.items()))
+
     def check_headers(self,kwargs):
         headers=kwargs["headers"]
-        need(type(headers) is dict and headers.get("tr_id")==_TR and headers.get("custtype")=="P"
+        need(type(headers) is dict and all(type(k) is str and type(v) is str for k,v in headers.items())
+            and self.header_snapshot is not None and tuple(sorted(headers.items()))==self.header_snapshot
+            and headers.get("tr_id")==_TR and headers.get("custtype")=="P"
             and (headers.get("content-type") or "").startswith("application/json")
             and ((self.hash_sha is None and "hashkey" not in headers) or
                 (self.hash_sha is not None and type(headers.get("hashkey")) is str
@@ -141,7 +150,10 @@ class _Invocation:
         # No DB/source locks across existing I/O; residual scheduling/race
         # interval between last local predicate and function entry remains.
         started=datetime.now(timezone.utc).isoformat();self.entered=True
-        response=api.session.request(method,url,timeout=timeout,**kwargs)
+        try:
+            response=api.session.request(method,url,timeout=timeout,**kwargs)
+        except Exception:
+            raise kw.KisOrderOutcomeUnknown("DA_SELECTED_PHYSICAL_RESULT_UNKNOWN") from None
         returned=datetime.now(timezone.utc).isoformat()
         raw=response.content
         need(type(raw) is bytes and len(raw)<=65536 and type(response.status_code) is int,"PHYSICAL_RESPONSE_CAPTURE")
@@ -166,8 +178,11 @@ class SelectedTransport(SelectedResidual):
     @contextmanager
     def physical_invocation(self,runtime,permit):
         need(type(permit) is Permit and permit.mode is self and permit.plan.runtime is runtime and permit.used
-            and not permit.ack_captured and _ACTIVE.get() is None
+            and not permit.ack_captured and not permit.physical_started and _ACTIVE.get() is None
             and getattr(runtime.kis,"_validation_da_second_transport",None) is None,"PHYSICAL_INVOCATION")
+        # Burn the permit itself before any invocation, not merely a context
+        # flag. No later failed/denied/unknown path can re-enter with this token.
+        permit.physical_started=True
         inv=_Invocation(self,runtime,permit,runtime.kis,get_ident())
         token=_ACTIVE.set(inv);runtime.kis._validation_da_second_transport=inv
         try:yield
