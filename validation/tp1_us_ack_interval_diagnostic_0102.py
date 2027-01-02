@@ -31,12 +31,12 @@ def run_ack_diagnostic():
         assert fixed==exact_signature
         trace=case._ack_interval_trace
         signature=tuple((q["checkout_ordinal"],q["kind"],q["shape"],q["path"]) for q in trace["sql"])
-        if sql_signature is None:sql_signature=signature
-        assert signature==sql_signature,"actual ACK SQL/path changed between variants"
         fresh_db();total+=1
-        if measured:raw[variant].append(trace)
         print("US_ORDINAL2_ACK_INTERVAL_TRACE",json.dumps(dict(variant=variant,measured=measured,trace=trace,
             same_actual_economic_fault_signature=True,fresh_fixture=True),sort_keys=True),flush=True)
+        if sql_signature is None:sql_signature=signature
+        assert signature==sql_signature,"actual ACK SQL/path changed between variants"
+        if measured:raw[variant].append(trace)
     for label in ("ORIGINAL","PROJECTED","PROJECTED","ORIGINAL"):sample(label,False)
     for i in range(12):
         for label in labels if i%2==0 else tuple(reversed(labels)):sample(label,True)

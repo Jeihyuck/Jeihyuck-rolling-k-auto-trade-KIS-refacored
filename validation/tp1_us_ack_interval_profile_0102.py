@@ -84,6 +84,7 @@ def profile_ack_interval(engine,call):
     wall=relative(end)
     kinds=Counter(e["kind"] for e in events)
     if pending or not queries or kinds!=Counter({"checkout":2,"begin":2,"rollback":1,"commit_event_before_dbapi_commit":1,"checkin":2}):
+        print("US_ACK_DIAGNOSTIC_TRACE_INVALID",dict(events=dict(kinds),sql_count=len(queries),pending=len(pending)),flush=True)
         raise AssertionError("unexpected exact ACK transaction trace")
     total_cursor=sum(x["cursor_wall_ms"] for x in queries)
     return result,dict(wall_ms=wall,main_thread_cpu_ms=thread_cpu/1e6,
