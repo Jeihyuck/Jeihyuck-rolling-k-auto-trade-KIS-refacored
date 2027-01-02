@@ -1,0 +1,28 @@
+name: Exact DA intent and claim mutator source audit (validation only)
+on:
+  push:
+    branches: ["validation-da-hard-stop-intent-writers-audit-0102"]
+permissions:
+  contents: read
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Exact detached source and static index
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/da-audit" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test -z "$(git diff --name-only 206e2604104f1d5dd9d1e824fb200cf9ad9238f2 HEAD -- trader scripts migrations)"
+          cd "$RUNNER_TEMP/da-audit"
+          python "$GITHUB_WORKSPACE/validation/da_hard_stop_intent_mutator_audit.py"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: da-hard-stop-intent-audit
+          path: ${{ runner.temp }}/da-hard-stop-intent-audit.json
+          retention-days: 7
+          if-no-files-found: error
