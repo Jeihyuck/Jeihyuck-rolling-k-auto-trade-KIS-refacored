@@ -250,6 +250,8 @@ class IsolatedReservationGateway:
             return blocked("UNPROVEN_SELL_ACTION")
         from .us_standard_tp1_native_fixture import is_standard_tp1_family,USStandardTP1Proof,USStandardTP1FixtureRoute
         native_tp1=is_standard_tp1_family(identity);tp1_authority=self._us_standard_tp1_fixture
+        if (type(tp1_authority) is USStandardTP1FixtureRoute and not tp1_authority.selected_action_allowed(identity,symbol)
+                and not native_tp1):return blocked("US_STANDARD_TP1_GENERIC_ACTION_UNPROVEN")
         if native_tp1 or _us_standard_tp1_proof is not None:
             p=_us_standard_tp1_proof
             if (not native_tp1 or type(p) is not USStandardTP1Proof or not p.valid()

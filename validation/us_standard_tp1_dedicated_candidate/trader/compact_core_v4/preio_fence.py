@@ -122,12 +122,15 @@ class IsolatedPreIOFence:
             if self._native is None or not linked_stage_current(conn,self.g,scope=scope,identity=identity,symbol=symbol,
                     attempt_id=attempt,custody=custody,outcomes=self._native_outcomes,events=self._native_events):return None
         from .us_standard_tp1_native_fixture import is_standard_tp1_family,USStandardTP1FixtureRoute
+        authority=self.g._us_standard_tp1_fixture;tp1_link=None
+        if type(authority) is USStandardTP1FixtureRoute and not authority.selected_action_allowed(identity,symbol):return None
         if is_standard_tp1_family(identity):
-            authority=self.g._us_standard_tp1_fixture
-            if type(authority) is not USStandardTP1FixtureRoute or not authority.verify_preio(conn,identity,attempt,custody):return None
+            if type(authority) is not USStandardTP1FixtureRoute:return None
+            tp1_link=authority.verify_preio(conn,identity,attempt,custody)
+            if tp1_link is None:return None
         # Freshness is checked under these same locks immediately before arming
         # or dispatch, after the exact attempt/journal has been identified.
-        return t,custody,runner_link
+        return t,custody,runner_link,tp1_link
 
     def arm(self,*,scope:Scope,identity:SemanticActionIdentity,symbol:str,attempt_id:str,
             writer_term:int,custody_snapshot_id:str,verified_fresh_quote:bool,kr_intent:KRSubmitIntent|None=None,
@@ -158,7 +161,7 @@ class IsolatedPreIOFence:
         with self.g.engine.begin() as conn:
             checked=self._check(conn,scope,identity,symbol,attempt_id,writer_term,custody_snapshot_id,kr_expected_custody,kr_infinite_stage)
             if checked is None:return None
-            t,custody,runner_link=checked
+            t,custody,runner_link,tp1_link=checked
             if t["attempt_state"]!="CREATED":return None
             if self._session is not None and not self._session.allows(scope,entry=False):return None
             if kr_quote_deadline is not None and self._session.clock()>kr_quote_deadline:return None
@@ -175,8 +178,13 @@ class IsolatedPreIOFence:
             from .balance_custody_evidence import account_balance_current
             if not account_balance_current(custody,scope,identity,writer_term,self._session.clock if self._session is not None else None,conn=conn,gateway=self.g):
                 return None
-            from .us_standard_tp1_native_fixture import is_standard_tp1_family
-            if is_standard_tp1_family(identity) and not self.g._us_standard_tp1_fixture.final_source_current(conn,identity,attempt_id):return None
+            if tp1_link is not None:
+                # All added SQL proof reads finished in _check. Pure local
+                # source + original US session and 30s account-age recheck.
+                if (self._session is None or not self.g._us_standard_tp1_fixture.final_source_current(tp1_link)
+                        or not self._session.allows(scope,entry=False)
+                        or not account_balance_current(custody,scope,identity,writer_term,self._session.clock)):
+                    return None
             # Durable UNKNOWN before any transport, so crash never releases a
             # potentially sent order as a fresh native CREATED claim.
             self.g.claims.record_observation(identity,attempt_id=attempt_id,state="UNRESOLVED",cumulative_filled_qty=None,authoritative=False,_conn=conn)
@@ -216,7 +224,7 @@ class IsolatedPreIOFence:
         with self.g.engine.begin() as conn:
             checked=self._check(conn,permit.scope,permit.identity,permit.symbol,permit.attempt_id,permit.writer_term,permit.snapshot_id,permit.kr_expected_custody,permit.kr_infinite_stage)
             if checked is None:return "FINAL_PREIO_FENCED"
-            t,custody,runner_link=checked
+            t,custody,runner_link,tp1_link=checked
             if t["attempt_state"]!="UNRESOLVED":return "FINAL_PREIO_FENCED"
             j=conn.execute(sa.select(self.g.dispatch_journal).where(self.g.dispatch_journal.c.attempt_id==permit.attempt_id).with_for_update()).mappings().one_or_none()
             if (j is None or j["status"]!="POSSIBLE_SEND" or j["token_digest"]!=sha256(permit.token.encode()).hexdigest() or j["writer_term"]!=permit.writer_term or j["snapshot_id"]!=permit.snapshot_id or j["action_key"]!=permit.identity.action_key):return "FINAL_PREIO_FENCED"
@@ -233,9 +241,15 @@ class IsolatedPreIOFence:
                 if not self._native.linked_current(linked,self._session.clock()):return "FINAL_NATIVE_QUOTE_FENCED"
             if not account_balance_current(custody,permit.scope,permit.identity,permit.writer_term,clock,conn=conn,gateway=self.g):
                 return self._record_balance_no_transport(conn,permit,t,custody)
-            from .us_standard_tp1_native_fixture import is_standard_tp1_family
-            if is_standard_tp1_family(permit.identity) and not self.g._us_standard_tp1_fixture.final_source_current(conn,permit.identity,permit.attempt_id):
-                return "FINAL_US_STANDARD_TP1_SOURCE_FENCED"
+            if tp1_link is not None:
+                # No new SQL between final source/session/US account age and
+                # fake transport callback. Original writer/custody locks held.
+                if not self.g._us_standard_tp1_fixture.final_source_current(tp1_link):
+                    return "FINAL_US_STANDARD_TP1_SOURCE_FENCED"
+                if self._session is None:return "FINAL_US_STANDARD_TP1_SOURCE_FENCED"
+                if not self._session.allows(permit.scope,entry=False):return session_fence_status(self._session,"FINAL")
+                if not account_balance_current(custody,permit.scope,permit.identity,permit.writer_term,clock):
+                    return self._record_balance_no_transport(conn,permit,t,custody)
             result=transport._send(permit.attempt_id)
             conn.execute(self.g.dispatch_journal.update().where(self.g.dispatch_journal.c.attempt_id==permit.attempt_id).values(status=result))
         return result

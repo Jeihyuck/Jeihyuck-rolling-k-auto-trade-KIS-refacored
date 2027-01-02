@@ -5,13 +5,14 @@ with fake transport only. TP1 target is an audit-only sidecar; dedicated candida
 """
 from contextlib import ExitStack
 from dataclasses import replace
-from datetime import timedelta
+from datetime import timedelta,datetime
 from decimal import Decimal as D
 from hashlib import sha256
 from time import perf_counter
 from unittest.mock import patch
 import json,os
 import sqlalchemy as sa
+from trader.settlement.schema import applications, evidence as settlement_evidence
 from trader.compact_core_v4.decision_events import ClockSource,Lane
 from trader.compact_core_v4.decision_payload import _dump
 from trader.us.entry_exit_contract import build_us_entry_exit_contract,verify_us_entry_exit_contract
@@ -38,12 +39,19 @@ class NativeUSDedicatedTP1(PreparedLifecycle):
         super().tearDown()
 
     def test_dedicated_positive_fake_one_and_original_receipt(self):
-        self.exercise_dedicated(supersede=False)
+        self.exercise_dedicated(mode='positive')
 
     def test_dedicated_new_native_source_after_arm_fenced(self):
-        self.exercise_dedicated(supersede=True)
+        self.exercise_dedicated(mode='supersede')
 
-    def exercise_dedicated(self,*,supersede):
+    def test_dedicated_arm_account_age_after_local_check_fenced(self):
+        self.exercise_dedicated(mode='ttl_arm')
+
+    def test_dedicated_dispatch_account_age_after_local_check_fenced(self):
+        self.exercise_dedicated(mode='ttl_dispatch')
+
+    def exercise_dedicated(self,*,mode):
+        supersede=mode=='supersede'; ttl=mode in ('ttl_arm','ttl_dispatch')
         n=int(os.environ["CC_V4_TP1_LOAD"]);start=perf_counter()
         self.prepare(n)
         # Exact original get_us_daily_price_history callback before decision.
@@ -213,7 +221,12 @@ class NativeUSDedicatedTP1(PreparedLifecycle):
              position=position,evidence=evidence,risk_witness=risk,runner_evidence=runner,max_quote_age=timedelta(seconds=5),
              native_price_field="bid",custody_snapshot_id=snap))
         # Later +5% classifies FULL, but dedicated stage MUST use frozen target1.
-        self.now+=timedelta(seconds=1);later=(entry*D("1.05")).quantize(D(".01"))
+        if ttl:
+            with self.engine.connect() as db:
+                observed=db.execute(sa.select(self.g.custody.c.account_source_proof).where(self.g.custody.c.symbol==symbol)).scalar_one()["observed"]
+            self.now=datetime.fromisoformat(observed)+timedelta(seconds=29)
+        else:self.now+=timedelta(seconds=1)
+        later=(entry*D("1.05")).quantize(D(".01"))
         quote2=self.native_quote(symbol,later,bid=later,ask=later+D(".01"))
         self.assertEqual(("QUEUED",),self.runtime.offer_quote(quote2))
         c2=self.runtime.claim_next(Lane.PB1_PROTECTION,term=1).claim
@@ -232,11 +245,17 @@ class NativeUSDedicatedTP1(PreparedLifecycle):
         sell=tp1_identity(self.us,ident.lifecycle_id)
         lower=dict(attempt_id="native-tp1",client_order_key="arbitrary",qty=2,
             writer_term=1,custody_snapshot_id=snap,verified_fresh_custody=True)
-        for ident2 in (sell,replace(sell,action="SELL:TP1"),replace(sell,action_instance="other-contract")):
+        for ident2 in (sell,replace(sell,action="SELL:TP1"),replace(sell,action="SELL:TAKE_PROFIT_1"),
+                replace(sell,action="SELL:TP01"),replace(sell,action="SELL:TAKEPROFIT1"),replace(sell,action_instance="other-contract")):
             self.assertEqual("US_STANDARD_TP1_NATIVE_PROOF_REQUIRED",
                 self.runtime._sell.reserve_then_complete(c2,identity=ident2,**lower).status)
             self.assertEqual("US_STANDARD_TP1_NATIVE_PROOF_REQUIRED",
                 self.g.reserve_sell(scope=self.us,identity=ident2,symbol=symbol,**lower).status)
+        unknown=replace(sell,action="SELL:ARBITRARY_FIXTURE_LABEL")
+        self.assertEqual("US_STANDARD_TP1_GENERIC_ACTION_UNPROVEN",
+            self.runtime._sell.reserve_then_complete(c2,identity=unknown,**lower).status)
+        self.assertEqual("US_STANDARD_TP1_GENERIC_ACTION_UNPROVEN",
+            self.g.reserve_sell(scope=self.us,identity=unknown,symbol=symbol,**lower).status)
         proof=selected.prepare(c2,**options)
         self.assertEqual(1,proof.qty);self.assertEqual(sell,proof.identity)
         self.assertEqual("US_STANDARD_TP1_NATIVE_PROOF_REQUIRED",self.g.reserve_sell(scope=self.us,
@@ -245,6 +264,16 @@ class NativeUSDedicatedTP1(PreparedLifecycle):
             identity=sell,**(lower|{"qty":1,"client_order_key":proof.client_key,
                   "_us_standard_tp1_proof":replace(proof,digest="f"*64)})).status)
         self.assertEqual(0,self.count(self.g.reservations));self.assertEqual(0,self.count(self.g.us_standard_tp1_proofs))
+        # Deliberately corrupt isolated raw journal anchor: no prior claim
+        # exists, but this stage action already has a possible-send trace.
+        with self.engine.begin() as db:db.execute(self.g.dispatch_journal.insert().values(
+            attempt_id="orphan-stage-fixture",token_digest="f"*64,action_key=sell.action_key,
+            writer_term=1,snapshot_id=snap,status="POSSIBLE_SEND"))
+        self.assertEqual("US_STANDARD_TP1_TARGET_OR_STAGE_CHANGED",
+                         self.runtime.reserve_native_standard_tp1(c2,**options).status)
+        self.assertEqual(0,self.count(self.g.reservations));self.assertEqual(0,self.count(self.g.us_standard_tp1_proofs))
+        with self.engine.begin() as db:db.execute(self.g.dispatch_journal.delete().where(
+            self.g.dispatch_journal.c.attempt_id=="orphan-stage-fixture"))
         # Same original native reservation/proof transaction rolls back if
         # later original outcome completion fails; no duplicate stage/attempt.
         original_reserve=self.g.reserve_sell
@@ -274,48 +303,101 @@ class NativeUSDedicatedTP1(PreparedLifecycle):
         # Durable proof and common first-target corruption both fail closed.
         with self.engine.begin() as db:db.execute(self.g.us_standard_tp1_proofs.update().values(proof_digest="f"*64))
         self.assertIsNone(self.runtime.arm_sell(**arm))
-        with self.engine.begin() as db:db.execute(self.g.us_standard_tp1_proofs.update().values(proof_digest=proof.digest))
+        with self.engine.begin() as db:db.execute(self.g.us_standard_tp1_proofs.update().values(proof_digest=proof.digest,market="KR"))
+        self.assertIsNone(self.runtime.arm_sell(**arm))
+        with self.engine.begin() as db:db.execute(self.g.us_standard_tp1_proofs.update().values(market="US"))
         with self.engine.begin() as db:db.execute(reg.targets.update().values(digest="f"*64))
         self.assertIsNone(self.runtime.arm_sell(**arm))
         with self.engine.begin() as db:db.execute(reg.targets.update().values(digest=frozen.digest))
         self.assertEqual(1,self.count(self.g.dispatch_journal)) # original fake BUY only
-        begin=perf_counter();permit=self.runtime.arm_sell(**arm)
-        arm_ms=(perf_counter()-begin)*1000;self.assertIsNotNone(permit)
-        fake_sell=FakeTransport("lost_ack")
-        if supersede:
-            self.native_quote(symbol,later+D(".01"),bid=later+D(".01"),ask=later+D(".02"))
-        begin=perf_counter();result=self.runtime.dispatch_sell_fake(permit,fake_sell,verified_fresh_quote=True)
-        dispatch_ms=(perf_counter()-begin)*1000
-        if supersede:
-            self.assertNotEqual("FAKE_ACK_LOST",result);self.assertEqual([],fake_sell.requests)
+        def economics():
             with self.engine.connect() as db:
-                self.assertEqual("POSSIBLE_SEND",db.execute(sa.select(self.g.dispatch_journal.c.status).where(
-                    self.g.dispatch_journal.c.attempt_id=="native-tp1")).scalar_one())
-            fake_posts=0
+                app=tuple(db.execute(sa.select(applications.c.side,applications.c.applied_qty,applications.c.applied_notional,
+                    applications.c.priced_qty,applications.c.price_status,applications.c.settlement_status)
+                    .order_by(applications.c.side)).all())
+                ev=tuple(db.execute(sa.select(settlement_evidence.c.side,settlement_evidence.c.confirmed_cumulative_qty,
+                    settlement_evidence.c.execution_price).order_by(settlement_evidence.c.side,settlement_evidence.c.confirmed_cumulative_qty)).all())
+                custody=db.execute(sa.select(self.g.custody.c.holding,self.g.custody.c.orderable,self.g.custody.c.uncertain,
+                    self.g.custody.c.revision).where(self.g.custody.c.symbol==symbol)).one()
+                cash=db.execute(sa.select(self.buy.cash.c.spendable_micros,self.buy.cash.c.uncertain,self.buy.cash.c.revision)
+                    .where(self.buy.cash.c.market=="US")).one()
+                return (app,ev,custody,cash)
+        before_econ=economics()
+        self.assertEqual((("BUY",2,cost,2,"CONFIRMED","SETTLED"),),before_econ[0])
+        self.assertEqual((("BUY",1,entry),("BUY",2,entry)),before_econ[1])
+        self.assertEqual((2,2,False),tuple(before_econ[2])[:3])
+        self.assertFalse(before_econ[3][1])
+        original_final=selected.final_source_current;delay_count=[0]
+        def delay_after_local(link):
+            result=original_final(link)
+            if result:
+                self.now+=timedelta(seconds=2);delay_count[0]+=1
+                # Native exchange bid remains fresh. Original account-source
+                # TTL, not quote, is what just expired.
+                current_quote=self.runtime._native_quote_fence.read_bound_observation(self.proof_gate,owner,symbol,now=self.now,
+                    max_source_age=timedelta(seconds=5),max_observed_age=timedelta(seconds=5),
+                    require_two_sided=True,require_exchange_clock=True)
+                self.assertEqual(c2.item.quote,current_quote)
+                self.assertEqual(31,(self.now-datetime.fromisoformat(observed)).total_seconds())
+            return result
+        begin=perf_counter()
+        if mode=="ttl_arm":
+            with patch.object(selected,"final_source_current",side_effect=delay_after_local):
+                permit=self.runtime.arm_sell(**arm)
+            self.assertIsNone(permit);self.assertEqual(1,delay_count[0])
+            self.assertEqual(1,self.count(self.g.dispatch_journal))
+            self.assertEqual(before_econ,economics());fake_posts=0;dispatch_ms=0.0
         else:
-            self.assertEqual("FAKE_ACK_LOST",result);self.assertEqual(["native-tp1"],fake_sell.requests)
-            key=proof.client_key
-            self.assertEqual("ACK_BOUND_NO_DISPATCH",ack(self.runtime,sell,symbol,"native-tp1",key,"93","SELL"))
-            sd=self.runtime.receipts.receive(identity=sell,symbol=symbol,attempt_id="native-tp1",
-                observation=receipt(sell,key,"93","SELL",1,1,str(later)),authoritative_fill=True)
-            self.assertEqual("APPLIED",self.runtime.receipts.drain(sd));self.assertEqual("APPLIED",self.runtime.receipts.drain(sd))
-            with self.engine.connect() as db:
-                rr=db.execute(sa.select(self.g.reservations)).mappings().one()
-                aa=db.execute(sa.select(self.g.actions).where(self.g.actions.c.action_key==sell.action_key)).mappings().one()
-                self.assertEqual((1,1,True),(rr["requested"],rr["filled"],rr["terminal"]))
-                self.assertEqual(("SATISFIED",1,0),(aa["action_state"],aa["cumulative_filled_qty"],aa["remaining_target_qty"]))
-            # Original receipt economics applied; this is NOT a complete TP
-            # stage/retry ledger, and no second SELL may be issued.
-            fake_posts=1
-        self.assertEqual("PERMIT_INVALID_OR_SPENT",self.runtime.dispatch_sell_fake(permit,fake_sell,verified_fresh_quote=True))
+            permit=self.runtime.arm_sell(**arm);self.assertIsNotNone(permit)
+        arm_ms=(perf_counter()-begin)*1000
+        if mode!="ttl_arm":
+            fake_sell=FakeTransport("lost_ack")
+            if supersede:
+                self.native_quote(symbol,later+D(".01"),bid=later+D(".01"),ask=later+D(".02"))
+            begin=perf_counter()
+            if mode=="ttl_dispatch":
+                with patch.object(selected,"final_source_current",side_effect=delay_after_local):
+                    result=self.runtime.dispatch_sell_fake(permit,fake_sell,verified_fresh_quote=True)
+                self.assertEqual(1,delay_count[0]);self.assertEqual("FINAL_BALANCE_NO_TRANSPORT_RECORDED",result)
+            else:result=self.runtime.dispatch_sell_fake(permit,fake_sell,verified_fresh_quote=True)
+            dispatch_ms=(perf_counter()-begin)*1000
+            if supersede or mode=="ttl_dispatch":
+                self.assertNotEqual("FAKE_ACK_LOST",result);self.assertEqual([],fake_sell.requests)
+                with self.engine.connect() as db:
+                    self.assertEqual("PROVEN_NO_TRANSPORT_BALANCE" if mode=="ttl_dispatch" else "POSSIBLE_SEND",
+                        db.execute(sa.select(self.g.dispatch_journal.c.status).where(
+                        self.g.dispatch_journal.c.attempt_id=="native-tp1")).scalar_one())
+                self.assertEqual(before_econ,economics());fake_posts=0
+            else:
+                self.assertEqual("FAKE_ACK_LOST",result);self.assertEqual(["native-tp1"],fake_sell.requests)
+                key=proof.client_key
+                self.assertEqual("ACK_BOUND_NO_DISPATCH",ack(self.runtime,sell,symbol,"native-tp1",key,"93","SELL"))
+                sd=self.runtime.receipts.receive(identity=sell,symbol=symbol,attempt_id="native-tp1",
+                    observation=receipt(sell,key,"93","SELL",1,1,str(later)),authoritative_fill=True)
+                self.assertEqual("APPLIED",self.runtime.receipts.drain(sd))
+                econ=economics()
+                self.assertEqual((("BUY",2,cost,2,"CONFIRMED","SETTLED"),("SELL",1,later,1,"CONFIRMED","SETTLED")),econ[0])
+                self.assertEqual((("BUY",1,entry),("BUY",2,entry),("SELL",1,later)),econ[1])
+                self.assertEqual((1,1,True,before_econ[2][3]+1),tuple(econ[2]))
+                self.assertEqual((before_econ[3][0],True,before_econ[3][2]+1),tuple(econ[3]))
+                self.assertEqual("APPLIED",self.runtime.receipts.drain(sd));self.assertEqual(econ,economics())
+                with self.engine.connect() as db:
+                    rr=db.execute(sa.select(self.g.reservations)).mappings().one()
+                    aa=db.execute(sa.select(self.g.actions).where(self.g.actions.c.action_key==sell.action_key)).mappings().one()
+                    self.assertEqual((1,1,True),(rr["requested"],rr["filled"],rr["terminal"]))
+                    self.assertEqual(("SATISFIED",1,0),(aa["action_state"],aa["cumulative_filled_qty"],aa["remaining_target_qty"]))
+                # Original receipt economics applied; this is NOT a complete
+                # TP stage/retry ledger. No synthetic cash credit. 
+                fake_posts=1
+            self.assertEqual("PERMIT_INVALID_OR_SPENT",self.runtime.dispatch_sell_fake(permit,fake_sell,verified_fresh_quote=True))
         self.assertIsNone(self.runtime.arm_sell(**arm))
         self.assertEqual(1,self.count(self.g.reservations));self.assertEqual(1,self.count(self.g.us_standard_tp1_proofs))
         self.assertEqual(1,self.count(reg.targets));self.assertEqual(1,self.count(probe.table));self.assertEqual(1,len(source.calls))
         audit_result=reg.read_audit(scope=self.us,symbol=symbol,cycle=ident.lifecycle_id,contract_sha=binding["candidate_sha"])
         self.assertEqual(("ORIGINAL_TARGET_AUDIT_ONLY",frozen.digest),(audit_result.status,audit_result.digest))
         self.assertFalse(sa.inspect(self.engine).has_table(reg.enrollments.name))
-        print("US_STANDARD_TP1_DEDICATED_FIXTURE",dict(load=n,supersede=supersede,original_buy=2,first_target=1,
+        print("US_STANDARD_TP1_DEDICATED_FIXTURE",dict(load=n,mode=mode,original_buy=2,first_target=1,
             later_full=2,claim_requested=1,duplicate=0,rollback_exact=True,typed_proof=1,first_target_unchanged=True,
-            fake_sell_post=fake_posts,actual_post=0,original_receipt_economics_applied=not supersede,stage_completion=False,
+            fake_sell_post=fake_posts,actual_post=0,original_receipt_economics_applied=mode=="positive",stage_completion=False,
             prior_native_fake_GET=1,extra_protection_GET=0,reserve_ms=reserve_ms,arm_ms=arm_ms,
             fake_dispatch_ms=dispatch_ms,elapsed_ms=(perf_counter()-start)*1000),flush=True)

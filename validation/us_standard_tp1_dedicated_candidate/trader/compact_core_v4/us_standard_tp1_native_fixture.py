@@ -10,8 +10,10 @@ only this explicitly selected fixture; losing it fails closed.
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
-from dataclasses import dataclass
-from datetime import timedelta,datetime
+from dataclasses import dataclass,fields,is_dataclass
+from datetime import timedelta,datetime,date
+from decimal import Decimal
+from enum import Enum
 from hashlib import sha256
 import json,re
 import sqlalchemy as sa
@@ -36,13 +38,31 @@ def _text(x):return type(x) is str and bool(x) and x==x.strip()
 def _check(x,why):
     if not x:raise ValueError("US_STANDARD_TP1_FIXTURE:"+why)
 
+def _fixture_value(x):
+    """Exact retained typed fixture input digest; no repr, no opaque object."""
+    if x is None or type(x) in (str,bool,int,float):return x
+    if type(x) is Decimal:return ["Decimal",str(x)]
+    if type(x) is datetime:return ["datetime",x.isoformat()]
+    if type(x) is date:return ["date",x.isoformat()]
+    if type(x) is timedelta:return ["timedelta",x.days,x.seconds,x.microseconds]
+    if isinstance(x,Enum):return ["enum",type(x).__module__,type(x).__qualname__,_fixture_value(x.value)]
+    if type(x) is dict:
+        _check(all(type(k) is str for k in x),"exact fixture mapping")
+        return ["dict",{k:_fixture_value(v) for k,v in x.items()}]
+    if type(x) in (list,tuple):return [type(x).__name__,[_fixture_value(v) for v in x]]
+    if type(x) in (set,frozenset):return [type(x).__name__,sorted((_fixture_value(v) for v in x),key=_dump)]
+    if is_dataclass(x):return ["dataclass",type(x).__module__,type(x).__qualname__,
+                               {f.name:_fixture_value(getattr(x,f.name)) for f in fields(x)}]
+    raise ValueError("unproven fixture context type")
+
 def is_standard_tp1_family(identity):
     """Recognize exact action and obvious stage aliases; do not normalize into permission."""
     if not isinstance(identity,SemanticActionIdentity) or identity.market.strip().upper()!="US" or identity.strategy_owner.strip().upper()!="US_STANDARD":
         return False
     raw=identity.action.strip().upper()
     parts=re.split(r"[^A-Z0-9]+",raw)
-    return raw.startswith("SELL") and ("TP1" in parts or any(a=="TP" and b=="1" for a,b in zip(parts,parts[1:])))
+    return raw.startswith("SELL") and ("TP1" in parts or "TP01" in parts or "TAKEPROFIT1" in parts
+        or any(a=="TP" and b=="1" for a,b in zip(parts,parts[1:])) or raw in ("SELL:TAKE_PROFIT_1","SELL:TAKE_PROFIT_STAGE1"))
 
 def tp1_identity(scope,cycle):
     _check(type(scope) is Scope and scope.market=="US" and _text(cycle),"identity")
@@ -76,7 +96,7 @@ class USStandardTP1Proof:
                 and d["kind"]==KIND and d["scope"]==_scope(self.scope) and d["fixture_only"] is True
                 and d["order_authorized"] is False and _text(d["symbol"]) and d["symbol"]!="TQQQ"
                 and all(_sha(d[x]) for x in ("legacy_sha","candidate_sha","target_digest","first_event_id","first_event_digest",
-                    "original_buy_enrollment","original_buy_receipt","original_buy_action","current_advisory_digest","claim_token_digest"))
+                    "original_buy_enrollment","original_buy_receipt","original_buy_action","current_advisory_digest","claim_token_digest","current_context_digest"))
                 and d["action_key"]==self.identity.action_key and d["cycle"]==self.identity.lifecycle_id
                 and d["attempt_id"]==self.attempt_id and d["client_key"]==self.client_key
                 and self.client_key==tp1_client(self.identity,d["target_digest"])
@@ -109,6 +129,18 @@ class USStandardTP1FixtureRoute:
         self.runtime=runtime;self.registry=registry;self.g=runtime._gateway
         self.fence=runtime._native_quote_fence;self.gate=gate;self.owner=owner;self.basis=basis
         self._contexts={};self._inside=ContextVar("tp1_native_fixture_gateway_invocation",default=None)
+
+    def selected_action_allowed(self,identity,symbol):
+        # Explicit configured candidate scope: no arbitrary generic stage
+        # label can masquerade as a second TP1. Other legacy scratch cycles
+        # remain as before; no production/after-process-loss closure claim.
+        buy=self.registry.buy_identity
+        if (identity.market,identity.account_id,identity.strategy_owner,identity.lifecycle_id,symbol)!=(
+            buy.market,buy.account_id,buy.strategy_owner,buy.lifecycle_id,self.registry.buy_symbol):return True
+        from .us_runner_stage_ledger import is_runner_action
+        return (identity.action==ACTION and identity.action_instance is None or is_runner_action(identity)
+                or identity.action in ("SELL:HARD_STOP_FULL_EXIT","SELL:SOFT_STOP_LOSS","SELL:PERSISTENT_SOFT_STOP_FULL_EXIT")
+                    and identity.action_instance is None)
 
     def _one(self,c,t,where):
         return c.execute(sa.select(t).where(self.g._where(t,where))).mappings().one_or_none()
@@ -174,7 +206,8 @@ class USStandardTP1FixtureRoute:
             target_digest=target.digest,first_event_id=d["event_id"],first_event_digest=d["event_digest"],
             first_decision_price=d["decision_price"],original_buy_enrollment=buy.enrollment_digest,
             original_buy_receipt=buy.receipt_digest,original_buy_action=buy.context.identity.action_key,
-            current_advisory_digest=current["classifier_digest"],current_bid=str(item.quote.bid),current_ask=str(item.quote.ask),
+            current_advisory_digest=current["classifier_digest"],current_context_digest=_hash(_dump(_fixture_value(ctx))),
+            current_bid=str(item.quote.bid),current_ask=str(item.quote.ask),
             event_id=claim.identity,event_digest=event_digest,claim_token_digest=_hash(claim.token),
             source_generation=event.generation,source_sequence=event.sequence,decision_at=ctx.now.isoformat(),
             deadline=deadline.isoformat(),fixture_only=True,order_authorized=False))
@@ -211,6 +244,25 @@ class USStandardTP1FixtureRoute:
                 a.c.strategy_owner=="US_STANDARD",a.c.lifecycle_id==identity.lifecycle_id).limit(3)).scalars().all()
         allowed={buy.context.identity.action_key}|({identity.action_key} if own else set())
         if set(keys)!=allowed or len(keys)!=len(allowed):return False
+        anchors=c.execute(sa.select(t.c.attempt_id,t.c.action_key,t.c.client_order_key).where(
+            sa.or_(t.c.attempt_id==proof.attempt_id,t.c.action_key==identity.action_key,
+                   t.c.client_order_key==proof.client_key)).limit(2)).all()
+        if anchors!=([(proof.attempt_id,identity.action_key,proof.client_key)] if own else []):return False
+        journal=self.g.dispatch_journal
+        journals=c.execute(sa.select(journal).where(sa.or_(journal.c.attempt_id==proof.attempt_id,
+                     journal.c.action_key==identity.action_key)).limit(2)).mappings().all()
+        if journals:
+            if not own or len(journals)!=1:return False
+            j=journals[0]
+            if (j["attempt_id"]!=proof.attempt_id or j["action_key"]!=identity.action_key
+                or j["writer_term"]!=d["term"] or j["snapshot_id"]!=d["snapshot_id"]
+                or j["status"]!="POSSIBLE_SEND"):return False
+        typed=self.g.us_standard_tp1_proofs
+        proofs=c.execute(sa.select(typed).where(sa.or_(typed.c.attempt_id==proof.attempt_id,
+             sa.and_(typed.c.market=="US",typed.c.account==identity.account_id,typed.c.cycle==identity.lifecycle_id))).limit(2)).mappings().all()
+        if own:
+            if len(proofs)!=1 or proofs[0]["attempt_id"]!=proof.attempt_id or proofs[0]["proof_digest"]!=proof.digest:return False
+        elif proofs:return False
         reservations=c.execute(sa.select(r).where(self.g._where(r,physical)).limit(2)).mappings().all()
         if own:
             if len(reservations)!=1:return False
@@ -235,8 +287,8 @@ class USStandardTP1FixtureRoute:
                    self.g.cancel_proofs.c.attempt_id==proof.attempt_id).limit(1)).first() is not None:return False
         return True
 
-    def _validate(self,c,proof,inventory,*,own):
-        ctx=self._contexts.get(proof.event_id);d=json.loads(proof.body)
+    def _validate(self,c,proof,inventory,*,own,ctx=None):
+        ctx=self._contexts.get(proof.event_id) if ctx is None else ctx;d=json.loads(proof.body)
         if (ctx is None or not proof.valid() or inventory["uncertain"] is not False
              or inventory["snapshot_id"]!=d["snapshot_id"]
              or (inventory["holding"],inventory["orderable"])!=(d["holding"],d["orderable"])):return False
@@ -270,21 +322,27 @@ class USStandardTP1FixtureRoute:
         if ctx is None:return None
         proof=USStandardTP1Proof(ctx.claim.scope,identity,d["event_id"],d["event_digest"],attempt,d["client_key"],
                                d["qty"],row["payload"],row["proof_digest"])
-        if (not proof.valid() or row["account"]!=identity.account_id or row["cycle"]!=identity.lifecycle_id
+        if (not proof.valid() or row["market"]!="US" or row["account"]!=identity.account_id or row["cycle"]!=identity.lifecycle_id
             or row["stage"]!="TP1" or d["action_key"]!=identity.action_key):return None
         return proof
 
     def verify_preio(self,c,identity,attempt,inventory):
+        """Return exact verified proof and retained context under writer lock."""
         try:
             proof=self._stored(c,identity,attempt)
-            return proof is not None and self._validate(c,proof,inventory,own=True)
-        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):return False
+            ctx=None if proof is None else self._contexts.get(proof.event_id)
+            if proof is not None and ctx is not None and self._validate(c,proof,inventory,own=True,ctx=ctx):
+                return (proof,ctx)
+            return None
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):return None
 
-    def final_source_current(self,c,identity,attempt):
+    def final_source_current(self,link):
+        """Pure in-process final check: absolutely no SQL after original fences."""
         try:
-            proof=self._stored(c,identity,attempt)
-            return proof is not None and self._quote_current(self._contexts[proof.event_id],self.runtime._gate.clock())
-        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):return False
+            proof,ctx=link;now=self.runtime._gate.clock()
+            return (proof.valid() and ctx.claim.identity==proof.event_id and ctx.now<=now<=proof.deadline
+                    and self._quote_current(ctx,now))
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return False
 
     def handoff_source_current(self,proof):
         try:return self._quote_current(self._contexts[proof.event_id],self.runtime._gate.clock())
