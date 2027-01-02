@@ -45,8 +45,8 @@ jobs:
             test "$(git -C "$tree" rev-parse HEAD)" = "$BASE"
             echo "PIN $arm trader/db/repos.py expected=4194fc7b59eba19894773162fafbbb13c371c3e7 committed=$(git -C "$tree" rev-parse "HEAD:trader/db/repos.py") actual=$(git hash-object "$tree/trader/db/repos.py")"
             test "$(git hash-object "$tree/trader/db/repos.py")" = 4194fc7b59eba19894773162fafbbb13c371c3e7
-            echo "PIN $arm trader/pb1_engine.py expected=fee878c4333fa162957da17343cb6cbe6bfc9a7c committed=$(git -C "$tree" rev-parse "HEAD:trader/pb1_engine.py") actual=$(git hash-object "$tree/trader/pb1_engine.py")"
-            test "$(git hash-object "$tree/trader/pb1_engine.py")" = fee878c4333fa162957da17343cb6cbe6bfc9a7c
+            echo "PIN $arm trader/pb1_engine.py expected=fee878c4333fa162957da17343cb6cde6bfc9a7c committed=$(git -C "$tree" rev-parse "HEAD:trader/pb1_engine.py") actual=$(git hash-object "$tree/trader/pb1_engine.py")"
+            test "$(git hash-object "$tree/trader/pb1_engine.py")" = fee878c4333fa162957da17343cb6cde6bfc9a7c
             echo "PIN $arm trader/reconcile_kis.py expected=b43816a03812e76fc25d9e3e4b5ec2109c8c3958 committed=$(git -C "$tree" rev-parse "HEAD:trader/reconcile_kis.py") actual=$(git hash-object "$tree/trader/reconcile_kis.py")"
             test "$(git hash-object "$tree/trader/reconcile_kis.py")" = b43816a03812e76fc25d9e3e4b5ec2109c8c3958
             echo "PIN $arm trader/execution_claims.py expected=169e0a28f98cd4044376d0cdf0ae99f3bdb68d36 committed=$(git -C "$tree" rev-parse "HEAD:trader/execution_claims.py") actual=$(git hash-object "$tree/trader/execution_claims.py")"

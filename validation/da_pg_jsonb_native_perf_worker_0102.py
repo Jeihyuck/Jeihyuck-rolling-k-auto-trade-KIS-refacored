@@ -16,7 +16,7 @@ def blob(p):
 root=Path(os.environ["SOURCE_ROOT"])
 fixture_path=Path(os.environ["GITHUB_WORKSPACE"])/"validation/test_da_original_pg_native_compiler_0102.py"
 assert blob(fixture_path)=="64c0fab53f13e9c021e4144e6ec16f85cd347c1d"
-for module,pin,path in ((repos,os.environ["EXPECTED_REPOS"],"trader/db/repos.py"),(pb1_engine,"fee878c4333fa162957da17343cb6cbe6bfc9a7c","trader/pb1_engine.py"),(reconcile_kis,"b43816a03812e76fc25d9e3e4b5ec2109c8c3958","trader/reconcile_kis.py")):
+for module,pin,path in ((repos,os.environ["EXPECTED_REPOS"],"trader/db/repos.py"),(pb1_engine,"fee878c4333fa162957da17343cb6cde6bfc9a7c","trader/pb1_engine.py"),(reconcile_kis,"b43816a03812e76fc25d9e3e4b5ec2109c8c3958","trader/reconcile_kis.py")):
     path=root/path;assert Path(module.__file__).resolve()==path.resolve() and blob(path)==pin
 fixture=runpy.run_path(str(fixture_path))
 fn=fixture["test_original_pg_native_cumulative_compiler"];g=fn.__globals__
