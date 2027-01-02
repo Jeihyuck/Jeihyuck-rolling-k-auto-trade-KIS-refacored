@@ -2,7 +2,7 @@
 Exact private isolated fixture, not source/process/broker authentication,
 migration, mixed-version deployment or operating authority."""
 from dataclasses import dataclass
-from datetime import date,datetime
+from datetime import date,datetime,timedelta
 from decimal import Decimal
 from hashlib import sha256
 from threading import get_ident
@@ -129,11 +129,13 @@ class _KRHardLogicalTargetFixture:
             need(c.execute(self.mode.insert().values(key=self.mode_key,body=self.mode_body,digest=digest(self.mode_body))).rowcount==1)
         self.g._hard_target_fixture=self;self.g.claims._hard_target_fixture=self;self.installed=True
     def recognizes(self,identity):
-        return (type(identity) is SemanticActionIdentity and identity.env=="practice" and identity.market=="KR"
-            and identity.account_id==self.account and identity.strategy_owner=="PB1"
-            and type(identity.action) is str and "HARD_STOP" in identity.action.upper())
+        return (type(identity) is SemanticActionIdentity and all(type(v) is str for v in (identity.env,identity.market,identity.account_id,identity.strategy_owner,identity.action))
+            and identity.env.strip().lower()=="practice" and identity.market.strip().upper()=="KR"
+            and identity.account_id.strip()==self.account and identity.strategy_owner.strip().upper()=="PB1"
+            and "HARD_STOP" in identity.action.strip().upper())
     def selects(self,identity):
-        return (self.recognizes(identity) and identity.action==ACTION and identity.action_instance is None
+        return (self.recognizes(identity) and identity.env=="practice" and identity.market=="KR" and identity.account_id==self.account
+            and identity.strategy_owner=="PB1" and identity.action==ACTION and identity.action_instance is None
             and identity.trading_epoch_id==self.scope.epoch and identity.trade_date==self.scope.trading_date)
     def _mode(self,c):
         need(self.installed and self.g._hard_target_fixture is self and self.g.claims._hard_target_fixture is self
@@ -285,12 +287,13 @@ class _KRHardLogicalTargetFixture:
             and p["reason"]=="EXIT_HARD_STOP" and p["stage"]=="FULL_EXIT" and p["event_id"]==o["identity"] and p["event_digest"]==o["digest"]
             and p["contract_sha"] is None and p["stage_ledger_digest"] is None and p["quote_deadline"]==o["native_quote_deadline"])
         e=self._one(c,self.events,self.events.c.identity,o["identity"])
-        need(e is not None and e["state"]=="DONE" and e["digest"]==o["digest"] and e["symbol"]==symbol
+        need(e is not None and e["state"]=="DONE" and e["token"] is None and e["term"] is None and e["digest"]==o["digest"] and e["symbol"]==symbol
             and e["lane_key"]==IsolatedDurableDecisionInbox.key(self.scope,Lane.PB1_PROTECTION))
         item=decode(e["payload"],e["digest"])
         from .native_quote_generation_fence import NativeQuoteGenerationFence
         need(item.event.scope==self.scope and item.event.symbol==symbol and item.event.clock_source is ClockSource.NATIVE_EXCHANGE
-            and event_identity(item)==e["identity"] and o["native_quote_deadline_digest"]==NativeQuoteGenerationFence.deadline_digest(
+            and item.event.kind is EventKind.QUOTE and item.event.source_id=="KR_WS_SHARED" and item.lane is Lane.PB1_PROTECTION
+            and encode(item)==(e["payload"],e["digest"]) and event_identity(item)==e["identity"] and o["native_quote_deadline_digest"]==NativeQuoteGenerationFence.deadline_digest(
                 e["identity"],e["digest"],identity.action_key,leg["attempt"],o["native_quote_deadline"]))
         return p
     def post_handoff(self,c,ticket,clock):
@@ -299,9 +302,10 @@ class _KRHardLogicalTargetFixture:
             self._mode(c);need(type(ticket) is _Ticket and ticket.fixture is self and ticket.consumed and self._context(ticket,c))
             ident=ticket.identity;symbol=ticket.proof.symbol;leg=self._leg(c,ticket.attempt)["body"]
             row=c.execute(sa.select(self.g.custody).where(self.g._where(self.g.custody,self._physical(symbol)))).mappings().one_or_none()
+            self._linked(c,ident,symbol,leg)
             need(row is not None and row["account_source_proof"]==leg["source"] and row["snapshot_id"]==leg["source"]["snapshot"]
                 and account_balance_current(row,self.scope,ident,self.term,clock,conn=c,gateway=self.g))
-            self._linked(c,ident,symbol,leg)
+            observed=stamp(leg["source"]["observed"]);need(observed<=clock()<observed+timedelta(seconds=30))
         except (HardTargetDenied,KeyError,TypeError,ValueError,AttributeError,ArithmeticError) as e:
             raise HardTargetRollback("KR_HARD_TARGET_FINAL_SOURCE_FENCED") from e
     def _journal(self,c,identity,symbol,leg,p):
@@ -412,7 +416,11 @@ class _KRHardLogicalTargetFixture:
                 and t["cumulative_filled_qty"] is None and t["authoritative"] is False and r["filled"]==0 and r["terminal"] is False and r["native_economics_mode"] is None)
             expected=(None,None) if final or leg["ordinal"]==2 else (0,tb["logical_target"])
             need(a["action_state"]==("UNCERTAIN" if final else "IN_FLIGHT") and (a["cumulative_filled_qty"],a["remaining_target_qty"])==expected)
-            for table in (self.g.cancel_proofs,self.g.local_no_send):need(self._one(c,table,table.c.attempt_id,attempt) is None)
+            for table in (self.g.cancel_proofs,self.g.local_no_send,self.g.ack_bindings):need(self._one(c,table,table.c.attempt_id,attempt) is None)
+            need(c.execute(sa.select(self.g.receipts.c.digest).where(self.g.receipts.c.attempt_id==attempt).limit(1)).first() is None)
+            for table in (applications,evidence):
+                need(c.execute(sa.select(table.c.settlement_key).where(table.c.market=="KR",table.c.account_scope==self.account,
+                    table.c.trading_epoch_id==self.scope.epoch,table.c.client_order_key==leg["client"]).limit(1)).first() is None)
             if final:need(j["status"]=="POSSIBLE_SEND")
             else:
                 # Reservation schema lacks snapshot; exact original current custody and private runtime ticket establish the intended args.
