@@ -256,6 +256,15 @@ class FixtureRegistry:
                 snapshot_id=snapshot_id,custody_revision=inv["revision"],target_qty=decision.target_qty,
                 classification=decision.classification,reason=decision.reason,classifier_evidence=decision.classifier_evidence,
                 classifier_digest=decision.classifier_digest)
+            # Explicit prospective historical-source capture only; exact same
+            # original target writer/claim/custody and one immutable INSERT.
+            capture=getattr(self,"_historical_target_capture",None)
+            if capture is not None:
+                from copy import deepcopy
+                extra=capture(claim=claim,holdings=holdings,decision=decision,inventory=dict(inv),body=deepcopy(body))
+                if type(extra) is not dict or set(extra)!={"historical_source"} or not fresh():
+                    raise RuntimeError("FIXTURE_HISTORICAL_TARGET_CAPTURE_UNPROVEN")
+                body.update(extra)
             body_json=dump(body);body_digest=digest(body)
             c.execute(self.targets.insert().values(**key,symbol=symbol,contract_sha=decision.contract_sha,body=body_json,digest=body_digest))
             if not fresh():raise RuntimeError("FIXTURE_QUOTE_EXPIRED_BEFORE_COMMIT")

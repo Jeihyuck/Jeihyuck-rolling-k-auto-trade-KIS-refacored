@@ -121,13 +121,15 @@ class FixtureCurrent:
     term:int
 
 class USStandardTP1FixtureRoute:
-    def __init__(self,runtime,*,registry,gate,owner,basis,mode):
+    def __init__(self,runtime,*,registry,gate,owner,basis,mode,historical_capture=None):
         _check(mode=="ISOLATED_VALIDATION_FAKE_TRANSPORT_ONLY" and type(registry) is TypedNativeTargetRegistry
             and registry.runtime is runtime and registry.g is runtime._gateway and registry.engine is runtime._gateway.engine
             and type(runtime._native_quote_fence) is NativeQuoteGenerationFence and type(gate) is ScopedWSOwner
             and type(owner) is WSOwner and owner.scope==runtime._scope and _text(basis),"explicit exact fixture")
         self.runtime=runtime;self.registry=registry;self.g=runtime._gateway
         self.fence=runtime._native_quote_fence;self.gate=gate;self.owner=owner;self.basis=basis
+        _check(historical_capture is None or callable(historical_capture),"explicit historical fixture capture")
+        self._historical_capture=historical_capture
         self.second=None;self.third=None;self._contexts={};self._inside=ContextVar("tp1_native_fixture_gateway_invocation",default=None)
 
     def configure_second_fixture(self,authority):
@@ -211,7 +213,7 @@ class USStandardTP1FixtureRoute:
         _check(current is not None and current["contract_sha"]==d["contract_sha"],"current TP threshold or original higher priority")
         event_digest=encode(item)[1];deadline=min(event.source_at,event.observed_at)+AGE
         client=tp1_client(identity,target.digest)
-        body=_dump(dict(kind=KIND,scope=_scope(scope),symbol=sym,cycle=cycle,action_key=identity.action_key,
+        data=dict(kind=KIND,scope=_scope(scope),symbol=sym,cycle=cycle,action_key=identity.action_key,
             attempt_id=attempt_id,client_key=client,qty=qty,holding=holding.quantity,orderable=holding.orderable,
             snapshot_id=ctx.snapshot_id,term=ctx.term,legacy_sha=binding["legacy_sha"],candidate_sha=binding["candidate_sha"],
             native_lifecycle=binding["candidate_lifecycle_id"],portfolio_epoch=binding["candidate_portfolio_epoch_id"],
@@ -222,7 +224,9 @@ class USStandardTP1FixtureRoute:
             current_bid=str(item.quote.bid),current_ask=str(item.quote.ask),
             event_id=claim.identity,event_digest=event_digest,claim_token_digest=_hash(claim.token),
             source_generation=event.generation,source_sequence=event.sequence,decision_at=ctx.now.isoformat(),
-            deadline=deadline.isoformat(),fixture_only=True,order_authorized=False))
+            deadline=deadline.isoformat(),fixture_only=True,order_authorized=False)
+        if self._historical_capture is not None:data["historical_source"]=self._historical_capture(ctx,data)
+        body=_dump(data)
         proof=USStandardTP1Proof(scope,identity,claim.identity,event_digest,attempt_id,client,qty,body,_hash(body))
         _check(proof.valid(),"canonical proof")
         return proof,buy

@@ -226,6 +226,7 @@ class USStandardTP1SecondFixture:
         if self.partial_mode:
             _check(qty==2,"selected exact first partial fixture target2")
             data["first_partial_fixture"]=True
+        if self.parent._historical_capture is not None:data["historical_source"]=self.parent._historical_capture(ctx,data)
         body=_dump(data)
         proof=USStandardTP1SecondProof(ctx.claim.scope,identity,ctx.claim.identity,ed,attempt,client,qty,body,_hash(body))
         _check(proof.valid(),"exact ordinal2 canonical proof")
