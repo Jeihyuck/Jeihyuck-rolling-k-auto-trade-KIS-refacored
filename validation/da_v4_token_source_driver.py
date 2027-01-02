@@ -6,8 +6,8 @@ assert os.environ["GITHUB_ACTIONS"]=="true"
 repo=Path(os.environ["GITHUB_WORKSPACE"])
 base=Path(os.environ["RUNNER_TEMP"])
 market=os.environ["TOKEN_TREE"]
-blobs={"da":{"old":"eb5e015fbeb40570a34afa7f9152f97280985a76","fixed":"b1d880bdd3c44eef954e56af5fb0e0863f6a30b5"},
-       "v4":{"old":"2f96a8af1f41f228f1e3f24e3e05b5105ab4b438","fixed":"5995ec38e6c729df9a4ba6ad0aad9d7727d758a5"}}[market]
+blobs={"da":{"old":"eb5e015fbeb40570a34afa7f9152f97280985a76","fixed":"bd96ee150b8f6fd25c3153f9a620e64d01e41e02"},
+       "v4":{"old":"2f96a8af1f41f228f1e3f24e3e05b5105ab4b438","fixed":"c8afd9587649ff561599347c95ea48be3d5394ae"}}[market]
 workers={}
 def read(proc,prefix):
     while True:
@@ -29,7 +29,7 @@ try:
         ready=read(proc,"TOKEN_READY ")
         assert ready["arm"]==arm and ready["blob"]==blobs[arm]
         print("DA_V4_TOKEN_SOURCE_EXACT "+canon(dict(tree=market,**ready)),flush=True)
-    all_samples=[]
+    all_samples=[];strict=[]
     for load in (5,10,15):
         order=["old","fixed"]*10
         random.Random(20270102+load).shuffle(order)
@@ -60,12 +60,15 @@ try:
                     v=sorted(r[arm][phase][metric] for r in rows)
                     assert len(v)==20
                     stats[arm]={"mean":statistics.mean(v),"p95":v[math.ceil(.95*len(v))-1],"max":max(v)}
+                strict.append(stats["fixed"]["mean"]<=stats["old"]["mean"] and stats["fixed"]["p95"]<=stats["old"]["p95"])
                 print("DA_V4_TOKEN_SOURCE_COST "+canon(dict(tree=market,load=load,phase=phase,metric=metric,n=20,**stats,
                     mean_nonregression=stats["fixed"]["mean"]<=stats["old"]["mean"],p95_nonregression=stats["fixed"]["p95"]<=stats["old"]["p95"])),flush=True)
     assert len(all_samples)==66
     out=base/("token-source-"+market+"-all-raw.json")
     out.write_text(canon({"tree":market,"pairs":all_samples,"broker_authenticated":False,"order_authority":False}),encoding="utf8")
     print("DA_V4_TOKEN_SOURCE_SCOPE HOLD: actual client source only; no simultaneous native strategy/protection/order/Tick or practice acceptance",flush=True)
+    print("DA_V4_TOKEN_SOURCE_STRICT "+canon(dict(tree=market,passed=sum(strict),total=len(strict))),flush=True)
+    assert len(strict)==12 and all(strict),"strict source wall/CPU mean/P95 regression"
 finally:
     for proc in workers.values():
         if proc.poll() is None:

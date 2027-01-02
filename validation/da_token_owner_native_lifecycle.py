@@ -28,7 +28,7 @@ from hashlib import sha1
 module_path=Path(token_module.__file__).resolve()
 assert module_path==Path(os.environ["DA_EXACT_TREE"]).resolve()/"trader/us/execution/kis_us_client.py",module_path
 module_raw=module_path.read_bytes()
-assert sha1(("blob "+str(len(module_raw))+chr(0)).encode()+module_raw).hexdigest()==("eb5e015fbeb40570a34afa7f9152f97280985a76" if ARM=="old" else "b1d880bdd3c44eef954e56af5fb0e0863f6a30b5")
+assert sha1(("blob "+str(len(module_raw))+chr(0)).encode()+module_raw).hexdigest()==("eb5e015fbeb40570a34afa7f9152f97280985a76" if ARM=="old" else "bd96ee150b8f6fd25c3153f9a620e64d01e41e02")
 
 def reset_auth(m,tmp):
     d=tmp/"private-token-scope";d.mkdir(mode=0o700)
