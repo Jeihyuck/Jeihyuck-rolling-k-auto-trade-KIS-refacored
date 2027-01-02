@@ -53,10 +53,16 @@ class SameClaimObservation(DurableSourceDebt):
                 return c.execute(sa.select(sa.func.count()).select_from(tab).where(*pred)).scalar_one()
             physical=lambda tab:(tab.c.market=="KR",tab.c.account==h.account,tab.c.symbol==TARGET)
             binding=c.execute(sa.select(g.binding).where(*physical(g.binding))).mappings().all()
-            self.assertEqual(1,len(binding));self.assertEqual((self.scope.epoch,"PB1",h.buy_ident.lifecycle_id),
-                (binding[0]["epoch"],binding[0]["owner"],binding[0]["lifecycle"]))
+            # Exact original synthetic seed: ReservationGatewayContract A
+            # life1/life2/life4 + BuyCashGate newA; native make_ws remaps
+            # all four A bindings to 005930. Do NOT label unique authority.
+            aliases=sorted((r["epoch"],r["owner"],r["lifecycle"]) for r in binding)
+            self.assertCountEqual([(self.scope.epoch,"PB1","life1"),(self.scope.epoch,"KR_INFINITE","life2"),
+                (self.scope.epoch,"TQQQ_INFINITE","life4"),(self.scope.epoch,"PB1","newA")],aliases)
+            self.assertEqual("newA",h.buy_ident.lifecycle_id)
             keys=c.execute(sa.select(a.c.action_key).where(a.c.market=="KR",a.c.account_id==h.account,
-                a.c.trading_epoch_id==self.scope.epoch,a.c.strategy_owner=="PB1",a.c.lifecycle_id==h.buy_ident.lifecycle_id)).all()
+                sa.or_(*(sa.and_(a.c.trading_epoch_id==epoch,a.c.strategy_owner==owner,a.c.lifecycle_id==life)
+                    for epoch,owner,life in aliases)))).all()
             self.assertEqual([],keys)
             self.assertEqual(0,count(t,t.c.attempt_id=="a"));self.assertEqual(0,count(g.dispatch_journal,g.dispatch_journal.c.attempt_id=="a"))
             self.assertEqual(0,count(g.dispatch_journal,g.dispatch_journal.c.action_key==h.buy_ident.action_key))
@@ -71,7 +77,8 @@ class SameClaimObservation(DurableSourceDebt):
             self.assertFalse(cash["uncertain"])
             return dict(token=row["token"],term=row["term"],digest=row["digest"],action=0,attempt=0,reserve=0,ack=0,journal=0,receipt=0,
                 outcomes=0,applications=0,evidence=0,custody=[custody["holding"],custody["orderable"],custody["uncertain"]],
-                cash=[cash["snapshot_id"],cash["spendable_micros"],cash["revision"],cash["uncertain"]],peer_pending=7)
+                cash=[cash["snapshot_id"],cash["spendable_micros"],cash["revision"],cash["uncertain"]],peer_pending=7,
+                binding_aliases=aliases,unique_physical_binding=False)
     def settle_positive(self,s,selected):
         h=self.h;ds=self.settle_buy()
         client=h.ack(selected.identity,s,selected.attempt_id,"0000000411");sell=[]
@@ -165,7 +172,7 @@ class SameClaimObservation(DurableSourceDebt):
         self.assertEqual(4 if MODE=="coherent" else 2,self.h.count(evidence))
         self.assertEqual(1,len(self.h.fake.requests))
         print("KR_SAME_CLAIM_OBSERVATION "+canonical(dict(mode=MODE,holds=self.load,peer_pending=7,initial_veto=self.buy_result.status,
-            retained_claim_before_after=True,exact_pristine=True,ordinary_driver_head="ENTRY_ACTIVE_CLAIM_REVIEW_REQUIRED",automatic_retry=0,
+            retained_claim_before_after=True,exact_no_economic_anchors=True,synthetic_binding_alias_count=4,unique_physical_binding=False,ordinary_driver_head="ENTRY_ACTIVE_CLAIM_REVIEW_REQUIRED",automatic_retry=0,
             manual_result=result,manual_ms=manual_ms,coherent_source_restored=(MODE=="coherent"),state_before_manual=expected,
             wake_next_peer=next_peer,sibling_fake=1,sibling_gross=940,sibling_ms=sibling_ms,
             target_fake=1 if MODE=="coherent" else 0,target_gross=49 if MODE=="coherent" else None,
