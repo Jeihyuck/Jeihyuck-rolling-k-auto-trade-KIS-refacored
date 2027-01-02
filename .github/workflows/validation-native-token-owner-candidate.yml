@@ -1,0 +1,78 @@
+name: Validation-only DA current native scoped token cache controls
+on:
+  push:
+    branches: ["validation-da-native-token-owner-candidate-0102"]
+permissions:
+  contents: read
+jobs:
+  candidate-source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact approved original and candidate artifact only
+        run: |
+          set -euo pipefail
+          BASE=206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git rev-parse HEAD^)" = f9740be27bb03a21e734b219f1288e7af525c82e
+          git diff --exit-code "$BASE" HEAD -- trader migrations tests scripts
+          test "$(git hash-object validation/token_owner_candidate/kis_us_client.py)" = b1d880bdd3c44eef954e56af5fb0e0863f6a30b5
+          test "$(git hash-object validation/native_token_owner_candidate_controls.py)" = 3f31a7245d4db9f71f2c2d126b7d9325c2f01bc9
+          git worktree add --detach "$RUNNER_TEMP/native-candidate" "$BASE"
+          test "$(git hash-object "$RUNNER_TEMP/native-candidate/trader/us/execution/kis_us_client.py")" = eb5e015fbeb40570a34afa7f9152f97280985a76
+          cp validation/token_owner_candidate/kis_us_client.py "$RUNNER_TEMP/native-candidate/trader/us/execution/kis_us_client.py"
+          test "$(git hash-object "$RUNNER_TEMP/native-candidate/trader/us/execution/kis_us_client.py")" = b1d880bdd3c44eef954e56af5fb0e0863f6a30b5
+          test "$(git -C "$RUNNER_TEMP/native-candidate" diff --name-only HEAD -- trader migrations tests)" = "trader/us/execution/kis_us_client.py"
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1
+          mkdir -p "$RUNNER_TEMP/font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: Actual native token endpoint and balance request private owner controls
+        run: |
+          set -euo pipefail
+          tree=DA
+          for d in memory file legacy special concurrent; do mkdir -p "$RUNNER_TEMP/native-token-$tree-$d"; done
+          run_phase() {
+            local phase="$1"; local dir="$2"
+            (cd "$RUNNER_TEMP/native-token-$tree-$dir"
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$RUNNER_TEMP/native-candidate" MPLCONFIGDIR="$RUNNER_TEMP/font" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice STRATEGY_ENV=practice CANO=00000000 ACNT_PRDT_CD=01 US_BALANCE_EXCHANGES="NASD,NYSE,AMEX" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 RUNNER_TEMP="$RUNNER_TEMP" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" TOKEN_FIXTURE_PHASE="$phase" TOKEN_FIXTURE_DA="$tree" python - <<'PY'
+          import sys,os,runpy
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          runpy.run_path(os.environ["GITHUB_WORKSPACE"]+"/validation/native_token_owner_candidate_controls.py",run_name="__main__")
+          PY
+            )
+          }
+          for spec in memory:memory seed_A_file:file file_same:file file_foreign:file file_B_same:file legacy:legacy special:special; do
+            run_phase "${spec%:*}" "${spec#*:}" | tee -a "$RUNNER_TEMP/candidate.log"
+          done
+          run_phase concurrent concurrent >"$RUNNER_TEMP/concurrent1.log" 2>&1 & p1=$!
+          run_phase concurrent concurrent >"$RUNNER_TEMP/concurrent2.log" 2>&1 & p2=$!
+          r1=0; r2=0; wait "$p1" || r1=$?; wait "$p2" || r2=$?
+          cat "$RUNNER_TEMP/concurrent1.log" "$RUNNER_TEMP/concurrent2.log" | tee -a "$RUNNER_TEMP/candidate.log"
+          test "$r1" = 0 && test "$r2" = 0
+          python - "$RUNNER_TEMP/candidate.log" "$tree" <<'PY'
+          import json,sys
+          lines=open(sys.argv[1]).read().splitlines()
+          def rows(marker):
+              return [json.loads(x.split(marker,1)[1]) for x in lines if marker+"{" in x]
+          fixed=rows("US_TOKEN_CACHE_OWNER_FIXED ")
+          assert len(fixed)==24 and all(x["tree"]==sys.argv[2] and x["same_local_account_scope"] and x["bearer_matches_current_dummy_credential"] and x["generic_balance_complete"] and not x["real_auth"] and x["real_orders"]==0 for x in fixed)
+          assert sum(x["fake_balance_gets"] for x in fixed)==72 and sum(x["token_issuances"] for x in fixed)==18
+          concurrent=[x for x in fixed if x["case"]=="same_A_concurrent_process"]
+          assert len(concurrent)==2 and sum(x["token_issuances"] for x in concurrent)==1
+          bad=rows("US_TOKEN_CACHE_OWNER_ADVERSE ")
+          assert len(bad)==6 and {x["case"] for x in bad if x["matched"]}=={"same_key_prior_actual_file_fallback"}
+          assert all(x["fake_gets"]==0 and x["token_endpoint_calls"]==1 and not x["auth"] and x["orders"]==0 for x in bad)
+          file=rows("US_TOKEN_CACHE_OWNER_FILE_FAILURE ");off=rows("US_TOKEN_CACHE_OWNER_OFFLINE ");privacy=rows("US_TOKEN_CACHE_OWNER_PRIVACY ")
+          assert len(file)==len(off)==1 and file[0]["write_denied"] and file[0]["lock_denied"] and file[0]["sanitized"] and off[0]["blocked"]
+          assert len(privacy)==1 and privacy[0]["malformed_owner_denied"]==4 and privacy[0]["malformed_token_denied"] and privacy[0]["sanitized"]
+          print("US_TOKEN_CACHE_OWNER_CANDIDATE_SUMMARY "+json.dumps(dict(tree=sys.argv[2],fixed=fixed,adverse=bad,file=file,offline=off,privacy=privacy),sort_keys=True))
+          PY
