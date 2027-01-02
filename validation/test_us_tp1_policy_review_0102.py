@@ -43,7 +43,8 @@ def calc(b,r,**kw):
 def gb_obs(r,**kw):
     end=NOW.replace(second=0)
     return replace(GivebackObservation(SCOPE,r.digest,NOW,end,D("96"),D("96"),end,NOW,end-timedelta(minutes=5),
-        D("30"),D("1000"),D("300"),D("20"),3,3,3,True,True,True,True,"NOT_TRIGGERED","CLEAR"),**kw)
+        D("30"),D("1000"),D("300"),D("20"),3,3,3,True,True,True,True,"NOT_TRIGGERED","CLEAR",
+        "same-basis","fixture-event","b"*64,"c"*64,"d"*64),**kw)
 
 class PolicyReview(unittest.TestCase):
     def test_legacy_exact_baseline_and_boundary_grid(self):
@@ -112,16 +113,22 @@ class PolicyReview(unittest.TestCase):
         for mode,enabled,tq in (("BASELINE",False,2),("BASELINE",True,2),("FULL",False,10),
                                  ("SELECTIVE",False,7),("SELECTIVE",True,7)):
             r=review(b,mode,enabled);t=calc(b,r)
-            g=giveback_review(review=r,base_contract=b,observation=gb_obs(r))
+            g=giveback_review(review=r,base_contract=b,observation=gb_obs(r,completed_close=D("103"),fresh_mark=D("103"),
+                initial_cost=D("1300"),remaining_cost=D("1000"),realized_pnl=D("-25"),peak_cycle_profit=D("39"),
+                holding=10,orderable=10,shared_remaining=10))
             self.assertEqual(tq,t.target_qty)
-            self.assertEqual(1 if enabled else 0,g.target_qty)
+            self.assertEqual(5 if enabled else 0,g.target_qty)
+            if enabled:self.assertEqual(t.context,g.context)
             self.assertEqual(t,choose_review(original_exit_active=False,original_exit_state="CLEAR",tp1=t,giveback=g))
             self.assertEqual("US_REVIEW_ORIGINAL_EXIT_PRIORITY",choose_review(original_exit_active=True,original_exit_state="CLEAR",tp1=t,giveback=g).status)
             self.assertEqual("US_REVIEW_EXISTING_EXIT_UNPROVEN",choose_review(original_exit_active=False,original_exit_state="UNKNOWN",tp1=t,giveback=g).status)
         r=review(b,"SELECTIVE",True)
-        done=calc(b,r,stage_state="DONE_CONFIRMED")
+        done=calc(b,r,qty=3,mark="96",stage_state="DONE_CONFIRMED")
         g=giveback_review(review=r,base_contract=b,observation=gb_obs(r))
         self.assertEqual(g,choose_review(original_exit_active=False,original_exit_state="CLEAR",tp1=done,giveback=g))
+        self.assertEqual("US_REVIEW_INPUT_UNPROVEN",choose_review(original_exit_active=False,original_exit_state="CLEAR",tp1=calc(b,r,qty=4,mark="96",stage_state="DONE_CONFIRMED"),giveback=g).status)
+        self.assertEqual("US_REVIEW_INPUT_UNPROVEN",choose_review(original_exit_active=False,original_exit_state="CLEAR",tp1=done,giveback=replace(g,target_qty=2)).status)
+        self.assertEqual("US_REVIEW_NO_NEW_TARGET",choose_review(original_exit_active=False,original_exit_state="CLEAR",tp1=calc(b,r,qty=0,mark="96",stage_state="DONE_CONFIRMED"),giveback=g).status)
         for changes,status in ((dict(fresh_mark=D("98")),"STR05_NOT_TRIGGERED_OR_RECOVERED"),
             (dict(peak_cycle_profit=D("29.9999")),"STR05_NOT_TRIGGERED_OR_RECOVERED"),
             (dict(holding=0,orderable=0,shared_remaining=0,remaining_cost=D("0")),"STR05_NO_PARTIAL_QUANTITY"),
