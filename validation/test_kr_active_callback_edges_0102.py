@@ -78,6 +78,8 @@ class ActiveReadingEdges(ActiveReadingObservation):
             self.fresh_candidate_quote();self.go.set();self.assertTrue(self.veto.wait(15),self.entry_error);self.assertIsNone(self.entry_error)
             self.assert_original_claim();s,selected,sibling_ms=self.hard_sibling();self.assertEqual("READING",self.marker()["state"])
             if CASE=="stop":
+                # Actual old ENTRY callback must still be waiting when stop begins.
+                self.assertFalse(self.finished.is_set());self.assertLess(monotonic(),self.notice.mono_cutoff)
                 def stop():self.stop_result=self.driver.stop(timeout=8)
                 stop_thread=Thread(target=stop);stop_thread.start();self.until(lambda:self.driver._stop.is_set(),seconds=3)
         finally:self.source_release.set()
