@@ -44,7 +44,7 @@ def optional(value):
     need(is_dataclass(value))
     return asdict(value)
 
-def source_state(m):
+def source_state(m,*,captured_positions=None):
     s=m.second;fx=m.fx
     # Full provided in-memory dataclass contents including raw book/ACK
     # mappings, immutable cutoff bodies and original observed/custody cap.
@@ -56,7 +56,7 @@ def source_state(m):
     b=fx.original_buy;bc=b.context;q=bc.quote
     data=dict(third=capture(m),second=capture(s),second_partial=optional(s.partial_cap),second_cancel=optional(s.cancel2),
         admission=m.admission,scope=asdict(m.scope),identity=asdict(m.identity),now=fx.now,base=fx.base,
-        positions=[fx.position(i) for i in (0,2,3,5,10)],
+        positions=([fx.position(i) for i in (0,2,3,5,10)] if captured_positions is None else captured_positions),
         fixture_original_buy=dict(status=b.status,receipt_digest=b.receipt_digest,candidate_sha=b.candidate_sha,
             enrollment_digest=b.enrollment_digest,verified_qty=b.verified_applied_qty,verified_notional=b.verified_applied_notional,
             binding_json=b.binding_json,price_basis=b.price_basis,order_authorized=b.order_authorized,

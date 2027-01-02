@@ -25,14 +25,17 @@ FAULT=ContextVar("kr_prior_prefix_fault",default=None)
 
 def exact_source_refs(m):
     registry=m.e.registry;p=m.second.prior
-    # Same callback objects and original historical adapter source.
+    position=m.fx.position
+    need(getattr(position,"__self__",None) is m.fx and getattr(position,"__func__",None) is not None)
+    # Same callback objects and original historical adapter source. Exact
+    # bound self/function, not a fresh bound-method wrapper identity.
     def retained(x):
         # Exact object identities plus source_state canonical contents.
         return (x.cap,x.cancel,x.balance,x.cutoff,x.closed,x.acks,x.books)+tuple(
             v for mapping in (x.closed,x.acks,x.books) for _,v in sorted(mapping.items()))
     return refs(m)+(m.receipts,m.receipts.sell,m.atomic_apply,m.second.third_prior,p._retry_prior,
         registry.verify_historical_buy,registry.verify_historical_target,registry.verify_historical_prior,
-        m.second.partial_cap,m.second.cancel2)+retained(m)+retained(m.second)
+        position.__self__,position.__func__,m.second.partial_cap,m.second.cancel2)+retained(m)+retained(m.second)
 
 class PrefixWindow:
     def __init__(self,receipt,receipt_digest):
@@ -101,6 +104,12 @@ class PrefixWindow:
         # mutation guard, and original local_retry still validates them
         # independently on every chain invocation.
         h=m.locked(c);need(h is not None and h["holding"]==2 and h["orderable"]==2)
+        # Exact original fixture position callback is invoked BEFORE final
+        # raw reads. A persistent raw mutation in that callback must be
+        # visible to the table fingerprint. Reuse only these copied inputs
+        # for the callback-free retained-source comparison after last SELECT.
+        positions=deepcopy([m.fx.position(i) for i in (0,2,3,5,10)])
+        source_before=source_state(m,captured_positions=positions)
         parts=[]
         for (t,bound),(cols,pk) in zip(latest,self.columns):
             rows=[dict(x) for x in c.execute(sa.select(t).limit(bound+1)).mappings().all()]
@@ -116,8 +125,10 @@ class PrefixWindow:
                 need(len(owner)==1 and owner[0]["epoch"]==m.scope.epoch and owner[0]["owner"]=="PB1"
                     and owner[0]["lifecycle"]==m.identity.lifecycle_id)
             parts.append((t.name,len(rows),_fingerprint_rows(rows,cols,pk,t.name)))
+        self.active_context(c)
+        need(source_state(m,captured_positions=positions)==source_before)
         self.reads+=1
-        return tuple(parts),source_state(m),dict(h)
+        return tuple(parts),source_before,dict(h)
 
     def projection_key(self,c,cap,source):
         self.active_context(c);m=self.m;second=m.second

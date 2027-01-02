@@ -3,6 +3,9 @@ All old original and cold source validation remain separate.
 """
 from dataclasses import replace
 from copy import deepcopy
+from contextlib import ExitStack
+from types import MethodType
+from unittest.mock import patch
 from datetime import timedelta
 import json
 import sqlalchemy as sa
@@ -75,10 +78,10 @@ class KRPriorApplyFaults(KRActualThirdFinal):
         key=canonical_settlement_key(obs);eid=_evidence_id(obs)
         original_source=m.second.cancel2;original_cap=m.second.cap
         for kind in ("observed_prior_dml","raw_prior_dml","mutated_prior_source","equivalent_replaced_prior_cap","mutated_projection_keys",
-                     "raw_own_application","raw_own_evidence","late_last_guard_prior_dml"):
-            seen=[];report=[]
+                     "raw_own_application","raw_own_evidence","late_last_guard_prior_dml","late_position_callback_raw_dml"):
+            seen=[];report=[];position_mutations=[];armed=[]
             def fault(c,manager,phase):
-                if kind=="late_last_guard_prior_dml":
+                if kind in ("late_last_guard_prior_dml","late_position_callback_raw_dml"):
                     if phase!="BEFORE_LAST_PRE_ECONOMIC_GUARD":return
                 elif phase!="BEFORE_REPEATED_PRIOR_PROOF":return
                 seen.append(phase);self.assertIs(manager,m)
@@ -96,15 +99,32 @@ class KRPriorApplyFaults(KRActualThirdFinal):
                     # This is an adversarial changed current projection
                     # context; original enclosing scope still resets it.
                     prior._retry_prior.set((ctx[0],ctx[1],ctx[2]+((m.g.attempts,"attempt_id","unproved-extra"),)))
+                elif kind=="late_position_callback_raw_dml":
+                    armed.append(c)
                 elif kind=="raw_own_application":
                     self.raw_mutation(c,applications.name,"applied_qty","settlement_key",1,key)
                 elif kind=="raw_own_evidence":
                     self.raw_mutation(c,evidence.name,"execution_price","evidence_id",27,eid)
             try:
-                with m.installed(),installed(report,fault=fault):
+                with ExitStack() as stack:
+                    if kind=="late_position_callback_raw_dml":
+                        original_position=self.position
+                        # Bind one known test wrapper BEFORE optimizer start.
+                        # Its exact self/function is pinned, and the genuine
+                        # original position callback still returns its value.
+                        def position(owner,*a,**kw):
+                            result=original_position(*a,**kw)
+                            if armed and not position_mutations:
+                                self.raw_mutation(armed[0],"cc_v4_fixture_kr_tp1_ordinal2_cancel_source",
+                                    "digest","attempt_id","e"*64,SPEC.attempt)
+                                position_mutations.append(True)
+                            return result
+                        stack.enter_context(patch.object(self,"position",new=MethodType(position,self)))
+                    stack.enter_context(m.installed());stack.enter_context(installed(report,fault=fault))
                     with self.assertRaises((SettlementConflict,ValueError)):m.receipts.drain_sell(rr)
             finally:m.second.cancel2=original_source;m.second.cap=original_cap
             self.assertEqual(1,len(seen),(kind,seen));self.assertEqual(1,len(report))
+            self.assertEqual([True] if kind=="late_position_callback_raw_dml" else [],position_mutations,kind)
             self.assertFalse(report[0]["final_pre_economic_guard"],kind)
             self.assertEqual(before,self.exact_third_snapshot(),kind)
         report=[]
@@ -124,8 +144,8 @@ class KRPriorApplyFaults(KRActualThirdFinal):
         self.assertFalse(replay["final_pre_economic_guard"]);self.assertEqual(0,replay["reused_prior_only"])
         self.assertGreater(replay["outside_original_checks"],0)
         self.assertEqual(["a","stop",ATTEMPT,SPEC.attempt,THIRD_SPEC.attempt],self.transport.requests)
-        print("KR_TP1_PRIOR_APPLY_MUTATION_CONTROLS",json.dumps(dict(exact_negative_count=8,
+        print("KR_TP1_PRIOR_APPLY_MUTATION_CONTROLS",json.dumps(dict(exact_negative_count=9,
             prior_dml_raw_and_source_projection_held=True,actual_transient_own_app_evidence_mutation_held=True,
-            last_pre_economic_guard_mutation_held=True,exact_native_rollback=True,final_holding=0,
+            last_pre_economic_guard_mutation_held=True,late_bound_position_callback_raw_mutation_held=True,exact_native_rollback=True,final_holding=0,
             actual_applied_replay_unchanged=True,native_receipt_windows=report,real_orders=0,
             order_authorized=False,stage_authorized=False),sort_keys=True))
