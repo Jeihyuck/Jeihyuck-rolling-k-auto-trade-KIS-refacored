@@ -79,7 +79,17 @@ class ActualConcurrentOwnerSources(ActualOwnerSourceBaseline):
         self.assertTrue(self.driver.start());self.assertTrue(self.paused.wait(15));self.assertTrue(self.bal_enter.wait(15))
         self.marker("ACTIVE");self.assertTrue(self.durable(self.old));p0=self.poll()
         self.assertIsNotNone(p0["active_token"]);self.assertEqual(self.old_token,p0["verified_token"])
-        self.healthy_holds();hold_ms=max((h.ended[(1,s)]-h.starts[s])*1000 for s in h.symbols)
+        self.healthy_holds()
+        with h.lock:
+            hold_ms=max((h.ended[(1,s)]-h.starts[s])*1000 for s in h.symbols)
+            hold_claims=[c for wave,s,c,out in h.results if wave==1]
+        self.assertEqual(self.load,len(hold_claims))
+        # An active ordinary KR account poll deliberately cannot prove current
+        # canonical custody coverage. A threshold NO_ORDER is not healthy
+        # coverage: preserve the exact original negative health distinction.
+        held_rows=[h.event_row(c) for c in hold_claims]
+        self.assertTrue(all(r["state"]=="NO_ORDER" and r["coverage_proof"] is None and r["coverage_digest"] is None for r in held_rows))
+        self.assertTrue(all(r["no_order_reason"]=="KR_NATIVE_PROTECTION_NOT_TRIGGERED" for r in held_rows))
         self.assertFalse(self.release.is_set());self.assertFalse(self.bal_release.is_set())
         self.assertTrue(self.source.health()[TARGET]["active"]);self.assertTrue(self.driver._threads["native_balance"].is_alive())
         self.assertEqual([],self.callbacks);self.assertEqual([],self.entry_rows())
@@ -149,7 +159,7 @@ class ActualConcurrentOwnerSources(ActualOwnerSourceBaseline):
         compare=dict(raw=sorted((x["symbol"],x["raw_sha"],x["market_observed"]) for x in self.http),
             old_balance_rows=self.balance_reads[0]["rows_sha"],new_balance_rows=self.new_source_calls[0]["rows_sha"],
             old_balance_at=self.balance_reads[0]["observed"],new_balance_at=self.new_source_calls[0]["observed"],
-            old_entries=0,old_callbacks=0,old_fakes=0,old_hints=0,retry_ms=retry_ms,new_fake=1,new_gross=940)
+            old_entries=0,old_callbacks=0,old_fakes=0,old_hints=0,old_threshold_no_order_without_coverage=self.load,retry_ms=retry_ms,new_fake=1,new_gross=940)
         print("KR_OWNER_CONCURRENT_SOURCES "+canonical(dict(arm=ARM,holds=self.load,candidates=len(NAMES),comparable=compare,
             comparable_sha=sha256(canonical(compare).encode()).hexdigest(),
             external_retire_before_join=ARM=="old",early_new_owner=ARM=="old",early_new_balance_calls=0,
