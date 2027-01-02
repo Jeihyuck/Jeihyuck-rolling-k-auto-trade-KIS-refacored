@@ -36,13 +36,14 @@ jobs:
         run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11
       - name: original KR native BUY fixture read profile
         run: |
-          test "$(git rev-parse HEAD^)" = 2e36ef94e5684b1c6050b5dbd498396384bb1c40
-          test "$(git rev-parse HEAD^^)" = d232515e7375610fc4e94e9bcbdd788dbb818827
+          test "$(git rev-parse HEAD^)" = 90cfb42bbc694615eea7fe5771286769909c8990
+          test "$(git rev-parse HEAD^^)" = 2e36ef94e5684b1c6050b5dbd498396384bb1c40
+          test "$(git rev-parse HEAD^^^)" = d232515e7375610fc4e94e9bcbdd788dbb818827
           test "$(git hash-object tests/compact_core_v4_validation/tp1_native_buy_enrollment_probe.py)" = f7af3a5ac8f4fab6d2833edceec230f0406f9d5f
           test "$(git hash-object tests/compact_core_v4_validation/tp1_common_target_fixture_registry.py)" = 3cc7202538baa33d050948849c6d4f9f43cde33e
           test "$(git hash-object tests/compact_core_v4_validation/tp1_common_typed_contract_bridge.py)" = 0a536fa1417e578c509266a7cd6560b5158bf3c2
           test "$(git hash-object tests/compact_core_v4_validation/test_tp1_native_buy_enrollment_fixture.py)" = e4e7ba571d8a0a3d41d9fcfbee3ab04f95a5dbce
-          test "$(git hash-object tests/compact_core_v4_validation/test_tp1_typed_common_read_profile.py)" = 8392be046d99e376b53eeb20ceb31a163a9d84b5
+          test "$(git hash-object tests/compact_core_v4_validation/test_tp1_typed_common_read_profile.py)" = fca37270c0818799219a686d8aa7d6395a806553
           git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 -- trader/ migrations/ scripts/
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/tests/compact_core_v4_validation" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=${{ matrix.pg }} python - <<'PY'
           import os

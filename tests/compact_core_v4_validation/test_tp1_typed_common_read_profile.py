@@ -5,6 +5,7 @@ strategy, target, SELL, generic retry, optimization, or real KIS. Reuses the
 prior original native BUY fixture exactly; US proxy is not relabeled.
 """
 from collections import defaultdict
+from decimal import Decimal
 from hashlib import sha256
 from math import ceil
 from statistics import mean,median
