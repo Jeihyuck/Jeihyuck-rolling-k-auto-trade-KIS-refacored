@@ -87,7 +87,8 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
         mode=os.environ.get("CC_V4_PROFILE_VARIANT")
         if mode not in ("B","C"):raise AssertionError("exact B or C validation only")
         self._common_union=mode=="C"
-        self._common_source_counts=dict(root_callbacks=0,market_inventory_callbacks=0,template_graphs=0,fresh_snapshot_attempts=0)
+        self._common_source_counts=dict(root_callbacks=0,market_inventory_callbacks=0,template_graphs=0,fresh_snapshot_attempts=0,
+            canonical_rows_digest_calls=0,canonical_extract_calls=0)
         self._common_boundary_counts={}
         ctx=nullcontext()
         if self._common_union:
@@ -101,7 +102,19 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
                 self._common_boundary_counts[name]={key:value-before[key] for key,value in self._common_source_counts.items()}
                 return result
             self.profile.measure=measure
-        with ctx:return self._exercise(case=case)
+        with ExitStack() as stack:
+            stack.enter_context(ctx)
+            if self._common_union and getattr(self,"_profile_common_paths",False):
+                # Functional diagnostic only, not in the matched timing pairs.
+                import tp1_common_locked_continuation as raw_common
+                def counted(fn,key):
+                    def wrapped(*a,**k):
+                        self._common_source_counts[key]+=1
+                        return fn(*a,**k)
+                    return wrapped
+                stack.enter_context(patch.object(raw_common,"_rows_digest",counted(raw_common._rows_digest,"canonical_rows_digest_calls")))
+                stack.enter_context(patch.object(raw_common,"_extract",counted(raw_common._extract,"canonical_extract_calls")))
+            return self._exercise(case=case)
 
     def _exercise(self,*,case):
         n=int(os.environ["CC_V4_TP1_LOAD"]);start=perf_counter()
