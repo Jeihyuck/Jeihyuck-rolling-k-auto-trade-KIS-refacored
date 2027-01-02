@@ -37,18 +37,20 @@ jobs:
       - name: Exact original and validation files only; ephemeral candidate copy
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 3dedb5143159653da625e6be5e97d1765877a17c
-          test "$(git rev-parse HEAD^^)" = e12d8389419c20a4cdb808062548a3af31456a28
-          test "$(git rev-parse HEAD^^^)" = 7a06f0cf6d1cba9763581690e52ad692fac38eae
-          test "$(git rev-parse HEAD^^^^)" = c8a0af1d0d76938743b9d101dfd0cf8f43cfe249
-          test "$(git rev-parse HEAD^^^^^)" = 90e3cc2cfad350de980ddbd3b906c34f27faa3c9
-          test "$(git rev-parse HEAD^^^^^^)" = 22991e258037bcd6e19bbe1fdd072c9d1b9726e1
-          test "$(git rev-parse HEAD^^^^^^^)" = 6d82b750754e4386ec5898272d5f450d9a0946e9
-          test "$(git rev-parse HEAD^^^^^^^^)" = c9a870f3b083f39e24b91d43e7a6a10ccbf3e18e
-          test "$(git rev-parse HEAD^^^^^^^^^)" = 3f70333d9723531ec1adca92afdf955d84693cf5
-          test "$(git rev-parse HEAD^^^^^^^^^^)" = 9d2ce0006797be554770155d2e4cda7401f6fe47
-          test "$(git rev-parse HEAD^^^^^^^^^^^)" = 6af8bfcd679c6ed4383ac18010e4a53d35ef6f02
-          test "$(git rev-parse HEAD^^^^^^^^^^^^)" = f09d29651adea7606e2671cc718e89d317640320
+          test "$(git rev-parse HEAD^)" = e91e4035ea9e8b1eb74af10bbac995521e2c830f
+          test "$(git rev-parse HEAD^^)" = 61592399865a6bb113d9d81905d0551488fd5804
+          test "$(git rev-parse HEAD^^^)" = 3dedb5143159653da625e6be5e97d1765877a17c
+          test "$(git rev-parse HEAD^^^^)" = e12d8389419c20a4cdb808062548a3af31456a28
+          test "$(git rev-parse HEAD^^^^^)" = 7a06f0cf6d1cba9763581690e52ad692fac38eae
+          test "$(git rev-parse HEAD^^^^^^)" = c8a0af1d0d76938743b9d101dfd0cf8f43cfe249
+          test "$(git rev-parse HEAD^^^^^^^)" = 90e3cc2cfad350de980ddbd3b906c34f27faa3c9
+          test "$(git rev-parse HEAD^^^^^^^^)" = 22991e258037bcd6e19bbe1fdd072c9d1b9726e1
+          test "$(git rev-parse HEAD^^^^^^^^^)" = 6d82b750754e4386ec5898272d5f450d9a0946e9
+          test "$(git rev-parse HEAD^^^^^^^^^^)" = c9a870f3b083f39e24b91d43e7a6a10ccbf3e18e
+          test "$(git rev-parse HEAD^^^^^^^^^^^)" = 3f70333d9723531ec1adca92afdf955d84693cf5
+          test "$(git rev-parse HEAD^^^^^^^^^^^^)" = 9d2ce0006797be554770155d2e4cda7401f6fe47
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^)" = 6af8bfcd679c6ed4383ac18010e4a53d35ef6f02
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^)" = f09d29651adea7606e2671cc718e89d317640320
           git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests migrations scripts
           test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = ef880405bdcae2e2d039238459074cd029978af9
           test "$(git hash-object trader/compact_core_v4/decision_reservation_handoff.py)" = d3eec09a685d3b22bf03e6dd334fb5f1c48b9b59
@@ -136,8 +138,8 @@ jobs:
           test "$(git hash-object validation/us_tp1_done_project_diagnostic_0102.py)" = 667eedcdb72c00c528a5a980f0bf640dc4db0487
           test "$(git hash-object validation/us_tp1_done_project_diagnostic_summary.py)" = a1c2288eae745480380bfcb7b16f4d60f0e7d0f1
           test "$(git hash-object validation/us_tp1_third_common_union_summary.py)" = 9215d691c744f193a86842edf5500377b2007295
-          test "$(git hash-object validation/us_tp1_allocation_origin_diagnostic_0102.py)" = 9802f0d6d0600645a572c34fd7bf5a70a41a5252
-          test "$(git hash-object validation/us_tp1_allocation_origin_summary.py)" = 4c48a57804c2cf516b1b951a4a0b34e734d0a9e6
+          test "$(git hash-object validation/us_tp1_allocation_origin_diagnostic_0102.py)" = 0480ab21e972d519add3f97c10e0caf9a868d202
+          test "$(git hash-object validation/us_tp1_allocation_origin_summary.py)" = 0c5230fa3ae31ce8bc51691836fd2bbc02f7bb62
           python -m pip install -r requirements.txt
           python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1
           mkdir -p "$RUNNER_TEMP/font"
@@ -228,7 +230,7 @@ jobs:
                   NativeUSFullModeCompletion("test_actual_full_mode_zero_no_phantom")]
           allocation=importlib.import_module("us_tp1_allocation_origin_diagnostic_0102")
           actual=Path(allocation.__file__).resolve();assert actual==Path(os.environ["SOURCE_ROOT"])/"validation/us_tp1_allocation_origin_diagnostic_0102.py"
-          b=actual.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()=="9802f0d6d0600645a572c34fd7bf5a70a41a5252"
+          b=actual.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()=="0480ab21e972d519add3f97c10e0caf9a868d202"
           with allocation.observe_allocations(variant=os.environ["CC_V4_PROFILE_VARIANT"]) as captured:
               result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(tests))
           print("US_TP1_ALLOCATION_ORIGIN_DIAGNOSTIC "+json.dumps(dict(sample=case._profile_index,**captured),sort_keys=True,separators=(",",":"),allow_nan=False),flush=True)
