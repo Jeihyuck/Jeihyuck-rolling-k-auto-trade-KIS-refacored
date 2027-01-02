@@ -42,7 +42,7 @@ PINS=(
     ("trader.compact_core_v4.us_standard_tp1_native_fixture","trader/compact_core_v4/us_standard_tp1_native_fixture.py","fa2ab33c12a4f48f588b54db5001b94ed438bc1f"),
     ("trader.compact_core_v4.us_standard_tp1_second_fixture","trader/compact_core_v4/us_standard_tp1_second_fixture.py","3fe07a0713479d898aaa39577acc84c5a6b87f25"),
     ("trader.compact_core_v4.settlement_inbox","trader/compact_core_v4/settlement_inbox.py","5d58ae889efcb072d7ef76384d497351bc264827"),
-    ("trader.compact_core_v4.us_standard_tp1_third_fixture","trader/compact_core_v4/us_standard_tp1_third_fixture.py","367ad3ace5f5e35944e3267a808e01e31c20a1d3" if os.environ["CC_V4_PROFILE_VARIANT"]=="A" else "801e74589b7ffa0093f1e9705b2cb209ae287f74"),
+    ("trader.compact_core_v4.us_standard_tp1_third_fixture","trader/compact_core_v4/us_standard_tp1_third_fixture.py","947597a8e3b9980985d26de4b832e97c208fd40e" if os.environ["CC_V4_PROFILE_VARIANT"]=="A" else "801e74589b7ffa0093f1e9705b2cb209ae287f74"),
     ("trader.execution_claims","trader/execution_claims.py","c0f28353f75a197d09d0644d65cb8095f1e8d4a9"),
     ("tp1_common_orderless_continuation","validation/tp1_common_orderless_continuation.py","fe3b50e2c1daf9eb41859af2de0c61838d97efaa"),
     ("tp1_common_locked_continuation","validation/tp1_common_locked_continuation.py","3390fe5cbf713ecdc74db10a5efa967033497c77"),
