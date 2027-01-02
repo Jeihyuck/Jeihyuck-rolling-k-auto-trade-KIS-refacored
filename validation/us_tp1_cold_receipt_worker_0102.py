@@ -68,7 +68,7 @@ PINS=(
     ("trader.compact_core_v4.holding_ownership","trader/compact_core_v4/holding_ownership.py","fc9b547b965a52d40567ba980c8d91f25e5b1b76"),
     ("trader.compact_core_v4.balance_custody_evidence","trader/compact_core_v4/balance_custody_evidence.py","e80df891861a8736694d08839093ad9cbed59114"),
     ("trader.compact_core_v4.recovery_sources","trader/compact_core_v4/recovery_sources.py","29ea0c9fb2c186e75fe160ce281a0f5c4c598871"),
-    ("us_tp1_cold_history_receipt_0102","validation/us_tp1_cold_history_receipt_0102.py","af3cb79adbf2e7396c9bf6efa3818000e8117e04"),
+    ("us_tp1_cold_history_receipt_0102","validation/us_tp1_cold_history_receipt_0102.py","3b4932166681424f45b20f1a5b921d761d8df01b"),
     ("trader.compact_core_v4.preio_fence","trader/compact_core_v4/preio_fence.py","14cf06a17075e688011a2189ed381b94905b4c9c"),
     ("trader.compact_core_v4.us_receipt_runtime","trader/compact_core_v4/us_receipt_runtime.py","766cfc4aa5aa5e3c0de89dabb4acdfa8588be66b"),
 )
@@ -236,12 +236,36 @@ try:
     assert (ap["applied_qty"],ap["priced_qty"],ap["applied_notional"],ap["settlement_status"],ap["last_evidence_id"])==(1,1,o.execution_price,"SETTLED",eid)
     assert (ee["confirmed_cumulative_qty"],ee["execution_price"],ee["execution_qty"])==(1,o.execution_price,None)
     assert one(g.receipts,digest=pending)["state"]=="APPLIED" and validator.trace==[(2,1),(2,1)]
-    after=snapshot();assert rt.drain(pending)=="APPLIED" and rt.drain(pre.first_receipt)=="APPLIED" and rt.drain(pre.second_receipt)=="APPLIED"
+    after=snapshot()
+    # Exactly the original receipt transaction may mutate these eight selected
+    # rows; every other row/table, including old economic/source/typed
+    # histories, must be byte-for-byte equal under typed snapshot encoding.
+    expected_delta={
+        g.actions.name:({"action_key":identity.action_key},1),
+        g.attempts.name:({"attempt_id":stage3},1),
+        g.reservations.name:({"attempt_id":stage3},1),
+        g.receipts.name:({"digest":pending},1),
+        applications.name:({"settlement_key":appkey},0),
+        settlement_evidence.name:({"evidence_id":eid},0),
+        g.custody.name:(phys,1),
+        cash.cash.name:(wk,1),
+    }
+    assert set(before)==set(after) and set(expected_delta)<=set(before)
+    for name in before:
+        if name not in expected_delta:
+            assert before[name]==after[name],name
+            continue
+        key,old_count=expected_delta[name]
+        def selected(row):return row[0]=="dict" and all(row[1].get(k)==_primitive(v) for k,v in key.items())
+        old=[row for row in before[name] if selected(row)];new=[row for row in after[name] if selected(row)]
+        assert len(old)==old_count and len(new)==1 and old!=new,name
+        assert [row for row in before[name] if not selected(row)]==[row for row in after[name] if not selected(row)],name
+    assert rt.drain(pending)=="APPLIED" and rt.drain(pre.first_receipt)=="APPLIED" and rt.drain(pre.second_receipt)=="APPLIED"
     order_denials();assert snapshot()==after
     print("US_TP1_COLD_RECEIPT_RECOVERY "+json.dumps(dict(independent_interpreter=True,prior_histories_proven=True,
         old_no_source_denied=True,missing_preimage_denied=True,coherent_native_source_denied=True,late_prior_debt_denied=True,
         app_only_denied=True,paired_replay_denied=True,after_claim_rollback=True,actual_original_atomic_applied=True,applied_once=True,
-        retained_prior_receipts=True,original_insert_1_1=True,exact_stage_qty=3,local_custody=1,custody_uncertain=True,source_authenticated=False,
+        retained_prior_receipts=True,exact_positive_delta_8_tables=True,original_insert_1_1=True,exact_stage_qty=3,local_custody=1,custody_uncertain=True,source_authenticated=False,
         current_owner_restored=False,full_old_token_reconstructed=False,direct_claim_reserve_arm_dispatch_denied=True,new_fake_orders=0,actual_orders=0,
         stage_completed=False,order_authorized=False,receipt_ms=receipt_ms),sort_keys=True,separators=(",",":")),flush=True)
 finally:engine.dispose()

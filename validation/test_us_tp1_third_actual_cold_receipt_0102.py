@@ -1353,7 +1353,7 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
                     self.assertEqual(dict(independent_interpreter=True,prior_histories_proven=True,old_no_source_denied=True,
                         missing_preimage_denied=True,coherent_native_source_denied=True,late_prior_debt_denied=True,app_only_denied=True,
                         paired_replay_denied=True,after_claim_rollback=True,actual_original_atomic_applied=True,applied_once=True,
-                        retained_prior_receipts=True,original_insert_1_1=True,exact_stage_qty=3,local_custody=1,custody_uncertain=True,
+                        retained_prior_receipts=True,exact_positive_delta_8_tables=True,original_insert_1_1=True,exact_stage_qty=3,local_custody=1,custody_uncertain=True,
                         source_authenticated=False,current_owner_restored=False,full_old_token_reconstructed=False,
                         direct_claim_reserve_arm_dispatch_denied=True,new_fake_orders=0,actual_orders=0,stage_completed=False,
                         order_authorized=False),cold_result)

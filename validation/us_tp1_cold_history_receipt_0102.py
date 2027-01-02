@@ -67,7 +67,7 @@ def book(scope,raw,digest):
         tuple(normalize_us_order_status_row(r) for r in rows))
     assert verify_book(b) is not None
     return b
-def proof(cls,row,identity):
+def proof(scope,cls,row,identity):
     b=_parse(row["payload"])
     p=cls(scope,identity,b["event_id"],b["event_digest"],row["attempt_id"],b["client_key"],b["qty"],row["payload"],row["proof_digest"])
     assert p.valid() and row["market"]=="US" and row["account"]==identity.account_id and row["cycle"]==identity.lifecycle_id and row["stage"]=="TP1"
@@ -120,11 +120,11 @@ def read_retained(c,*,g,cash,inbox,sell,buy,scope,pending_digest,previous_digest
     assert i.trading_epoch_id==scope.epoch and i.trade_date==scope.trading_date and i.strategy_owner=="US_STANDARD"
     roots=dict(market="US",account=i.account_id,owner=i.strategy_owner,cycle=i.lifecycle_id)
     stage3=rr3["attempt_id"]
-    m3=one(g.us_standard_tp1_third_proofs,attempt_id=stage3);p3,b3=proof(USStandardTP1ThirdProof,m3,i)
+    m3=one(g.us_standard_tp1_third_proofs,attempt_id=stage3);p3,b3=proof(scope,USStandardTP1ThirdProof,m3,i)
     assert m3["ordinal"]==3 and m3["prior_chain_digest"]==b3["terminal_chain_digest"]
     l1=leg(b3["prior_first"]);l2=leg(b3["prior_second"])
-    m1=one(g.us_standard_tp1_proofs,attempt_id=l1.attempt_id);p1,b1=proof(USStandardTP1Proof,m1,i)
-    m2=one(g.us_standard_tp1_second_proofs,attempt_id=l2.attempt_id);p2,b2=proof(USStandardTP1SecondProof,m2,i)
+    m1=one(g.us_standard_tp1_proofs,attempt_id=l1.attempt_id);p1,b1=proof(scope,USStandardTP1Proof,m1,i)
+    m2=one(g.us_standard_tp1_second_proofs,attempt_id=l2.attempt_id);p2,b2=proof(scope,USStandardTP1SecondProof,m2,i)
     assert m2["ordinal"]==2 and m2["prior_chain_digest"]==b2["terminal_chain_digest"] and b2["first_partial_fixture"] is True
     assert p1.digest==b3["first_proof_digest"] and p2.digest==b3["second_proof_digest"]
     assert b2["prior_leg"]==l1.payload() and previous_digest==l2.receipt_digest
