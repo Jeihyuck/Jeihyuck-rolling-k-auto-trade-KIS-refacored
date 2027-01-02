@@ -32,7 +32,7 @@ from trader.compact_core_v4.balance_custody_evidence import account_balance_curr
 from trader.compact_core_v4.holding_ownership import BrokerHolding,OwnershipWitness,verify_holdings
 from trader.compact_core_v4.reservation_gateway import ReservationResult
 from trader.compact_core_v4.decision_reservation_handoff import HandoffResult
-from trader.settlement.core import ExactKRCumulativeSellObservation,canonical_settlement_key,_evidence_id,SettlementConflict
+from trader.settlement.core import ExactKRCumulativeSellObservation,canonical_settlement_key,_evidence_id,SettlementConflict,preview_decision
 from trader.settlement.schema import applications,evidence
 
 KST=ZoneInfo("Asia/Seoul")
@@ -99,6 +99,7 @@ class KRDownstreamFixture:
         self.meta.create_all(self.g.engine)
         self.closed={};self.acks={};self.books={};self.reserve_call=ContextVar("selected_kr_downstream_reserve",default=None)
         self.legacy_call=ContextVar("selected_native_runtime_claim",default=None)
+        self.atomic_apply=ContextVar("typed_original_settlement_apply",default=None)
         self._installed=False
 
     def identity(self,spec):return stage_identity(self.scope,self.e.identity.lifecycle_id,spec.stage)
@@ -169,11 +170,29 @@ class KRDownstreamFixture:
             and submitted.replace(microsecond=0)<=raw_clock(raw)<=self.acks[spec.stage].received_at)
         extra.append((g.receipts,"digest",rr["digest"]))
         app=one(c,applications,settlement_key=canonical_settlement_key(obs));ev=one(c,evidence,evidence_id=_evidence_id(obs))
+        fields=("env","market","account_scope","trading_epoch_id","strategy_owner","position_cycle_id","client_order_key",
+            "broker_trade_date","exchange","side","currency")
         if r["filled"]==0:
-            need(app is None and ev is None and rr["state"]=="PENDING" and not r["terminal"] and not require_terminal)
+            need(rr["state"]=="PENDING" and not r["terminal"] and not require_terminal)
+            if app is not None or ev is not None:
+                # Original settle_atomic inserts this zero application and
+                # exact evidence BEFORE its economic apply callback. Accept
+                # only the actual same-connection native callback transient,
+                # never a persisted pre-existing placeholder/evidence pair.
+                ctx=self.atomic_apply.get()
+                need(ctx is not None and ctx==(c,spec,rr["digest"],obs,preview_decision(obs))
+                    and c.in_transaction() and app is not None and ev is not None
+                    and all(app[k]==getattr(obs,k) and ev[k]==getattr(obs,k) for k in fields)
+                    and app["requested_qty"]==obs.requested_qty
+                    and app["applied_qty"]==app["priced_qty"]==0 and app["applied_notional"]==0
+                    and app["price_status"]=="PRICE_PENDING" and app["settlement_status"]=="QUANTITY_PENDING"
+                    and app["last_evidence_id"] is None and ev["settlement_key"]==app["settlement_key"]
+                    and ev["evidence_id"]==_evidence_id(obs) and ev["evidence_digest"]==obs.evidence_digest
+                    and ev["confirmed_cumulative_qty"]==obs.cumulative_qty and ev["broker_order_no"]==spec.odno
+                    and ev["evidence_type"]=="KIS_ORDER_CUMULATIVE_ACTUAL" and ev["execution_price"]==obs.execution_price
+                    and ev["execution_qty"]==obs.execution_qty)
+                extra.extend(((applications,"settlement_key",app["settlement_key"]),(evidence,"evidence_id",ev["evidence_id"])))
         else:
-            fields=("env","market","account_scope","trading_epoch_id","strategy_owner","position_cycle_id","client_order_key",
-                "broker_trade_date","exchange","side","currency")
             need(r["filled"]==obs.cumulative_qty==p["qty"] and r["terminal"] is True and app is not None and ev is not None
                 and all(app[k]==getattr(obs,k) and ev[k]==getattr(obs,k) for k in fields)
                 and app["requested_qty"]==app["applied_qty"]==app["priced_qty"]==p["qty"]
@@ -513,6 +532,30 @@ class StageExecutionFixture:
         need(live["projected"]==p and live["r"]==r and live["j"]==j and ledger.next_stage==self.spec.stage)
 
 class SelectedDownstreamReceipt(TypedFixtureReceipt):
+    def drain_sell(self,receipt_digest,*,lock_timeout_ms=None):
+        # Bind strictly to this existing original native receipt/drain call.
+        # The original atomic kernel creates initial evidence before apply;
+        # only its true callback, on its own txn, gets this ephemeral context.
+        manager=self.x.manager;spec=self.x.spec
+        with self.x.g.engine.connect() as c:
+            rr=one(c,self.x.g.receipts,digest=receipt_digest)
+            need(rr is not None)
+            _,identity,obs,attempt,physical=_decode_sell_receipt(rr,receipt_digest)
+            need(identity==self.x.identity and attempt==spec.attempt and physical==manager.physical)
+        import trader.compact_core_v4.settlement_inbox as native_settle
+        original=native_settle.settle_atomic
+        def exact_settle(engine,observation,apply,**kw):
+            need(engine is manager.g.engine and observation==obs and manager.atomic_apply.get() is None)
+            def exact_apply(c,actual,decision):
+                need(c.engine is manager.g.engine and c.in_transaction() and actual==obs and decision==preview_decision(obs)
+                    and manager.atomic_apply.get() is None)
+                token=manager.atomic_apply.set((c,spec,receipt_digest,obs,decision))
+                try:return apply(c,actual,decision)
+                finally:manager.atomic_apply.reset(token)
+            return original(engine,observation,exact_apply,**kw)
+        with patch.object(native_settle,"settle_atomic",side_effect=exact_settle):
+            return super().drain_sell(receipt_digest,lock_timeout_ms=lock_timeout_ms)
+
     def receive_sell(self,**kw):
         # This downstream fixture implements only actual complete original
         # terminal fill, not a production partial/cancel adapter. Never queue

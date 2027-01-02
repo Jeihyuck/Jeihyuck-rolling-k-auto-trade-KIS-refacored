@@ -18,8 +18,9 @@ from trader.compact_core_v4.kr_sell_native_amount import NativeKRSellBook,raw_ro
 from trader.compact_core_v4.kr_pb1_native_proposal import KRRunnerDailyProof,kr_proof_digest
 from trader.compact_core_v4.kr_tp_stage_ledger import read_stage_ledger,stage_identity
 from trader.kr.us_v3_runner_active import evaluate_kr_v3_runner
-from trader.settlement.schema import applications
-from trader.settlement.core import SettlementConflict
+from trader.settlement.schema import applications,evidence
+from trader.compact_core_v4.settlement_inbox import _decode_sell_receipt
+from trader.settlement.core import SettlementConflict,canonical_settlement_key,_evidence_id
 
 class KRDownstreamNativeFixture(KRKeep25Fixture):
     def tearDown(self):
@@ -145,7 +146,32 @@ class KRDownstreamNativeFixture(KRKeep25Fixture):
                     self.assertEqual("KR_TYPED_PREFIX_UNPROVEN",m.read_current().status)
                 self.now+=timedelta(seconds=2)
                 rr=ex.receipts.receive_sell(**bound,broker_order_no=spec.odno,book=book)
+                if stage=="TP2":
+                    # Coherent exact placeholder+evidence persisted outside
+                    # actual native atomic callback is NOT a transient proof.
+                    # Scratch DML deliberately reproduces the same shape;
+                    # read must deny before economics, then restore it.
+                    with self.engine.begin() as c:
+                        receipt=one(c,self.g.receipts,digest=rr)
+                        _,_,obs,_,_=_decode_sell_receipt(receipt,rr)
+                        fields=("env","market","account_scope","trading_epoch_id","strategy_owner","position_cycle_id",
+                            "client_order_key","broker_trade_date","exchange","side","currency")
+                        scope={f:getattr(obs,f) for f in fields}
+                        key=canonical_settlement_key(obs);eid=_evidence_id(obs)
+                        c.execute(applications.insert().values(**scope,settlement_key=key,requested_qty=obs.requested_qty,
+                            applied_qty=0,applied_notional=Decimal(0),priced_qty=0,price_status="PRICE_PENDING",settlement_status="QUANTITY_PENDING"))
+                        c.execute(evidence.insert().values(**scope,evidence_id=eid,settlement_key=key,broker_order_no=obs.broker_order_no,
+                            evidence_type=obs.evidence_type,evidence_digest=obs.evidence_digest,confirmed_cumulative_qty=obs.cumulative_qty,
+                            execution_price=obs.execution_price,execution_qty=obs.execution_qty))
+                    with self.assertRaises(SettlementConflict):ex.receipts.drain_sell(rr)
+                    self.assertIsNone(m.atomic_apply.get());self.assertEqual(holding,self.custody()["holding"])
+                    with self.engine.begin() as c:
+                        self.assertEqual("PENDING",one(c,self.g.receipts,digest=rr)["state"])
+                        self.assertEqual(0,one(c,self.g.reservations,attempt_id=spec.attempt)["filled"])
+                        c.execute(evidence.delete().where(evidence.c.evidence_id==eid))
+                        c.execute(applications.delete().where(applications.c.settlement_key==key))
                 self.assertEqual("APPLIED",ex.receipts.drain_sell(rr))
+                self.assertIsNone(m.atomic_apply.get())
                 # Original native PENDING-but-economics-applied replay must
                 # still verify typed predecessor with same writer finalizer.
                 if stage=="TP2":
@@ -208,6 +234,7 @@ class KRDownstreamNativeFixture(KRKeep25Fixture):
         print("KR_TYPED_DOWNSTREAM_NATIVE_FIXTURE",json.dumps(dict(actual_buy=10,typed_tp1=2,native_v2_tp2=2,native_v2_tp3=1,
             remaining_holding=5,actual_fake_sell_posts=3,actual_real_orders=0,same_day_runner="V3_POST_ENTRY_KIS_HIGH_MISSING",
             predecessor_digest_typed=True,legacy_contract_unchanged=True,pending_replay_fault_rollback=True,
+            persisted_atomic_placeholder_denied=True,
             direct_generic_and_legacy_fenced=True,stage_authorized=False),sort_keys=True))
 
     def test_actual_hard_stop_unblocked_by_bad_typed_stage_prefix(self):
