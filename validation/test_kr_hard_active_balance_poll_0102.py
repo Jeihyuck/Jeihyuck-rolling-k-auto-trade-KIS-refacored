@@ -262,6 +262,14 @@ class ActualKRHardBalancePoll(ActualOwnerSourceBaseline):
             self.assertEqual(sorted([("SELL",10,Decimal(940))]+([] if target_settle is None else [("SELL",target_settle["qty"],Decimal(94*target_settle["qty"]))])),
                 sorted((s,q,Decimal(v)) for s,q,v in economics))
             self.assertTrue(db.execute(sa.select(h.buy.cash.c.uncertain).where(h.buy.cash.c.market=="KR")).scalar_one())
+            custody={x["symbol"]:dict(x) for x in db.execute(sa.select(h.g.custody).where(h.g.custody.c.market=="KR",h.g.custody.c.account==h.account,h.g.custody.c.symbol.in_(h.symbols))).mappings()}
+            self.assertEqual(set(h.symbols),set(custody))
+            self.assertEqual(0,custody[self.sibling]["holding"])
+            self.assertEqual(10-(0 if target_settle is None else target_settle["qty"]),custody[self.target]["holding"])
+            self.assertTrue(all(custody[s]["holding"]==10 for s in h.symbols if s not in (self.target,self.sibling)))
+        for selected in [sibling]+([] if target_settle is None else [target_settle]):
+            st_final=self.target_state(selected["attempt"]);self.assertEqual((selected["qty"],selected["qty"],True),st_final["reservation"])
+            self.assertTrue(st_final["ack"]);self.assertEqual(2,st_final["receipts"])
         self.assertEqual(len(digests),h.count(evidence));self.assertEqual(len(digests),h.count(h.g.receipts))
         if CASE in ("active_arm","active_final","already_lost_ack"):self.assertEqual(st,self.target_state(old_target["attempt"]))
         self.assertEqual(0 if CASE=="before_control" else 2 if CASE in ("lower_recover","lower_holding_restore") else 1,len(self.source_observations))
@@ -273,7 +281,9 @@ class ActualKRHardBalancePoll(ActualOwnerSourceBaseline):
         with self.target_lock:records=[dict(attempt=x["attempt"],status=x["out"].status,qty=x["qty"],armed=x["armed"],dispatch=x["dispatch"],elapsed_ms=x["elapsed_ms"]) for x in self.target_rows]
         print("KR_HARD_ACTIVE_BALANCE "+canonical(dict(case=CASE,holds=self.load,candidates=len(NAMES),native_minute_gets=len(self.http),
             target=records,actual_target_fake=len(self.target_fake.requests),source_observations=self.source_observations,
-            special=special,economics=economics,sibling_fake=1,receipts=len(digests),duplicates=len(digests),
+            special=special,economics=economics,final_target_custody=(custody[self.target]["holding"],custody[self.target]["orderable"],custody[self.target]["uncertain"]),
+            final_sibling_custody=(custody[self.sibling]["holding"],custody[self.sibling]["orderable"],custody[self.sibling]["uncertain"]),
+            sibling_fake=1,receipts=len(digests),duplicates=len(digests),
             target_old_state=None if old_target is None else self.target_state(old_target["attempt"]),
             sibling_postfake_ms=h.signal_ms[-1],whole_ms=(monotonic()-start)*1000,
             source_auth=False,actual_orders=0,production=False)))
