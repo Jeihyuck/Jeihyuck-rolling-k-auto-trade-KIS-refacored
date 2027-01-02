@@ -39,10 +39,10 @@ jobs:
         run: |
           set -euo pipefail
           git worktree add --detach "$RUNNER_TEMP/held" 23f069b9394dca2d09f2a7a877154c0269263fd4
-          test "$(git rev-parse HEAD^)" = 4e2901fc73355b64b7bc3b31e2ecc9d2395ceae9
+          test "$(git rev-parse HEAD^)" = dd19a042d4052413c27aa5f4f28ddf7c58e473f6
           git diff --exit-code HEAD^ HEAD -- trader tests migrations scripts
           test "$(git hash-object validation/test_kr_owner_source_mixed_version_baseline_0102.py)" = 24cfb094689d80d178be2b8717b8b2a1fdcfa85a
-          test "$(git hash-object validation/test_kr_hard_active_balance_poll_0102.py)" = 8314020c9a6042a2917c09cf9829b328e6629837
+          test "$(git hash-object validation/test_kr_hard_active_balance_poll_0102.py)" = 555b1be17fedce5aaa69b6f1acf253df27ba3b04
           test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/preio_fence.py")" = c3e823a3049132eea54d71b46b63138cefff76b1
           test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/reservation_gateway.py")" = 8fd402ba4c5ce3c85e9166af325950f57b8406e8
           test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/custody_refresh.py")" = 49d976af35ea03e782f0eb2c49931e8597cf859f
