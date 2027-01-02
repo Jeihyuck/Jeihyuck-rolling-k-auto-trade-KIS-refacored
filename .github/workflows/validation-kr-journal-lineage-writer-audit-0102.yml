@@ -1,0 +1,36 @@
+name: Validation-only exact original KR journal lineage writer audit
+on:
+  push:
+    branches: ["validation-kr-journal-lineage-writer-audit-0102"]
+permissions:
+  contents: read
+jobs:
+  exact-source-insertion-inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact held source references and direct AST DML only
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = a6aa2f70f3225370310becb7fd0fed5f9f01d267
+          git diff --exit-code HEAD^ HEAD -- trader scripts migrations tests
+          test "$(git hash-object validation/kr_journal_lineage_writer_audit_0102.py)" = 9fa976dcd219f839e1f0a2d5747dc52a53c3d394
+          git worktree add --detach "$RUNNER_TEMP/held" 23f069b9394dca2d09f2a7a877154c0269263fd4
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/reservation_gateway.py")" = 8fd402ba4c5ce3c85e9166af325950f57b8406e8
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/preio_fence.py")" = c3e823a3049132eea54d71b46b63138cefff76b1
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/buy_preio_fence.py")" = 937696dbf38d22ba01d6dea87c733e49b762bcec
+          cd "$RUNNER_TEMP/held"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHON_DOTENV_DISABLED=1 python "$GITHUB_WORKSPACE/validation/kr_journal_lineage_writer_audit_0102.py" | tee "$RUNNER_TEMP/journal-audit.log"
+          test "$(grep -c '^KR_LINEAGE_AUDIT_COMPLETE ' "$RUNNER_TEMP/journal-audit.log")" = 1
+          git diff --exit-code HEAD -- trader scripts migrations tests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exact-held-journal-lineage-audit
+          path: ${{ runner.temp }}/journal-audit.log
