@@ -65,6 +65,8 @@ class NativeUSOrdinal2Candidate(PreparedLifecycle):
 
     def test_selected_target3_dedicated_ordinal2_full_receipt_conservation(self):
         n=int(os.environ["CC_V4_TP1_LOAD"]);start=perf_counter()
+        variant=getattr(self,"_projection_benchmark_variant","ORIGINAL")
+        self.assertIn(variant,("ORIGINAL","PROJECTED"))
         self.position_qty=4;self.prepare(n)
         self.inputs["qty"]=4;self.policy=self.policy|{"original_qty":4}
         # Exact original get_us_daily_price_history callback before decision.
@@ -397,10 +399,14 @@ class NativeUSOrdinal2Candidate(PreparedLifecycle):
         g=self.g;rt=self.runtime
         physical=dict(market="US",account=sell.account_id,symbol=symbol)
         def one(c,t,where):return c.execute(sa.select(t).where(g._where(t,where))).mappings().one_or_none()
-        def build_root(c):
-            en,buy=reg._native_projection(c,stagekey);row=one(c,reg.targets,stagekey)
-            req(en is not None and buy is not None and buy.order_authorized is False and row is not None,"target enrollment")
-            retained=reg._verified_target(c,row,stagekey,en)
+        def build_root(c,*,source=None,return_buy=False):
+            if source is None:
+                en,buy=reg._native_projection(c,stagekey);row=one(c,reg.targets,stagekey)
+                req(en is not None and buy is not None and buy.order_authorized is False and row is not None,"target enrollment")
+                retained=reg._verified_target(c,row,stagekey,en)
+            else:
+                retained,buy=reg._us_projected_retained_target(c,stagekey,source)
+                req(buy is not None and buy.order_authorized is False,"exact projected native BUY")
             req(retained is not None and retained.digest==frozen.digest and retained.order_authorized is False,"first target")
             d=json.loads(retained.body);binding2=json.loads(buy.binding_json)
             req(buy.verified_applied_qty==4 and buy.verified_applied_notional==cost and binding2["legacy_sha"]==base["sha256"],"terminal original BUY")
@@ -408,7 +414,7 @@ class NativeUSOrdinal2Candidate(PreparedLifecycle):
                    buy.enrollment_digest,buy.receipt_digest,d["target_qty"],d["holding"],d["event_id"],d["event_digest"],
                    datetime.fromisoformat(d["observed_at"]))
             req(root.valid(),"common root")
-            return root
+            return (root,buy) if return_buy else root
         def build_leg(c,root):
             a=one(c,g.actions,dict(action_key=sell.action_key));t=one(c,g.attempts,dict(attempt_id=proof.attempt_id))
             r=one(c,g.reservations,dict(attempt_id=proof.attempt_id));p=one(c,g.us_standard_tp1_proofs,dict(attempt_id=proof.attempt_id))
@@ -608,14 +614,29 @@ class NativeUSOrdinal2Candidate(PreparedLifecycle):
             self.assertEqual("REMAINDER_AUDIT_ONLY",audit_continuation(root=root,legs=(leg,),action=action,custody=cust,**callbacks).status)
             # Separate common joined inventory against exact previously
             # verified original selected source; no new candidate orders.
-            def common_root(c):
-                rr=build_root(c);en,b=reg._native_projection(c,stagekey)
-                req(en is not None and b is not None and b.order_authorized is False,"original typed BUY root")
+            from tp1_common_us_read_projection import USNativeReadProjection
+            from tp1_native_buy_enrollment_probe import key as native_enrollment_key
+            def source_reader(c):
+                return USNativeReadProjection(c,runtime=rt,enrollment_table=reg.native_enrollment,
+                    enrollment_key=native_enrollment_key(reg.buy_identity),identity=reg.buy_identity,
+                    symbol=reg.buy_symbol,receipt_digest=reg.original_receipt_digest,target_table=reg.targets,target_key=stagekey)
+            def root_tuple(rr,b):
                 p=PriorTerminalRoot(b.context.identity,b.context.attempt_id,b.context.client_key,"BUY",
                     b.verified_applied_qty,b.verified_applied_notional,b.receipt_digest,b.enrollment_digest)
                 source_root_digest=dg(dict(original_target=rr.target_digest,buy_enrollment=b.enrollment_digest,
                     original_receipt=b.receipt_digest,market_stage_proof=proof.digest))
                 return rr,(p,),source_root_digest
+            def root_snapshot(c):
+                source=source_reader(c);rr,b=build_root(c,source=source,return_buy=True)
+                return root_tuple(rr,b),source
+            def common_root(c):
+                if variant=="PROJECTED":
+                    value,source=root_snapshot(c)
+                    req(source.revalidate(),"fresh exact native snapshot after market verifier")
+                    return value
+                rr=build_root(c);en,b=reg._native_projection(c,stagekey)
+                req(en is not None and b is not None and b.order_authorized is False,"original typed BUY root")
+                return root_tuple(rr,b)
             def common_leg(c,rr,linked,prefix):
                 actual=build_leg(c,rr)
                 req(actual.attempt_id==linked.attempt_id and actual.previous_terminal_chain_digest==prefix,
@@ -631,6 +652,11 @@ class NativeUSOrdinal2Candidate(PreparedLifecycle):
                     (proof.attempt_id,"CANCEL_SOURCE",dump(native_source.payload()),native_source.sha256)}
                 req(len(book_rows)==2 and {(x["attempt"],x["kind"],x["body"],x["digest"]) for x in book_rows}==expected,
                     "complete exact native raw source fixture inventory")
+                if variant=="PROJECTED":
+                    result,source=root_snapshot(c)
+                    valid=(result[0]==rr and result[1]==prior and len(legs)==1
+                        and build_leg(c,rr)==legs[0] and build_current(c,rr).source_digest==cust.source_digest)
+                    return valid and source.revalidate()
                 return (build_root(c)==rr and len(legs)==1 and build_leg(c,rr)==legs[0]
                     and build_current(c,rr).source_digest==cust.source_digest and prior==common_root(c)[1])
             kw=dict(runtime=rt,identity=sell,symbol=symbol,writer_term=1,snapshot_id=fresh_snap,
@@ -894,11 +920,15 @@ class NativeUSOrdinal2Candidate(PreparedLifecycle):
             db.execute(source_table.insert().values(attempt=stage2,kind="SECOND_BOOK",body=book2.raw_pages_json,digest=book2.raw_pages_digest))
         source2=dg(dict(kind="US_ORIGINAL_NATIVE_SECOND_CANDIDATE_FAKE_BOOK_V1",attempt_id=stage2,
                          client_key=p2.client_key,book=book2.raw_pages_digest,raw=exact2["raw"]))
+        t_start=perf_counter()
         self.assertEqual("ACK_BOUND_NO_DISPATCH",rt.receipts.bind_ack(side="SELL",identity=sell,symbol=symbol,
                  attempt_id=stage2,client_key=p2.client_key,broker_order_no="95",exchange="NASD",proof_digest=source2,authoritative_ack=True))
+        ack2_ms=(perf_counter()-t_start)*1000
         obs2=SettlementObservation("practice","US",sell.account_id,sell.trading_epoch_id,sell.strategy_owner,sell.lifecycle_id,
                 p2.client_key,sell.trade_date,"NASD","95","SELL",2,2,"KIS_ORDER_CUMULATIVE_ACTUAL",source2,"USD",offer_price)
+        t_start=perf_counter()
         rec2=rt.receipts.receive(identity=sell,symbol=symbol,attempt_id=stage2,observation=obs2,authoritative_fill=True)
+        receive2_ms=(perf_counter()-t_start)*1000
         # Receipt prefix corruption must fail in the original same economic
         # transaction and roll provisional application/evidence back.
         with self.engine.connect() as db:
@@ -1030,7 +1060,7 @@ class NativeUSOrdinal2Candidate(PreparedLifecycle):
             self.assertEqual("PENDING",one(db,g.receipts,dict(digest=pending))["state"])
             self.assertEqual(3,one(db,g.actions,dict(action_key=sell.action_key))["cumulative_filled_qty"])
         self.assertEqual(3,self.count(g.dispatch_journal));self.assertEqual([stage2],fake2.requests)
-        print("US_TP1_DEDICATED_ORDINAL2_FULL_RECEIPT",dict(load=n,target=3,first_fill=1,second_fill=2,
+        native_result=dict(load=n,target=3,first_fill=1,second_fill=2,
             stage_cumulative=3,remaining=0,first_notional=str(later),second_notional=str(2*offer_price),
             stage_notional=str(later+2*offer_price),holding=1,local_stage_action="SATISFIED",
             product_stage_completed=False,first_frozen_unchanged=True,distinct_native_client_attempt=True,
@@ -1039,5 +1069,7 @@ class NativeUSOrdinal2Candidate(PreparedLifecycle):
             pending_replay_missing_marker_denied=True,duplicate_economics_pending=True,
             after_leg_root_refresh_mutations_denied=6,orphan_runner_refresh_denials=2,exact_atomic_rollbacks=9,receipt_replay_unchanged=True,
             native_quote_expired_before_receipt=True,raw_source_authenticated=False,
-            reserve_ms=reserve2_ms,arm_ms=arm2_ms,fake_ms=fake2_ms,receipt_ms=receipt2_ms,
-            elapsed_ms=(perf_counter()-start)*1000),flush=True)
+            reserve_ms=reserve2_ms,arm_ms=arm2_ms,fake_ms=fake2_ms,ack_ms=ack2_ms,receive_ms=receive2_ms,receipt_ms=receipt2_ms,
+            elapsed_ms=(perf_counter()-start)*1000)
+        self._projection_benchmark_result=native_result
+        print("US_TP1_DEDICATED_ORDINAL2_FULL_RECEIPT",dict(variant=variant,**native_result),flush=True)
