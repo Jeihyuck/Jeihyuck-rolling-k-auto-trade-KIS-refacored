@@ -19,8 +19,8 @@ from trader.us.market_calendar import previous_completed_us_session,regular_clos
 from trader.compact_core_v4.decision_events import Scope
 from trader.compact_core_v4.us_tp1_prior_daily import (freeze_captured_page,project_original_prior,
     read_prior_feature,AdjustmentWitness,RAW_BASIS,NY)
-from trader.compact_core_v4.us_tp1_policy_review import first_tp_review
-from test_us_tp1_policy_review_0102 import base,review,obs,SCOPE
+from trader.compact_core_v4.us_tp1_policy_review import first_tp_review,ReviewScope,FirstObservation,freeze_new_cycle_review
+from trader.us.entry_exit_contract import build_us_entry_exit_contract
 
 OWNER="a"*64
 BASIS="b"*64
@@ -64,6 +64,16 @@ class NativeSource:
                  required_bars=required,max_pages=max_pages)
         return result,tuple(self.calls[start:]),self.client.last_daily_pages,required,max_pages
 
+def advisory(scope,symbol,now,prior=None,prior_close=None):
+    with patch.dict(os.environ,dict(US_SWING_EXIT_MODE="V3_ACTIVE_PRACTICE",US_SWING_V3_DEPLOY_APPROVED="1",KIS_ENV="practice")):
+        old=build_us_entry_exit_contract(dict(symbol=symbol,strategy_owner="US_STANDARD",position_action="NEW_POSITION_BUY",entry_style_selected="entry_pullback"))
+    ss=ReviewScope(scope.account,scope.epoch,symbol,"fixture-buy-cycle","fixture-buy-life")
+    r=freeze_new_cycle_review(base_contract=old,scope=ss,new_position_action="NEW_POSITION_BUY",mode="SELECTIVE")
+    dt=previous_completed_us_session(scope.trading_date)
+    o=FirstObservation(ss,r.digest,"fixture-native-quote","d"*64,now,now-timedelta(seconds=1),now,
+         D("103.50"),D("100.00"),10,10,BASIS,dt,prior_close,timedelta(seconds=5),"NOT_TRIGGERED","CLEAR",True,True,True)
+    return first_tp_review(review=r,base_contract=old,observation=o,prior_daily=prior)
+
 def context(scope,symbol,now):
     day=previous_completed_us_session(scope.trading_date)
     b=AdjustmentWitness(scope,symbol,day,RAW_BASIS,RAW_BASIS,RAW_BASIS,True,BASIS,SOURCE,now)
@@ -98,6 +108,7 @@ class PriorDailyNative(unittest.TestCase):
                 self.assertEqual((D("120"),D("100"),D("115"),BASIS),
                     (bar.high,bar.low,bar.close,bar.basis))
                 self.assertEqual(16,close.astimezone(NY).hour)
+                self.assertEqual(7,advisory(self.scope,symbol,self.now,bar,close).target_qty)
                 # Same history cache returns rows without a second GET; the
                 # original feature remains valid, but no new capture is minted.
                 again=n.history(symbol,self.map())
@@ -138,8 +149,11 @@ class PriorDailyNative(unittest.TestCase):
             self.assertIsNone(read(f,self.scope,"GOOD",self.now,expected_basis_identity="d"*64))
             self.assertIsNone(read(f,self.scope,"GOOD",self.now,expected_owner_digest="d"*64))
             self.assertIsNone(read(replace(f,close=D("119")),self.scope,"GOOD",self.now,expected_feature_digest=f.digest))
-            old=base();r=review(old)
-            self.assertEqual(2,first_tp_review(review=r,base_contract=old,observation=obs(r),prior_daily=None).target_qty)
+            self.assertEqual(2,advisory(self.scope,"GOOD",self.now,None,None).target_qty)
+            req=json.loads(p.request_body);req["params"]["MODP"]="1"
+            altered=replace(p,request_body=json.dumps(req,sort_keys=True,separators=(",",":"),ensure_ascii=False))
+            altered=replace(altered,digest=altered.computed_digest())
+            self.assertIsNone(project(self.scope,"GOOD",self.now,cap,pages=(altered,),expected_page_digests=(altered.digest,)))
 
     def test_prior_official_early_close_multi_page_and_clock(self):
         scope=Scope("US","fixture-account",date(2026,12,28),"fixture-epoch")
