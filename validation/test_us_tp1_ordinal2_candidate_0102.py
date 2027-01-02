@@ -785,8 +785,28 @@ class NativeUSOrdinal2Candidate(PreparedLifecycle):
                        .values(body=dump(native_source.payload()),digest=native_source.sha256))
         with self.engine.begin() as db:
             self.assertIsNotNone(g._locked(db,g.writer,dict(market="US",account=sell.account_id),"term"))
-            self.assertIsNotNone(g._locked(db,g.custody,physical,"holding"))
-            second_route._active_inventory(db,p2,phase="PREIO") # orderless exact diagnostic, no permit
+            inv=g._locked(db,g.custody,physical,"holding")
+            self.assertIsNotNone(inv)
+            rr,bb,ll=second_route._active_inventory(db,p2,phase="PREIO") # orderless exact diagnostic, no permit
+            ctx2=route._contexts.get(p2.event_id);self.assertIsNotNone(ctx2,"retained original ordinal2 context")
+            from trader.compact_core_v4.us_standard_tp1_native_fixture import _hash,_fixture_value
+            pp=json.loads(p2.body)
+            self.assertEqual((inv["snapshot_id"],inv["revision"],inv["holding"],inv["orderable"]),
+                  (pp["snapshot_id"],pp["custody_revision"],pp["holding"],pp["orderable"]),"exact active custody")
+            self.assertEqual(_hash(_dump(_fixture_value(ctx2))),pp["current_context_digest"],"exact retained context")
+            dig2,at2=second_route._account(db,sell,inv,ctx=ctx2,now=self.now)
+            self.assertEqual((dig2,at2.isoformat()),(pp["account_source_digest"],pp["account_source_observed_at"]),"fresh original account")
+            self.assertEqual(2,second_route._current_signal(db,ctx2,sell,rr,ll,inv,self.now),"actual original threshold and priority")
+            self.assertEqual((rr,bb,ll),second_route._active_inventory(db,p2,phase="PREIO"),"fresh final active prefix")
+            self.assertEqual((p2,ctx2),second_route.verify_preio(db,sell,stage2,inv),"exact typed second preIO")
+            self.assertEqual((p2,ctx2),route.verify_preio(db,sell,stage2,inv),"exact parent delegated second preIO")
+            checked=rt._sell_fence._check(db,self.us,sell,symbol,stage2,1,fresh_snap)
+            self.assertIsNotNone(checked,"original preIO check")
+            native=rt._native_quote_fence.linked_item(db,rt._sell.outcomes,rt._inbox.events,identity=sell,attempt_id=stage2,symbol=symbol)
+            self.assertTrue(rt._native_quote_fence.linked_current(native,self.now),"original linked native quote")
+            self.assertTrue(route.final_source_current((p2,ctx2)),"pure final native source")
+            self.assertTrue(account_balance_current(inv,self.us,sell,1,lambda:self.now),"pure final account source")
+            self.assertTrue(rt._protection_gate.allows(self.us,entry=False),"original session")
         # Corrupted old BUY partial evidence retains its economic quantity
         # but disagrees with original native cumulative evidence semantics.
         with self.engine.begin() as db:
