@@ -1,0 +1,56 @@
+name: Validation-only original DA PostgreSQL JSONB native proof expression exact parity
+on:
+  push:
+    branches: ["validation-da-pg-jsonb-expression-parity-0102"]
+permissions:
+  contents: read
+jobs:
+  parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: da_jsonb_compat_isolated
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: fixture-only
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact source snippets and private PG only
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 8db032b7dc56bc355c41d71a24b5c7792745dfab
+          git diff --exit-code HEAD^ HEAD -- trader tests migrations scripts
+          git worktree add --detach "$RUNNER_TEMP/da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/db/repos.py")" = 4194fc7b59eba19894773162fafbbb13c371c3e7
+          test "$(git hash-object validation/da_pg_jsonb_compat_candidate/trader/db/repos.py)" = d3443ecc5f7dccb3016d4fcf679311154ac7c75b
+          test "$(git hash-object validation/test_da_pg_jsonb_expression_parity_0102.py)" = 60d013b98cbbdc205108c365b722d8e805540efc
+          python -m pip install SQLAlchemy==2.0.46 pytest psycopg2-binary
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 ORIGINAL_REPOS="$RUNNER_TEMP/da/trader/db/repos.py" CANDIDATE_REPOS="$PWD/validation/da_pg_jsonb_compat_candidate/trader/db/repos.py" DA_JSONB_PRIVATE_PG=1 python - <<'PY' | tee "$RUNNER_TEMP/da-jsonb-parity.log"
+          import os,sys,pytest
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          class Exact:
+              passed=0
+              def pytest_runtest_logreport(self,report):
+                  if report.when=="call" and report.passed:self.passed+=1
+          p=Exact();code=pytest.main(["-s","-q","--import-mode=importlib","validation/test_da_pg_jsonb_expression_parity_0102.py"],plugins=[p])
+          assert code==0 and p.passed==1
+          PY
+          test "$(grep -c 'DA_JSONB_EXPR_SUMMARY {' "$RUNNER_TEMP/da-jsonb-parity.log")" = 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: da-jsonb-expression-parity
+          path: ${{ runner.temp }}/da-jsonb-parity.log
