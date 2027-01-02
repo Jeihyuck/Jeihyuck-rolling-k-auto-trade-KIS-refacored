@@ -1,7 +1,7 @@
-name: Validation only actual US ordinal2 ACK interval paired diagnostic
+name: Validation only US ordinal2 ACK GC and alias-builder paired observation
 on:
   push:
-    branches: ["validation-cc-v4-us-ordinal2-ack-diagnostic-0102"]
+    branches: ["validation-cc-v4-us-ordinal2-ack-gc-diagnostic-0102"]
 permissions:
   contents: read
 jobs:
@@ -37,13 +37,17 @@ jobs:
       - name: Exact original and validation files only; ephemeral candidate copy
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 039902c05c55458f07385311e228e7eba7ae8f97
-          test "$(git rev-parse HEAD^^)" = 47c790ff85117abfb51507f341e935a70d4b0178
-          test "$(git rev-parse HEAD^^^)" = fd788fb6d3cc7071b45621e5037ec1a5f7c7673f
-          test "$(git rev-parse HEAD^^^^)" = c8208d745e9faefd3145bdee4a40c9695ad31200
-          test "$(git rev-parse HEAD^^^^^)" = 96e06d70ade620e471dde367ad83f4adeb0857e2
-          test "$(git rev-parse HEAD^^^^^^)" = 98dfa690fdab3e54e0bccb942e5f81a285a77935
-          test "$(git rev-parse HEAD^^^^^^^)" = 6e3a2a72de7865783348513fa3aab3f1853eb607
+          test "$(git rev-parse HEAD^)" = 740608c935842819458310eeff6952b62a442c63
+          test "$(git rev-parse HEAD^^)" = ce2bb9dcb73cfc3d5895c1d75e1f9f673a170190
+          test "$(git rev-parse HEAD^^^)" = f0159008383bd7b38c083d889b9ff4e2fe7f0c00
+          test "$(git rev-parse HEAD^^^^)" = 5f9ac7ffa81f252d7a9872bed14def0c9383f6eb
+          test "$(git rev-parse HEAD^^^^^)" = 039902c05c55458f07385311e228e7eba7ae8f97
+          test "$(git rev-parse HEAD^^^^^^)" = 47c790ff85117abfb51507f341e935a70d4b0178
+          test "$(git rev-parse HEAD^^^^^^^)" = fd788fb6d3cc7071b45621e5037ec1a5f7c7673f
+          test "$(git rev-parse HEAD^^^^^^^^)" = c8208d745e9faefd3145bdee4a40c9695ad31200
+          test "$(git rev-parse HEAD^^^^^^^^^)" = 96e06d70ade620e471dde367ad83f4adeb0857e2
+          test "$(git rev-parse HEAD^^^^^^^^^^)" = 98dfa690fdab3e54e0bccb942e5f81a285a77935
+          test "$(git rev-parse HEAD^^^^^^^^^^^)" = 6e3a2a72de7865783348513fa3aab3f1853eb607
           git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests migrations scripts
           test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = ef880405bdcae2e2d039238459074cd029978af9
           test "$(git hash-object trader/compact_core_v4/decision_reservation_handoff.py)" = d3eec09a685d3b22bf03e6dd334fb5f1c48b9b59
@@ -106,8 +110,8 @@ jobs:
           test "$(git hash-object trader/compact_core_v4/settlement_inbox.py)" = 42e15491f276230219b8a8dbc52269f59e61cd6a
           test "$(git hash-object validation/test_us_tp1_ordinal2_candidate_0102.py)" = 41aeb99a6ccaa52fbd7f31baa14df058164174df
           test "$(git hash-object validation/tp1_common_us_read_projection.py)" = 99271313693e3f661470bcb8b5844aa1b667947d
-          test "$(git hash-object validation/tp1_us_ack_interval_profile_0102.py)" = adf31ced8f9457fd7f9300ba6ae73119b4b5b258
-          test "$(git hash-object validation/tp1_us_ack_interval_diagnostic_0102.py)" = 8ae3d333607b835ecc9c72836141f2ea81d65e4b
+          test "$(git hash-object validation/tp1_us_ack_interval_profile_0102.py)" = 98edc9bb362fc67cf7d72bce93c00a49cb2d1b79
+          test "$(git hash-object validation/tp1_us_ack_interval_diagnostic_0102.py)" = 3979935c4f8bc1076a0457684c05b392d3561ee0
           test "$(git hash-object validation/tp1_us_ordinal2_projection_benchmark.py)" = 30df057bfa6b4fd981ec16dd44289d8726748bf1
           test "$(git hash-object validation/tp1_common_locked_continuation.py)" = 130006cbc00ea06226d8a729c40cf40e242334b4
           python -m pip install -r requirements.txt
@@ -155,8 +159,8 @@ jobs:
               ("trader.compact_core_v4.us_standard_tp1_second_fixture","trader/compact_core_v4/us_standard_tp1_second_fixture.py","c81499227c046963e176eb09cae864f9b1e1aaf8"),
               ("tp1_common_us_read_projection","validation/tp1_common_us_read_projection.py","99271313693e3f661470bcb8b5844aa1b667947d"),
               ("test_us_tp1_ordinal2_candidate_0102","validation/test_us_tp1_ordinal2_candidate_0102.py","41aeb99a6ccaa52fbd7f31baa14df058164174df"),
-              ("tp1_us_ack_interval_profile_0102","validation/tp1_us_ack_interval_profile_0102.py","adf31ced8f9457fd7f9300ba6ae73119b4b5b258"),
-              ("tp1_us_ack_interval_diagnostic_0102","validation/tp1_us_ack_interval_diagnostic_0102.py","8ae3d333607b835ecc9c72836141f2ea81d65e4b"),
+              ("tp1_us_ack_interval_profile_0102","validation/tp1_us_ack_interval_profile_0102.py","98edc9bb362fc67cf7d72bce93c00a49cb2d1b79"),
+              ("tp1_us_ack_interval_diagnostic_0102","validation/tp1_us_ack_interval_diagnostic_0102.py","3979935c4f8bc1076a0457684c05b392d3561ee0"),
               ("tp1_us_ordinal2_projection_benchmark","validation/tp1_us_ordinal2_projection_benchmark.py","30df057bfa6b4fd981ec16dd44289d8726748bf1"),
               ("tp1_common_locked_continuation","validation/tp1_common_locked_continuation.py","130006cbc00ea06226d8a729c40cf40e242334b4"),
               ("trader.execution_claims","trader/execution_claims.py","c0f28353f75a197d09d0644d65cb8095f1e8d4a9"),
@@ -169,10 +173,10 @@ jobs:
           run_ack_diagnostic()
           PY
           test "$(grep -Fc US_TP1_DEDICATED_ORDINAL2_FULL_RECEIPT "$RUNNER_TEMP/tp1_ordinal2_candidate.log")" = 28
-          test "$(grep -Fc US_ORDINAL2_ACK_INTERVAL_TRACE "$RUNNER_TEMP/tp1_ordinal2_candidate.log")" = 28
-          test "$(grep -Fc US_ORDINAL2_ACK_INTERVAL_DIAGNOSTIC "$RUNNER_TEMP/tp1_ordinal2_candidate.log")" = 1
+          test "$(grep -Fc US_ORDINAL2_ACK_GC_TRACE "$RUNNER_TEMP/tp1_ordinal2_candidate.log")" = 28
+          test "$(grep -Fc US_ORDINAL2_ACK_GC_DIAGNOSTIC "$RUNNER_TEMP/tp1_ordinal2_candidate.log")" = 1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: native-ordinal2-ack-interval-diagnostic-${{ matrix.load }}
+          name: native-ordinal2-ack-gc-diagnostic-${{ matrix.load }}
           path: ${{ runner.temp }}/tp1_ordinal2_candidate.log
