@@ -348,7 +348,15 @@ def test_actual_selected_second_adverse(monkeypatch,tmp_path):
     before_fake=fault in ("before_reserve_source","after_reserve_source","after_arm_source","after_final_gap")
     positive=fault in ("ack_source_lost","late_prior_conflict")
     commit_known=fault in ("ack_source_lost","ack_commit_unknown","late_prior_conflict")
+    expected_result={"before_reserve_source":"DA_SELECTED_SECOND_RESERVE_UNPROVEN","after_reserve_source":"DA_SELECTED_SECOND_ARM_UNPROVEN",
+        "after_arm_source":"DA_SELECTED_SECOND_FINAL_DENIED","after_final_gap":"DA_SELECTED_SECOND_TRANSPORT_UNRESOLVED",
+        "lost_ack":"DA_SELECTED_SECOND_TRANSPORT_UNRESOLVED","ack_after_order":"DA_SELECTED_SECOND_ACK_UNPROVEN",
+        "ack_after_claim":"DA_SELECTED_SECOND_ACK_UNPROVEN","ack_after_receipt":"DA_SELECTED_SECOND_ACK_UNPROVEN",
+        "ack_commit_unknown":"DA_SELECTED_SECOND_ACK_UNPROVEN","ack_payload_conflict":"DA_SELECTED_SECOND_ACK_UNPROVEN",
+        "ack_alias_conflict":"DA_SELECTED_SECOND_ACK_UNPROVEN"}
     assert r.get("submitted",0)==int(positive),r
+    if positive:assert r.get("broker_acknowledged") is True,r
+    else:assert result==expected_result[fault],r
     assert [(z["code"],z["qty"]) for z in book.orders]==([(TARGET,3)] if before_fake else [(TARGET,3),(TARGET,7)])
     assert actual_economics(db,TARGET)[0]==3 and actual_position(db,TARGET)["qty"]==7
     current=claim(db,cycle)
@@ -425,6 +433,30 @@ def test_actual_selected_second_adverse(monkeypatch,tmp_path):
     elif fault=="lost_ack":target_source=0
     elif fault=="late_prior_conflict":target_source=6
     else:target_source=7
+    def exact_peer_invariant():
+        # Capture original full *rows*, not inferred balances or a favorable
+        # projection. The peer's positive-only target_ack can never mutate or
+        # resolve any selected target or deliberate foreign-alias debt.
+        with db.connect() as c:
+            tables=(s.orders,s.fills,s.positions,s.execution_claims,s.execution_attempts,
+                roots,arms,legs,leg_arms,receipts,ack_receipts)
+            filters=(s.orders.c.code==TARGET,s.fills.c.code==TARGET,s.positions.c.code==TARGET,
+                s.execution_claims.c.lifecycle_id==cycle,s.execution_attempts.c.action_key==first_identity.action_key,
+                roots.c.action_key==first_identity.action_key,arms.c.action_key==first_identity.action_key,
+                legs.c.action_key==first_identity.action_key,leg_arms.c.action_key==first_identity.action_key,
+                receipts.c.scope==selected.scope_sha,ack_receipts.c.scope==selected.scope_sha)
+            inv=[]
+            for table,where in zip(tables,filters):
+                data=c.execute(sa.select(table).where(where)).mappings().all()
+                inv.append(sorted(json.dumps(dict(z),sort_keys=True,default=str) for z in data))
+            if alias_id is not None:
+                alias=c.execute(sa.select(s.orders).where(s.orders.c.client_order_key=="fixture-alias-"+alias_id)).mappings().one()
+                inv.append(json.dumps(dict(alias),sort_keys=True,default=str))
+            return inv
+    # A target-only raw replay can create no novel target receipt here: the
+    # same source rows have already been captured/applied or retained PENDING
+    # before entering the independent sibling's exact current path.
+    target_invariant=exact_peer_invariant()
     rows_peer=[(s,target_source,target_source) if s==TARGET else (s,10,10) for s in symbols]
     rr,ee=phase(now,rows_peer,SIBLING,residual_window)
     assert rr.get("submitted")==1 and book.orders[-1]["code"]==SIBLING and book.orders[-1]["qty"]==10,rr
@@ -436,9 +468,11 @@ def test_actual_selected_second_adverse(monkeypatch,tmp_path):
         book.set_fill(peer_order,qty)
         with selected.native_invocation(book):out=reconcile_today(engine=db,kis=book,ctx=ctx,trade_date=now.date(),target_ack=(SIBLING,"SELL",peer_order["odno"],peer_key))
         print("DA_SELECTED_PEER_TARGET_ACK "+json.dumps(dict(fault=fault,qty=qty,result=out),sort_keys=True,default=str))
-        assert actual_economics(db,SIBLING)[0]==qty
+        assert actual_economics(db,SIBLING)[0]==qty and exact_peer_invariant()==target_invariant
+        assert out.get("target_only") is True,out
         with selected.native_invocation(book):replay=reconcile_today(engine=db,kis=book,ctx=ctx,trade_date=now.date(),target_ack=(SIBLING,"SELL",peer_order["odno"],peer_key))
-        assert actual_economics(db,SIBLING)[0]==qty
+        assert actual_economics(db,SIBLING)[0]==qty and exact_peer_invariant()==target_invariant
+        assert replay.get("target_only") is True,replay
     RunsRepo(db).finish_run(peer_order["run_id"],"FINISHED")
     assert actual_position(db,SIBLING)["qty"]==0 and Decimal(actual_economics(db,SIBLING)[1])==940
     final=state();native=receipt_projection()
@@ -446,5 +480,5 @@ def test_actual_selected_second_adverse(monkeypatch,tmp_path):
         target_holding=actual_position(db,TARGET)["qty"],target_econ=actual_economics(db,TARGET),sibling_econ=actual_economics(db,SIBLING),
         fakes=[(z["code"],z["qty"]) for z in book.orders],boundaries=boundaries,leg_count=len(final["legs"]),arm_count=len(final["arms"]),
         ack_statuses=[z["status"] for z in final["acks"]],native_statuses=[z["status"] for z in native],alias_injected=alias_id is not None,
-        source_auth=False,production=False),sort_keys=True,default=str))
+        source_auth=False,production=False,after_final_gap_fixture_blocks_before_book=(fault=="after_final_gap"),target_peer_invariant=True),sort_keys=True,default=str))
     db.dispose()
