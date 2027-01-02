@@ -1,0 +1,77 @@
+name: Validation-only shared DA/V4 native token cache credential scope
+on:
+  push:
+    branches: ["validation-da-v4-native-token-cache-owner-0102"]
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        tree: [DA,V4]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact current source, isolated private paths and original token methods
+        run: |
+          set -euo pipefail
+          BASE=d232515e7375610fc4e94e9bcbdd788dbb818827
+          DA=206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          git diff --exit-code "$BASE" HEAD -- trader migrations tests scripts
+          git worktree add --detach "$RUNNER_TEMP/DA" "$DA"
+          git worktree add --detach "$RUNNER_TEMP/V4" "$BASE"
+          test "$(git hash-object "$RUNNER_TEMP/DA/trader/us/execution/kis_us_client.py")" = eb5e015fbeb40570a34afa7f9152f97280985a76
+          test "$(git hash-object "$RUNNER_TEMP/V4/trader/us/execution/kis_us_client.py")" = 2f96a8af1f41f228f1e3f24e3e05b5105ab4b438
+          test "$(git hash-object "$RUNNER_TEMP/DA/trader/us/data_provider.py")" = ec198436df380983a2519def9ca1f1e05a800b4c
+          test "$(git hash-object "$RUNNER_TEMP/V4/trader/us/data_provider.py")" = 68a1f97e526a5ca9de9231c76bccbc63b2e18eba
+          test "$(git hash-object validation/native_token_cache_owner_baseline_0102.py)" = 174eebed17591b93248c0bbf1c68ec69700b3686
+          python - "$RUNNER_TEMP" <<'PY'
+          import ast,sys
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          names={"_token_cache_paths","_read_token_file","_write_token_file","get_access_token","_request_new_token","_build_headers"}
+          def selected(tree):
+              source=(p/tree/"trader/us/execution/kis_us_client.py").read_text()
+              return {n.name:ast.get_source_segment(source,n) for n in ast.walk(ast.parse(source)) if isinstance(n,ast.FunctionDef) and n.name in names}
+          a,b=selected("DA"),selected("V4")
+          assert set(a)==set(b)==names and a==b
+          PY
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1
+          mkdir -p "$RUNNER_TEMP/font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: Actual original token endpoint and balance GET fake, memory/file across separate process starts
+        run: |
+          set -euo pipefail
+          tree="${{ matrix.tree }}"
+          mkdir -p "$RUNNER_TEMP/native-token-$tree-shared" "$RUNNER_TEMP/native-token-$tree-independent"
+          for phase in memory file_same file_foreign independent; do
+            if [ "$phase" = independent ]; then cd "$RUNNER_TEMP/native-token-$tree-independent"; else cd "$RUNNER_TEMP/native-token-$tree-shared"; fi
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$RUNNER_TEMP/$tree" MPLCONFIGDIR="$RUNNER_TEMP/font" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice STRATEGY_ENV=practice CANO=00000000 ACNT_PRDT_CD=01 US_BALANCE_EXCHANGES="NASD,NYSE,AMEX" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 RUNNER_TEMP="$RUNNER_TEMP" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" TOKEN_FIXTURE_PHASE="$phase" TOKEN_FIXTURE_TREE="$tree" python - <<'PY' | tee -a "$RUNNER_TEMP/token-owner.log"
+          import sys,os,runpy
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          runpy.run_path(os.environ["GITHUB_WORKSPACE"]+"/validation/native_token_cache_owner_baseline_0102.py",run_name="__main__")
+          PY
+          done
+          python - "$RUNNER_TEMP/token-owner.log" "$tree" <<'PY'
+          import json,sys
+          p="US_TOKEN_CACHE_OWNER_BASELINE "
+          rows=[json.loads(x.split(p,1)[1]) for x in open(sys.argv[1]) if p+"{" in x]
+          assert len(rows)==7 and all(x["tree"]==sys.argv[2] and x["same_local_account_scope"] and not x["real_auth"] and x["real_orders"]==0 for x in rows)
+          assert sum(x["fake_balance_gets"] for x in rows)==21 and sum(x["token_issuances"] for x in rows)==2
+          mismatch={x["case"] for x in rows if not x["bearer_matches_current_dummy_credential"]}
+          assert mismatch=={"different_B_memory","different_B_new_process_file"}
+          assert all(x["generic_balance_complete"]==x["bearer_matches_current_dummy_credential"] for x in rows)
+          print("US_TOKEN_CACHE_OWNER_SUMMARY "+json.dumps(rows,sort_keys=True))
+          PY
