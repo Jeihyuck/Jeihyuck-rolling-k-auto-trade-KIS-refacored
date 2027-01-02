@@ -140,7 +140,8 @@ class _RunnerLink:
     witness:_Witness
 @dataclass(frozen=True)
 class HardExitBalanceProof:
-    """Current local source observation only; NOT an order permit."""
+    """One exact target row from complete native pages. No whole-roster
+    quantity/absence claim and NOT an order permit."""
     account_sha:str
     scope_digest:str
     generation:tuple
@@ -353,7 +354,7 @@ def target_locked(api,base_url,link,snapshot,source,symbol,probe_active):
             if code==symbol:matching.append(row)
         if len(matching)!=1:return None,False
         row=matching[0];holding=_quantity(row["hldg_qty"]);orderable=_quantity(row["ord_psbl_qty"])
-        for name,value in (("qty",holding),("orderable_qty",orderable)):
+        for name,value in (("qty",holding),("quantity",holding),("orderable_qty",orderable)):
             if name in row and _quantity(row[name])!=value:return None,False
         if not 0<=orderable<=holding:return None,False
         return HardExitBalanceProof(w.account_sha,w.scope_digest,w.generation,w.invalidation,w.body_digest,

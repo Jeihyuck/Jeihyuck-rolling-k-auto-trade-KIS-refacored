@@ -88,6 +88,9 @@ def test_actual_native_hard_balance_source(monkeypatch):
     assert N in (5,10,15)
     if MODE=="clean":
         api=api_new(monkeypatch);(st,snap,source),p=good(api)
+        private_w=api._hard_balance_runner_link.witness
+        forged_copy=deepcopy(snap);api._bind_hard_balance_runner_snapshot(private_w,forged_copy,source,api._balance_cache_at)
+        assert current(api,forged_copy,source) is None and current(api,snap,source)==p
         # Copy, fresh marker/body mutation and exact old cache read never mint
         # a new source. Cached generic original data remains byte-equivalent.
         modified=deepcopy(snap);modified["output1"][0]["ord_psbl_qty"]="7"
@@ -112,7 +115,7 @@ def test_actual_native_hard_balance_source(monkeypatch):
         return emit("clean_fresh_cache_aged_refetch",calls=6)
     if MODE=="rows":
         bad=[]
-        for kind in ("missing","bool","fraction","negative","greater","alias","duplicate","same_duplicate","code_alias"):
+        for kind in ("missing","bool","fraction","negative","greater","alias","quantity_alias","duplicate","same_duplicate","code_alias"):
             book=rows()
             if kind=="missing":book[0].pop("ord_psbl_qty")
             elif kind=="bool":book[0]["ord_psbl_qty"]=True
@@ -120,13 +123,22 @@ def test_actual_native_hard_balance_source(monkeypatch):
             elif kind=="negative":book[0]["ord_psbl_qty"]="-1"
             elif kind=="greater":book[0]["ord_psbl_qty"]="11"
             elif kind=="alias":book[0]["orderable_qty"]="7"
+            elif kind=="quantity_alias":book[0]["quantity"]="9"
             elif kind=="duplicate":book.append(book[0]|{"ord_psbl_qty":"7"})
             elif kind=="same_duplicate":book.append(dict(book[0]))
             elif kind=="code_alias":book[0]["code"]=SIBLING
             api=api_new(monkeypatch)
             generic(api,book,pages(book),peer=kind!="code_alias");count(api,2)
             bad.append(kind)
-        return emit("row_faults",faults=bad,calls=18)
+        # Target-only qualification: an ambiguous other symbol is NOT
+        # whole-account quantity authority. The exact target remains readable,
+        # while the ambiguous sibling cannot obtain its own selected proof.
+        book=rows();book.append(book[1]|{"ord_psbl_qty":"2"})
+        api=api_new(monkeypatch);install(api,pages(book));st,snap,src=fetch(api)
+        assert st==BALANCE_STATE_OK and snap["output1"]==book
+        target=current(api,snap,src);assert target is not None and (target.holding,target.orderable)==(10,3)
+        assert current(api,snap,src,SIBLING) is None;count(api,2)
+        return emit("row_faults_target_only",faults=bad+["ambiguous_other_symbol"],calls=22)
     if MODE=="pages":
         bad=[]
         for kind in ("absent_header","unknown_header","more_without_cursor","terminal_with_cursor","missing_cursor","numeric_rt","duplicate_raw_key","invalid_second_shape"):
@@ -236,4 +248,4 @@ def test_actual_native_hard_balance_source(monkeypatch):
 
 def emit(result,**fields):
     print("DA_KR_HARD_BALANCE_SOURCE "+json.dumps(dict(case=MODE,result=result,holds=N,candidates=len(CANDIDATES),
-        source_auth=False,order_authority=False,actual_orders=0,production=False,**fields),sort_keys=True))
+        source_auth=False,whole_book_quantity_authority=False,order_authority=False,actual_orders=0,production=False,**fields),sort_keys=True))

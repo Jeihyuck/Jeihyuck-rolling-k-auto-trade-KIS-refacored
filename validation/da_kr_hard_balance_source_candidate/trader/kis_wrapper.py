@@ -1556,6 +1556,7 @@ class KisAPI:
             if str(getattr(self,"env","") or "").lower()=="practice":
                 _hard_balance.advance_locked(self)
                 self._hard_balance_return_pair=None
+                self._hard_balance_pending_witness=None
                 self._hard_balance_runner_link=None
         logger.info(
             "[BALANCE][CACHE][INVALIDATE] reason=%s codes=%s",
@@ -5413,6 +5414,7 @@ class KisAPI:
         if hard_selected:
             with _KR_BALANCE_PROBE_LOCK:
                 self._hard_balance_return_pair=None
+                self._hard_balance_pending_witness=None
                 self._hard_balance_runner_link=None
         if os.getenv("KIS_FORCE_500_BALANCE", "0") == "1":
             logger.warning("[BALANCE][FORCE_500] env=KIS_FORCE_500_BALANCE=1 -> skip cache and raise")
@@ -5561,11 +5563,15 @@ class KisAPI:
         with _KR_BALANCE_PROBE_LOCK:
             pair=getattr(self,"_hard_balance_return_pair",None)
             witness=_hard_balance.take_pair_locked(self,API_BASE_URL,pair,normal,raw,source,self._hard_balance_probe_active_locked())
-            if pair is not None and pair.normal is normal and pair.raw is raw:self._hard_balance_return_pair=None
+            if pair is not None and pair.normal is normal and pair.raw is raw:
+                self._hard_balance_return_pair=None
+                self._hard_balance_pending_witness=witness
             return witness
 
     def _bind_hard_balance_runner_snapshot(self,witness,snapshot,source,verified_at):
         with _KR_BALANCE_PROBE_LOCK:
+            if witness is None or getattr(self,"_hard_balance_pending_witness",None) is not witness:return
+            self._hard_balance_pending_witness=None
             link=_hard_balance.bind_runner_locked(self,API_BASE_URL,witness,snapshot,source,verified_at,
                 self._hard_balance_probe_active_locked())
             if link is not None:self._hard_balance_runner_link=link
