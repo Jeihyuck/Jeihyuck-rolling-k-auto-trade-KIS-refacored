@@ -92,6 +92,13 @@ class KRActualOrdinal2(KRRetryBaseline):
             native=m.balance;m.balance=replace(native,rows_sha256="f"*64)
             self.assertEqual("FIXTURE_SELECTED_RETRY_UNPROVEN",m.reserve(claim,hp,snapshot).status)
             m.balance=native
+            # Orphan typed target cannot hide behind the valid keyed root.
+            targets=e.registry.targets
+            with self.engine.begin() as c:
+                row=c.execute(sa.select(targets)).mappings().one()
+                c.execute(targets.insert().values(**(dict(row)|{"cycle":"fixture-orphan-target"})))
+            self.assertEqual("FIXTURE_SELECTED_RETRY_UNPROVEN",m.reserve(claim,hp,snapshot).status)
+            with self.engine.begin() as c:c.execute(targets.delete().where(targets.c.cycle=="fixture-orphan-target"))
             def fail_binding():raise RuntimeError("fixture ordinal2 binding failure")
             with self.assertRaisesRegex(RuntimeError,"fixture ordinal2 binding failure"):
                 m.reserve(claim,hp,snapshot,fault=fail_binding)
@@ -107,6 +114,12 @@ class KRActualOrdinal2(KRRetryBaseline):
             self.assertEqual((KIND,2,5,3,2,1,self.base["sha256"],cutoff.sha256),
                 (p["kind"],p["ordinal"],p["root_target_qty"],p["qty"],p["prior_fill"],p["legacy_proposal"]["qty"],
                  p["contract_sha"],p["cutoff_sha"]))
+            enroll=self.probe.table
+            with self.engine.begin() as c:
+                row=c.execute(sa.select(enroll)).mappings().one()
+                c.execute(enroll.insert().values(**(dict(row)|{"cycle":"fixture-orphan-enroll","attempt_id":"fixture-orphan-enroll"})))
+            self.assertIsNone(m.preio.arm_selected(SPEC.attempt,snapshot))
+            with self.engine.begin() as c:c.execute(enroll.delete().where(enroll.c.cycle=="fixture-orphan-enroll"))
             self.assertIsNone(self.rt.arm_sell(identity=e.identity,symbol=self.symbol,attempt_id=SPEC.attempt,writer_term=1,
                 custody_snapshot_id=snapshot,verified_fresh_quote=True))
             # Actual original late superseded observation changes the action

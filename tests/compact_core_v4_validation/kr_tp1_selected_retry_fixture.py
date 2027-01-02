@@ -271,8 +271,20 @@ class KRSelectedRetryFixture:
     def original_prior(self,c):
         result=self.prior.verify_cancelled(c,self.cap,self.cancel)
         root=result[-1];leg=self.prior.stage_leg(self.cap,result,self.cancel)
-        self.exact_first(root,leg)
+        self.exact_first(root,leg);self.typed_inventory(c,root)
         return root,leg
+
+    def typed_inventory(self,c,root):
+        # No unmatched sidecar target or BUY enrollment may hide outside
+        # the exact native root inventory of this bounded scratch fixture.
+        targets=c.execute(sa.select(self.e.registry.targets).limit(2)).mappings().all()
+        enroll=c.execute(sa.select(self.fx.probe.table).limit(2)).mappings().all()
+        rec=one(c,self.g.receipts,digest=root.original_buy_receipt)
+        need(len(targets)==1 and targets[0]["body"]==root.target_body and targets[0]["digest"]==root.target_digest
+            and len(enroll)==1 and rec is not None and rec["state"]=="APPLIED"
+            and enroll[0]["attempt_id"]==rec["attempt_id"]==self.fx.original_buy.context.attempt_id
+            and enroll[0]["market"]=="KR" and enroll[0]["account"]==self.identity.account_id
+            and enroll[0]["owner"]=="PB1" and enroll[0]["cycle"]==self.identity.lifecycle_id)
 
     def exact_first(self,root,leg):
         need(root.valid() and leg.valid(root) and root.identity==self.identity and root.symbol==self.symbol
@@ -481,7 +493,7 @@ class KRSelectedRetryFixture:
         first_link=self.prior_static_link(c)
         with self.prior.exact_retry_prior(c,first_link,live["own"]):
             result=self.prior.verify_cancelled(c,self.cap,self.cancel)
-        root=result[-1];leg=self.prior.stage_leg(self.cap,result,self.cancel);self.exact_first(root,leg)
+        root=result[-1];leg=self.prior.stage_leg(self.cap,result,self.cancel);self.exact_first(root,leg);self.typed_inventory(c,root)
         p=live["p"];item=live["item"]
         expected=self.expected_proof(root,leg,item,p["custody_snapshot_id"],p["custody_revision"])
         need(expected.payload()==p)
