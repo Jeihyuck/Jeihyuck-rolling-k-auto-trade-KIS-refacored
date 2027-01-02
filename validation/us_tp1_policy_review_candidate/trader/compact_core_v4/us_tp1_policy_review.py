@@ -132,11 +132,26 @@ class FirstObservation:
     quote_proven:bool
 
 @dataclass(frozen=True)
+class ReviewContext:
+    scope:ReviewScope
+    contract_sha:str
+    holding:int
+    orderable:int
+    mark:Decimal
+    decision_at:datetime
+    source_at:datetime
+    observed_at:datetime
+    event_id:str
+    event_digest:str
+    basis:str
+
+@dataclass(frozen=True)
 class Advisory:
     status:str
     target_qty:int=0
     evidence_body:str|None=None
     evidence_digest:str|None=None
+    context:ReviewContext|None=None
 
 def _first_safe(o,r):
     return (o.candidate_contract_sha==r.digest and o.ownership_proven is True and o.cost_proven is True
@@ -167,11 +182,12 @@ def first_tp_review(*,review,base_contract,observation,prior_daily=None):
     if type(observation) is not FirstObservation:return Advisory("TP1_SAFETY_UNPROVEN")
     o=observation;p=verify_review(review,base_contract=base_contract,scope=o.scope)
     if p is None or not _first_safe(o,review):return Advisory("TP1_SAFETY_UNPROVEN")
-    if o.existing_exit_state!="CLEAR":return Advisory("TP1_STAGE_OR_EXIT_BLOCKED")
-    if o.stage_state=="DONE_CONFIRMED":return Advisory("TP1_DONE_CONFIRMED")
-    if o.stage_state!="NOT_TRIGGERED":return Advisory("TP1_STAGE_OR_EXIT_BLOCKED")
-    if o.holding==0:return Advisory("TP1_NO_HOLDING")
-    if 100*(o.mark-o.entry)<3*o.entry:return Advisory("TP1_BELOW_THRESHOLD")
+    ctx=ReviewContext(o.scope,review.digest,o.holding,o.orderable,o.mark,o.decision_at,o.source_at,o.observed_at,o.event_id,o.event_digest,o.basis)
+    if o.existing_exit_state!="CLEAR":return Advisory("TP1_STAGE_OR_EXIT_BLOCKED",context=ctx)
+    if o.holding==0:return Advisory("TP1_NO_HOLDING",context=ctx)
+    if o.stage_state=="DONE_CONFIRMED":return Advisory("TP1_DONE_CONFIRMED",context=ctx)
+    if o.stage_state!="NOT_TRIGGERED":return Advisory("TP1_STAGE_OR_EXIT_BLOCKED",context=ctx)
+    if 100*(o.mark-o.entry)<3*o.entry:return Advisory("TP1_BELOW_THRESHOLD",context=ctx)
     mode=p["tp1_mode"];style=_style(base_contract);daily=_daily(prior_daily,o)
     old=resolve_profit_capture_stage_quantity(holding_qty=o.holding,sell_fraction=.25,runner_min_remain_pct=.40)
     selected=False
@@ -189,7 +205,7 @@ def first_tp_review(*,review,base_contract,observation,prior_daily=None):
         first_event_id=o.event_id,first_event_digest=o.event_digest,price_basis=o.basis,selected_style=style,
         previous_session=daily,expected_session=(o.expected_previous_session.isoformat() if type(o.expected_previous_session) is date else None),
         mode=mode,selected=selected,reason=reason)
-    body=_body(out);return Advisory("TP1_REVIEW_TARGET" if q else "TP1_REVIEW_NO_QUANTITY",q,body,_hash(body))
+    body=_body(out);return Advisory("TP1_REVIEW_TARGET" if q else "TP1_REVIEW_NO_QUANTITY",q,body,_hash(body),ctx)
 
 @dataclass(frozen=True)
 class GivebackObservation:
@@ -215,6 +231,11 @@ class GivebackObservation:
     quote_proven:bool
     stage_state:str
     existing_exit_state:str
+    basis:str
+    event_id:str
+    event_digest:str
+    minute_digest:str
+    peak_digest:str
 
 def giveback_review(*,review,base_contract,observation):
     if type(observation) is not GivebackObservation:return Advisory("STR05_SAFETY_UNPROVEN")
@@ -222,6 +243,8 @@ def giveback_review(*,review,base_contract,observation):
     if p is None or o.candidate_contract_sha!=review.digest:return Advisory("STR05_SAFETY_UNPROVEN")
     if p["giveback_enabled"] is not True:return Advisory("STR05_DISABLED")
     if (not all(x is True for x in (o.single_initial_buy_proven,o.economics_proven,o.minute_proven,o.quote_proven))
+            or not _ident(o.basis) or not _ident(o.event_id)
+            or not all(_digest(x) for x in (o.event_digest,o.minute_digest,o.peak_digest))
             or not all(_dt(x) for x in (o.decision_at,o.completed_minute_end,o.source_at,o.observed_at,o.peak_observed_at))
             or not o.peak_observed_at<o.completed_minute_end<=o.source_at<=o.observed_at<=o.decision_at
             or o.completed_minute_end.second or o.completed_minute_end.microsecond
@@ -231,27 +254,51 @@ def giveback_review(*,review,base_contract,observation):
             or not all(_qty(x) for x in (o.holding,o.orderable,o.shared_remaining))
             or o.orderable>o.holding or o.shared_remaining>o.holding):
         return Advisory("STR05_SAFETY_UNPROVEN")
-    if o.stage_state!="NOT_TRIGGERED" or o.existing_exit_state!="CLEAR":return Advisory("STR05_STAGE_OR_EXIT_BLOCKED")
-    if o.holding<2:return Advisory("STR05_NO_PARTIAL_QUANTITY")
+    ctx=ReviewContext(o.scope,review.digest,o.holding,o.orderable,o.fresh_mark,o.decision_at,o.source_at,o.observed_at,o.event_id,o.event_digest,o.basis)
+    if o.stage_state!="NOT_TRIGGERED" or o.existing_exit_state!="CLEAR":return Advisory("STR05_STAGE_OR_EXIT_BLOCKED",context=ctx)
+    if o.holding<2:return Advisory("STR05_NO_PARTIAL_QUANTITY",context=ctx)
     close_profit=o.realized_pnl+o.holding*o.completed_close-o.remaining_cost
     fresh_profit=o.realized_pnl+o.holding*o.fresh_mark-o.remaining_cost
     if 100*o.peak_cycle_profit<3*o.initial_cost or 100*close_profit>o.initial_cost or 100*fresh_profit>o.initial_cost:
-        return Advisory("STR05_NOT_TRIGGERED_OR_RECOVERED")
+        return Advisory("STR05_NOT_TRIGGERED_OR_RECOVERED",context=ctx)
     # No exception to the original shared/Runner budget for STR-05.
     q=min(o.holding//2,o.holding-1,o.orderable,o.shared_remaining,o.holding-(2*o.holding//5))
-    if not q:return Advisory("STR05_SHARED_CAPACITY_BLOCKED")
+    if not q:return Advisory("STR05_SHARED_CAPACITY_BLOCKED",context=ctx)
     body=_body(dict(schema=VERSION,purpose="REVIEW_ONLY_NOT_ORDER_AUTHORITY",candidate_contract_sha=review.digest,
         scope=o.scope.payload(),stage="STR05_B",target_qty=q,initial_cost=str(o.initial_cost),
         realized_pnl=str(o.realized_pnl),remaining_cost=str(o.remaining_cost),peak_cycle_profit=str(o.peak_cycle_profit),
-        completed_profit=str(close_profit),fresh_profit=str(fresh_profit),completed_minute_end=o.completed_minute_end.isoformat()))
-    return Advisory("STR05_REVIEW_TARGET",q,body,_hash(body))
+        completed_profit=str(close_profit),fresh_profit=str(fresh_profit),completed_minute_end=o.completed_minute_end.isoformat(),
+        peak_observed_at=o.peak_observed_at.isoformat(),minute_digest=o.minute_digest,peak_digest=o.peak_digest,
+        holding_qty=o.holding,orderable_at_decision=o.orderable,shared_remaining=o.shared_remaining,
+        first_decision_at=o.decision_at.isoformat(),first_decision_price=str(o.fresh_mark),
+        first_event_id=o.event_id,first_event_digest=o.event_digest,price_basis=o.basis,
+        source_at=o.source_at.isoformat(),observed_at=o.observed_at.isoformat()))
+    return Advisory("STR05_REVIEW_TARGET",q,body,_hash(body),ctx)
 
 def choose_review(*,original_exit_active,original_exit_state,tp1,giveback):
     """Other original protective/Runner/forced proposals win; no addition."""
     if type(original_exit_active) is not bool or original_exit_state!="CLEAR":return Advisory("US_REVIEW_EXISTING_EXIT_UNPROVEN")
     if original_exit_active:return Advisory("US_REVIEW_ORIGINAL_EXIT_PRIORITY")
     if type(tp1) is not Advisory or type(giveback) is not Advisory:return Advisory("US_REVIEW_INPUT_UNPROVEN")
-    if tp1.status=="TP1_REVIEW_TARGET" and tp1.target_qty>0:return tp1
-    if tp1.status not in ("TP1_BELOW_THRESHOLD","TP1_REVIEW_NO_QUANTITY","TP1_NO_HOLDING","TP1_DONE_CONFIRMED"):
+    def target_valid(x,stage):
+        if type(x.context) is not ReviewContext or not _qty(x.target_qty) or not 0<x.target_qty<=x.context.holding or type(x.evidence_body) is not str or not _digest(x.evidence_digest) or _hash(x.evidence_body)!=x.evidence_digest:return False
+        try:
+            p=json.loads(x.evidence_body);c=x.context
+            return (p["schema"]==VERSION and p["purpose"]=="REVIEW_ONLY_NOT_ORDER_AUTHORITY"
+                    and p["stage"]==stage and type(p["target_qty"]) is int and p["target_qty"]==x.target_qty
+                    and p["scope"]==c.scope.payload() and p["candidate_contract_sha"]==c.contract_sha
+                    and p["holding_qty"]==c.holding and p["orderable_at_decision"]==c.orderable
+                    and p["first_decision_price"]==str(c.mark) and p["first_decision_at"]==c.decision_at.isoformat()
+                    and p["first_event_id"]==c.event_id and p["first_event_digest"]==c.event_digest
+                    and p["price_basis"]==c.basis and p["source_at"]==c.source_at.isoformat()
+                    and p["observed_at"]==c.observed_at.isoformat())
+        except (KeyError,TypeError,ValueError,AttributeError):return False
+    if tp1.status=="TP1_REVIEW_TARGET":
+        return tp1 if target_valid(tp1,"TP1") else Advisory("US_REVIEW_INPUT_UNPROVEN")
+    if tp1.status=="TP1_NO_HOLDING":return Advisory("US_REVIEW_NO_NEW_TARGET")
+    if tp1.status not in ("TP1_BELOW_THRESHOLD","TP1_REVIEW_NO_QUANTITY","TP1_DONE_CONFIRMED"):
         return Advisory("US_REVIEW_TP1_STATE_BLOCKED")
-    return giveback if giveback.status=="STR05_REVIEW_TARGET" and giveback.target_qty>0 else Advisory("US_REVIEW_NO_NEW_TARGET")
+    if giveback.status!="STR05_REVIEW_TARGET":return Advisory("US_REVIEW_NO_NEW_TARGET")
+    if tp1.context!=giveback.context or not target_valid(giveback,"STR05_B"):
+        return Advisory("US_REVIEW_INPUT_UNPROVEN")
+    return giveback
