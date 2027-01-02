@@ -1,0 +1,236 @@
+name: Validation-only KR actual native source coherent overlap on held 851
+on:
+  push:
+    branches: ["validation-cc-v4-kr-owned-coherent-overlap-0102"]
+permissions:
+  contents: read
+jobs:
+  original-http-producer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original DA source and existing tests
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 2e4ba6560f509f486f96fedd7f56e33020bb305a
+          git diff --exit-code HEAD^ HEAD -- trader tests migrations scripts
+          git worktree add --detach "$RUNNER_TEMP/da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/kis_wrapper.py")" = fbfe63b2456f7a2f247a36d0921ed003fd65f42a
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/kr/opening_bar_contract.py")" = 2552bb70dec99c203e52a7469bc4f2287254c447
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/kr/test_kr_pb1_minute_egw_final_retry.py")" = 1a3d14a7561b74027a8203a99aebeec088d1e84a
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/kr/test_kr_pb1_minute_native_conflicts.py")" = 01cb272ceb07aadd75f425c03b9be8dcddfa9fa7
+          test "$(git hash-object validation/kr_native_overlap_capture_0102.py)" = 8db7ceaca59793e3053cae3254e5bfcd7a3f4c3a
+          cd "$RUNNER_TEMP/da"
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1 pytest
+          mkdir -p "$RUNNER_TEMP/font" "$RUNNER_TEMP/capture"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: Actual exact original native fake HTTP source/immutable body capture across explicit synthetic market phases
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/da"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" MPLCONFIGDIR="$RUNNER_TEMP/font" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice STRATEGY_ENV=practice KIS_HTTP_BLOCK=1 PYTHON_DOTENV_DISABLED=1 CANO=00000000 ACNT_PRDT_CD=01 KR_OVERLAP_CAPTURE="$RUNNER_TEMP/capture/overlap.json" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" python - <<'PY'
+          import os,sys,runpy,requests
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          requests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError("no real HTTP"))
+          from trader import kis_wrapper as k
+          from trader.kr import opening_bar_contract as p
+          import hashlib
+          from pathlib import Path
+          for mod,path,blob in [(k,"trader/kis_wrapper.py","fbfe63b2456f7a2f247a36d0921ed003fd65f42a"),(p,"trader/kr/opening_bar_contract.py","2552bb70dec99c203e52a7469bc4f2287254c447")]:
+              actual=Path(mod.__file__).resolve();assert actual==Path.cwd()/path
+              b=actual.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()==blob
+          runpy.run_path(os.environ["GITHUB_WORKSPACE"]+"/validation/kr_native_overlap_capture_0102.py",run_name="__main__")
+          PY
+      - name: Exact original same-ID and native source stock
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/da"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" MPLCONFIGDIR="$RUNNER_TEMP/font" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice STRATEGY_ENV=practice KIS_HTTP_BLOCK=1 PYTHON_DOTENV_DISABLED=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python - <<'PY'
+          import sys,requests
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          requests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError("no real HTTP"))
+          import pytest
+          raise SystemExit(pytest.main(["-q","tests/kr/test_kr_pb1_minute_egw_final_retry.py","tests/kr/test_kr_pb1_minute_native_conflicts.py"]))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exact-synthetic-native-kr-overlap-capture
+          path: ${{ runner.temp }}/capture/overlap.json
+          if-no-files-found: error
+  detached-source-both-arms:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: original-http-producer
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: exact-synthetic-native-kr-overlap-capture
+          path: ${{ runner.temp }}/capture
+      - name: Exact held 851 separate old and fixed detached source artifacts
+        run: |
+          set -euo pipefail
+          for arm in old fixed; do
+            git worktree add --detach "$RUNNER_TEMP/$arm" 23f069b9394dca2d09f2a7a877154c0269263fd4
+            test "$(git hash-object "$RUNNER_TEMP/$arm/trader/compact_core_v4/owned_native_minute_entry.py")" = 446c54e9e907a6e7219865e9eb1a795901a5a8cc
+            test "$(git hash-object "$RUNNER_TEMP/$arm/trader/compact_core_v4/native_bar_adapter.py")" = 93701878f353221d1e130efe897bbe4a8c0a916d
+            test "$(git hash-object "$RUNNER_TEMP/$arm/trader/compact_core_v4/completed_bars.py")" = 24151aeab4d9db7a9727de079fca877c6113d127
+            test "$(git hash-object "$RUNNER_TEMP/$arm/tests/compact_core_v4_db/test_owned_native_minute_entry.py")" = 90a5df47729792a99c09933d748bb9db1a5c8edc
+            test "$(git hash-object "$RUNNER_TEMP/$arm/tests/compact_core_v4_db/test_owned_kr_session_driver.py")" = 57f5151047289609896d56424926cfbb6c2d447a
+            test "$(git hash-object validation/kr_overlap_candidate/trader/compact_core_v4/native_minute_overlap_diagnostic.py)" = 614b2ee9ee3713dc617f1087d6a4bb231246fc0a
+            cp validation/kr_overlap_candidate/trader/compact_core_v4/native_minute_overlap_diagnostic.py "$RUNNER_TEMP/$arm/trader/compact_core_v4/"
+          done
+          test "$(git hash-object validation/kr_overlap_candidate/trader/compact_core_v4/owned_native_minute_entry.py)" = 95c1cb2010c57f6b94a229dd496fb53fbff1f142
+          test "$(git hash-object validation/test_kr_coherent_owned_minute_overlap_0102.py)" = 3a9bbf30c33a0626e80bf13b5b4cebd3c6fe152f
+          cp validation/kr_overlap_candidate/trader/compact_core_v4/owned_native_minute_entry.py "$RUNNER_TEMP/fixed/trader/compact_core_v4/"
+          test "$(git -C "$RUNNER_TEMP/old" status --short --untracked-files=all -- trader tests migrations | wc -l)" = 1
+          test "$(git -C "$RUNNER_TEMP/fixed" status --short --untracked-files=all -- trader tests migrations | wc -l)" = 2
+          cd "$RUNNER_TEMP/old"
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1
+          mkdir -p "$RUNNER_TEMP/font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: Actual eight-candidate owned source worker and independent native protective lifecycle
+        run: |
+          set -euo pipefail
+          status=0
+          for mode in old fixed; do
+            cd "$RUNNER_TEMP/$mode"
+            set +e
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$GITHUB_WORKSPACE/validation" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice STRATEGY_ENV=practice KIS_HTTP_BLOCK=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_MINUTE_LOAD="${{ matrix.load }}" KR_OVERLAP_MODE="$mode" KR_OVERLAP_CAPTURE="$RUNNER_TEMP/capture/overlap.json" SOURCE_ROOT="$PWD" python - <<'PY' | tee -a "$RUNNER_TEMP/overlap.log"
+          import os,sys,unittest,hashlib,requests,psycopg2
+          from pathlib import Path
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          requests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError("no real HTTP"))
+          with psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated") as db:
+              with db.cursor() as c:
+                  c.execute("SELECT current_database(),current_user,inet_server_addr()::text")
+                  name,user,addr=c.fetchone()
+                  assert (name,user)==("cc_v4_isolated","postgres") and addr is not None
+          from trader.compact_core_v4 import owned_native_minute_entry as o,native_minute_overlap_diagnostic as h
+          fixed=os.environ["KR_OVERLAP_MODE"]=="fixed"
+          for mod,path,blob in [(o,"owned_native_minute_entry.py","95c1cb2010c57f6b94a229dd496fb53fbff1f142" if fixed else "446c54e9e907a6e7219865e9eb1a795901a5a8cc"),(h,"native_minute_overlap_diagnostic.py","614b2ee9ee3713dc617f1087d6a4bb231246fc0a")]:
+              actual=Path(mod.__file__).resolve()
+              assert actual==Path(os.environ["SOURCE_ROOT"])/"trader/compact_core_v4"/path
+              b=actual.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()==blob
+          from test_kr_coherent_owned_minute_overlap_0102 import ActualOverlap
+          r=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([ActualOverlap("test_actual_overlap")]))
+          assert r.testsRun==1 and r.wasSuccessful() and not r.skipped
+          PY
+            rc=$?
+            set -e
+            if [ "$rc" -ne 0 ]; then status=1; fi
+          done
+          test "$(grep -c '^KR_COHERENT_OVERLAP_RESULT ' "$RUNNER_TEMP/overlap.log")" = 2
+          exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: exact-coherent-overlap-${{ matrix.load }}
+          path: ${{ runner.temp }}/overlap.log
+  original-default-stock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact old and fixed default KR/US controls (no catalogue selected)
+        run: |
+          set -euo pipefail
+          for arm in old fixed; do
+            git worktree add --detach "$RUNNER_TEMP/$arm" 23f069b9394dca2d09f2a7a877154c0269263fd4
+            test "$(git hash-object "$RUNNER_TEMP/$arm/trader/compact_core_v4/owned_native_minute_entry.py")" = 446c54e9e907a6e7219865e9eb1a795901a5a8cc
+            test "$(git hash-object "$RUNNER_TEMP/$arm/tests/compact_core_v4_db/test_owned_native_minute_entry.py")" = 90a5df47729792a99c09933d748bb9db1a5c8edc
+          done
+          test "$(git hash-object validation/kr_overlap_candidate/trader/compact_core_v4/owned_native_minute_entry.py)" = 95c1cb2010c57f6b94a229dd496fb53fbff1f142
+          test "$(git hash-object validation/kr_overlap_candidate/trader/compact_core_v4/native_minute_overlap_diagnostic.py)" = 614b2ee9ee3713dc617f1087d6a4bb231246fc0a
+          cp validation/kr_overlap_candidate/trader/compact_core_v4/*.py "$RUNNER_TEMP/fixed/trader/compact_core_v4/"
+          test "$(git -C "$RUNNER_TEMP/fixed" status --short --untracked-files=all -- trader tests migrations | wc -l)" = 2
+          cd "$RUNNER_TEMP/old"
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1
+          mkdir -p "$RUNNER_TEMP/font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+          status=0
+          for mode in old fixed; do
+            cd "$RUNNER_TEMP/$mode"
+            set +e
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice STRATEGY_ENV=practice KIS_HTTP_BLOCK=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_MINUTE_LOAD=5 KR_OVERLAP_MODE="$mode" SOURCE_ROOT="$PWD" python - <<'PY' | tee -a "$RUNNER_TEMP/default.log"
+          import os,sys,unittest,requests,hashlib
+          from pathlib import Path
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          requests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError("no real HTTP"))
+          from trader.compact_core_v4 import owned_native_minute_entry as m
+          actual=Path(m.__file__).resolve();assert actual==Path(os.environ["SOURCE_ROOT"])/"trader/compact_core_v4/owned_native_minute_entry.py"
+          b=actual.read_bytes();expected="95c1cb2010c57f6b94a229dd496fb53fbff1f142" if os.environ["KR_OVERLAP_MODE"]=="fixed" else "446c54e9e907a6e7219865e9eb1a795901a5a8cc"
+          assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()==expected
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_owned_native_minute_entry.OwnedNativeMinuteCandidate")
+          r=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert r.testsRun==6 and r.wasSuccessful() and not r.skipped
+          print("KR_OVERLAP_DEFAULT_STOCK "+os.environ["KR_OVERLAP_MODE"]+" 6")
+          PY
+            rc=$?
+            set -e
+            if [ "$rc" -ne 0 ]; then status=1; fi
+          done
+          test "$(grep -c '^KR_OVERLAP_DEFAULT_STOCK ' "$RUNNER_TEMP/default.log")" = 2
+          exit "$status"
