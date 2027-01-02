@@ -195,7 +195,7 @@ class _SourceDebtDiagnostic:
         self.nonce=uuid4().hex;self.key=self.rt._inbox.key(self.scope,Lane.ENTRY)
         self.md=self.rt._gateway.metadata;self.mode,self.state,self.links=source_tables(self.md)
         self._mode_active=False
-        self._guard=Lock();self._tickets={};self._pending_reads=set();self._staged_commits={};self._local_current={};self._cash_requests={};self._owner_token=None;self._owner_bound=None
+        self._guard=Lock();self._tickets={};self._pending_reads=set();self._staged_commits={};self._local_current={};self._local_links={};self._cash_requests={};self._owner_token=None;self._owner_bound=None
         self._fixture_after_begin_commit=None
         self._fixture_after_complete_commit=None
     def _mode_fields(self):return dict(lane_key=self.key,**_scope(self.scope),nonce=self.nonce,mode="KR_SOURCE_DEBT_FIXTURE_V1",source_generation=self.generation)
@@ -291,9 +291,12 @@ class _SourceDebtDiagnostic:
         fields=self._owner_fields(owner)
         if fields is None:return False
         with self._guard:
-            current=self._staged_commits.get(ticket.read_token)
-            if self._tickets.get(ticket.symbol) is not ticket or ticket.read_token not in self._pending_reads or current is None:return False
-            self._local_current[ticket.symbol]=current;self._pending_reads.remove(ticket.read_token)
+            staged=self._staged_commits.get(ticket.read_token)
+            if self._tickets.get(ticket.symbol) is not ticket or ticket.read_token not in self._pending_reads or staged is None:return False
+            current,links=staged;known=dict(self._local_links.get(ticket.symbol,{}))
+            if any(w.identity in known for w in links) or len(known)+len(links)>390:return False
+            known.update((w.identity,w) for w in links)
+            self._local_links[ticket.symbol]=known;self._local_current[ticket.symbol]=current;self._pending_reads.remove(ticket.read_token)
             return True
     @contextmanager
     def cash_request(self,c,claim,witness,identity,attempt_id,client_key,qty,writer_term):
@@ -355,7 +358,7 @@ class _SourceDebtDiagnostic:
             logical=dict(index=[[at.isoformat(),m.semantic,m.original,m.last] for at,m in stage.index],
                 high=[stage.high.sequence,stage.high.observed_at.isoformat(),stage.high.ordinal,stage.high.mono,stage.high.page_id])
             plan_digest=_sha(_canonical(logical))
-            packets=()
+            packets=();new_links=[]
             if staged is not None:
                 _,packets,opening=staged
                 if opening:packets=packets[-1:]
@@ -367,7 +370,8 @@ class _SourceDebtDiagnostic:
                         body=dict(version="KR_SOURCE_DEBT_FIXTURE_V1",lane_key=self.key,symbol=ticket.symbol,
                             identity=ident,event_digest=digest,bar_start=b.start.isoformat(),
                             original_observed_at=b.event.observed_at.isoformat(),revision=revision,plan_digest=plan_digest,**fields)
-                        witness=_sha(_canonical(body))
+                        body_text=_canonical(body);witness=_sha(body_text)
+                        new_links.append(_Witness(ticket.symbol,ident,digest,witness,body_text))
                         # Immutable exact event link, before original durable
                         # offer (no lane lock while source row is owned).
                         if c.execute(sa.select(self.links.c.identity).where(self.links.c.identity==ident)).first():
@@ -380,7 +384,7 @@ class _SourceDebtDiagnostic:
                 if changed.rowcount!=1:raise SourceDebtUnproven()
             if self._fixture_after_complete_commit is not None:self._fixture_after_complete_commit(ticket)
             if self._owner_fields(owner)!=fields:return False
-            with self._guard:self._staged_commits[ticket.read_token]=(ticket.read_seq,ticket.read_token,revision,plan_digest)
+            with self._guard:self._staged_commits[ticket.read_token]=((ticket.read_seq,ticket.read_token,revision,plan_digest),tuple(new_links))
             return True
         except (SourceDebtUnproven,sa.exc.SQLAlchemyError,RuntimeError,ValueError,TypeError,KeyError,ArithmeticError):return False
     def _witness(self,c,item,identity,event_digest,*,lock=False):
@@ -397,6 +401,8 @@ class _SourceDebtDiagnostic:
             active=self._tickets.get(symbol)
             if active is not None and active.read_token in self._pending_reads:return None
             if self._local_current.get(symbol)!=(row["read_seq"],row["read_token"],row["revision"],row["plan_digest"]):return None
+            local_link=self._local_links.get(symbol,{}).get(identity)
+            if local_link is None:return None
         link=c.execute(sa.select(self.links).where(self.links.c.identity==identity,self.links.c.lane_key==self.key,
             self.links.c.symbol==symbol,self.links.c.event_digest==event_digest,self.links.c.nonce==self.nonce)).mappings().one_or_none()
         if link is None or type(link["revision"]) is not int or not 1<=link["revision"]<=row["revision"]:return None
@@ -407,11 +413,13 @@ class _SourceDebtDiagnostic:
                 or any(body[k]!=v for k,v in expected.items()) or not _hex(body["plan_digest"])
                 or not _hex(link["witness_digest"]) or _sha(_canonical(body))!=link["witness_digest"]
                 or self._owner_fields(owner)!=fields or not self.source._valid_entry(symbol,identity,event_digest)):return None
+        actual=_Witness(symbol,identity,event_digest,link["witness_digest"],_canonical(body))
         with self._guard:
             active=self._tickets.get(symbol)
             if active is not None and active.read_token in self._pending_reads:return None
             if self._local_current.get(symbol)!=(row["read_seq"],row["read_token"],row["revision"],row["plan_digest"]):return None
-        return _Witness(symbol,identity,event_digest,link["witness_digest"],_canonical(body))
+            if actual!=local_link or self._local_links.get(symbol,{}).get(identity)!=local_link:return None
+        return actual
     def snapshot_claim(self,claim):
         try:
             if claim.scope!=self.scope or claim.lane is not Lane.ENTRY:return None

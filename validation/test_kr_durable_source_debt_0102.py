@@ -269,6 +269,24 @@ class DurableSourceDebt(bl.ActualSourceDebtBaseline):
                 c.execute(t.update().where(t.c.attempt_id=="a").values(native_source_debt_digest=old))
                 c.execute(o.update().where(o.c.attempt_id=="a").values(native_source_debt_digest=other,native_source_debt_base_digest=base_digest))
         self.assertEqual("CREATED",self.target_state()["attempt"][0]);self.assertIsNone(self.target_state()["journal"])
+    def pre_reserve_rehash_denial(self,claim):
+        # Exact actual held source event, no reservation. Coherent link body
+        # rehash must not become a fresh native evidence commitment.
+        from hashlib import sha256
+        h=self.h;links=self.debt.links;before=self.debt.snapshot_claim(claim)
+        self.assertIsNotNone(before)
+        with h.engine.begin() as c:
+            old=dict(c.execute(sa.select(links).where(links.c.identity==claim.identity)).mappings().one())
+            body=dict(old["body"]);body["plan_digest"]="f"*64;self.assertNotEqual(body,old["body"])
+            fake=sha256(canonical(body).encode()).hexdigest()
+            c.execute(links.update().where(links.c.identity==claim.identity).values(body=body,witness_digest=fake))
+        try:
+            self.assertIsNone(self.debt.snapshot_claim(claim))
+            denied=self.rt.reserve_verified_entry(claim,**(h.buy_args|{"gate":h.w.gate}))
+            self.assertEqual("KR_NATIVE_SOURCE_DEBT_UNPROVEN",denied.status);self.assertIsNone(self.target_state()["reserved"])
+        finally:
+            with h.engine.begin() as c:c.execute(links.update().where(links.c.identity==claim.identity).values(body=old["body"],witness_digest=old["witness_digest"]))
+        self.assertEqual(before,self.debt.snapshot_claim(claim))
     def coherent_link_rehash_denial(self,claim):
         # Disposable source witness/markers coherently changed, original frozen
         # native evidence untouched. Actual preIO `_native` must deny.
@@ -305,6 +323,7 @@ class DurableSourceDebt(bl.ActualSourceDebtBaseline):
         witness=self.debt.snapshot_claim(claim);self.assertIsNotNone(witness)
         self.set_now(self.open+timedelta(minutes=38,seconds=13));self.healthy_hold();q=self.fresh_candidate_quote()
         if MODE!="lower_existing":self.lower_mode_guard()
+        if MODE=="positive":self.pre_reserve_rehash_denial(claim)
         start=monotonic();boundary=None;busy_no_get=False;postwriter_rollback=False;unknown_no_get=False;mode_downgrade=False;quote_wall_age=None
         if MODE in ("arm","final","final_busy"):
             self.go.set();self.assertTrue(self.stage.wait(15),self.entry_error)
@@ -512,6 +531,6 @@ class DurableSourceDebt(bl.ActualSourceDebtBaseline):
             source_http=len(self.http_calls),target_http=self.read_count(),source_ms=normal,sibling_ms=boundary,
             marker_begin_ms=self.marker_begin_times,marker_complete_ms=self.marker_complete_times,marker_reading_ms=self.marker_reading_times,
             source_busy_no_get=busy_no_get,unknown_no_get=unknown_no_get,postwriter_rollback=postwriter_rollback,
-            default_downgrade_denied=mode_downgrade,coherent_link_rehash_denied=(MODE=="arm"),restart_denied=True,stale_ticket_denied=True,lower_mode_deny=True,
+            default_downgrade_denied=mode_downgrade,coherent_link_rehash_denied=(MODE=="arm"),pre_reserve_link_rehash_denied=(MODE=="positive"),restart_denied=True,stale_ticket_denied=True,lower_mode_deny=True,
             sibling_sell=1,sibling_gross=940,target_gross=49 if positive else None,historical_ack_after_correction=(MODE=="positive"),source_auth=False,actual_orders=0,
             phase_wall_ms=(monotonic()-start)*1000,quote_wall_age_ms=None if quote_wall_age is None else quote_wall_age*1000)))
