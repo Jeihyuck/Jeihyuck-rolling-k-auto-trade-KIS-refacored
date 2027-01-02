@@ -15,6 +15,7 @@ from trader.compact_core_v4 import native_journal_lineage_diagnostic as lin
 from trader.compact_core_v4.close_order_review import FinalOrder,FinalOrderSnapshot
 from trader.compact_core_v4.close_review import FinalBrokerHolding,FinalBrokerSnapshot
 from trader.compact_core_v4.us_sell_cash_refresh import KRSellCashProof
+from trader.compact_core_v4.balance_custody_evidence import account_source_digest
 from trader.settlement.schema import applications,evidence
 
 ARM=os.environ["KR_TYPED_HISTORY_ARM"]; DEPTH=int(os.environ["KR_TYPED_HISTORY_DEPTH"])
@@ -84,6 +85,13 @@ class ActiveLineageHistory(ActiveReadingObservation):
         self.assertEqual(len(self.history_digests),len(set(self.history_digests)))
         if DEPTH:
             h.t.now+=timedelta(seconds=1);h.w.now=h.t.now
+            with h.engine.connect() as c:
+                closed_before={r["symbol"]:dict(r) for r in c.execute(sa.select(h.g.custody).where(
+                    h.g.custody.c.market=="KR",h.g.custody.c.account==h.account,h.g.custody.c.symbol.in_(closed))).mappings()}
+            self.assertEqual(set(closed),set(closed_before))
+            for old in closed_before.values():
+                self.assertEqual((0,0,True),(old["holding"],old["orderable"],old["uncertain"]))
+                self.assertIn(old["uncertain_reason"],("FILL_REQUIRES_FRESH_CUSTODY","TERMINAL_REQUIRES_FRESH_CUSTODY"))
             rows=tuple(k.CustodyRow(s,10 if s in remaining else 0,10 if s in remaining else 0) for s in all_symbols)
             # Separate fresh original synthetic broker balance source, explicit zero;
             # no mutation/copy of earlier source or local quantity-derived source.
@@ -91,9 +99,30 @@ class ActiveLineageHistory(ActiveReadingObservation):
             result=h.rt.refresh_pb1_balance_source(read_balance=lambda scope:source)
             self.assertEqual("BALANCE_SOURCE_VERIFIED",result.source_status)
             self.assertTrue(result.source_token);self.assertEqual(source.observed_at,result.source_observed_at)
-            self.assertEqual({s:"CUSTODY_REFRESHED_NO_ORDER_AUTHORITY" for s in all_symbols},dict(result.outcomes))
-            h.snaps=dict(result.snapshots);self.assertEqual(set(all_symbols),set(h.snaps))
+            self.assertEqual({s:("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY" if s in remaining else "BALANCE_OWNER_UNPROVEN") for s in all_symbols},dict(result.outcomes))
+            h.snaps=dict(result.snapshots);self.assertEqual(set(remaining),set(h.snaps))
             with h.engine.connect() as c:
+                poll=c.execute(sa.select(h.g.balance_poll_state).where(h.g.balance_poll_state.c.market=="KR",
+                    h.g.balance_poll_state.c.account==h.account)).mappings().one()
+                self.assertEqual((result.source_token,account_source_digest(h.scope,1,result.source_token,
+                    source.observed_at.isoformat(),source.rows_sha256)),(poll["verified_token"],poll["verified_source_digest"]))
+            # Original account roster refresh captures only positive local
+            # custody. Closed exact zero uses existing separate generic
+            # post-fill refresh API from current explicit zero input, with
+            # revision captured BEFORE the independently read source.
+            remote={r.symbol:r for r in source.rows}
+            for s in closed:
+                old=closed_before[s];self.assertEqual((0,0),(remote[s].holding,remote[s].orderable))
+                self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",h.rt.refresh_custody(symbol=s,
+                    expected_revision=old["revision"],previous_snapshot_id=old["snapshot_id"],
+                    new_snapshot_id="history-explicit-zero-"+s,broker_holding=remote[s].holding,
+                    broker_orderable=remote[s].orderable,verified_fresh_custody=True))
+            with h.engine.connect() as c:
+                after_closed=c.execute(sa.select(h.g.custody.c.symbol,h.g.custody.c.revision,h.g.custody.c.snapshot_id,
+                    h.g.custody.c.account_source_proof).where(h.g.custody.c.market=="KR",h.g.custody.c.account==h.account,
+                        h.g.custody.c.symbol.in_(closed))).all()
+                self.assertEqual({s:(closed_before[s]["revision"]+1,"history-explicit-zero-"+s,None) for s in closed},
+                    {s:(rev,snap,proof) for s,rev,snap,proof in after_closed})
                 local_rows=c.execute(sa.select(h.g.custody.c.symbol,h.g.custody.c.holding,h.g.custody.c.orderable,h.g.custody.c.uncertain).where(
                     h.g.custody.c.market=="KR",h.g.custody.c.account==h.account)).all()
                 self.assertEqual({s:(10,10,False) if s in remaining else (0,0,False) for s in all_symbols}|{TARGET:(0,0,False),"B":(0,0,False)},
@@ -153,6 +182,33 @@ class ActiveLineageHistory(ActiveReadingObservation):
             self.assertCountEqual([("SELL",10,Decimal(940))]*(DEPTH+1)+[("BUY",2,Decimal(49))],
                 c.execute(sa.select(applications.c.side,applications.c.applied_qty,applications.c.applied_notional)).all())
         return buy,sell
+    def final_plan(self):
+        # Separate post-lifecycle read-only EXPLAIN; no measured continuation
+        # time or source/authority. Real retained history, actual account,
+        # independent peer source event with no order; opaque synthetic absent
+        # attempt/action/client/life only for this query-shape diagnostic.
+        h=self.h;j=h.g.dispatch_journal
+        peer=next(r for r in self.live_entry_rows() if r["symbol"]!=TARGET)
+        key=dict(account=h.account,symbol=peer["symbol"],client="audit-absent-client",
+            cycle="audit-absent-cycle",event=peer["identity"],attempt="audit-absent-attempt",action="9"*64)
+        if ARM=="typed":
+            u=sa.union_all(*lin.debt_selects(j,**key)).subquery()
+            stmts=[sa.select(sa.select(sa.literal(1)).select_from(u).exists())]
+        else:
+            stmts=[sa.select(sa.literal(1)).select_from(j).where(sa.or_(j.c.attempt_id==key["attempt"],j.c.action_key==key["action"])).limit(1),
+                sa.select(j.c.attempt_id,j.c.action_key,j.c.status,j.c.kr_native_intent)]
+        def flatten(node):
+            return [dict(node=node.get("Node Type"),index=node.get("Index Name"),rows=node.get("Actual Rows"),loops=node.get("Actual Loops"),
+                rows_removed=node.get("Rows Removed by Filter"))]+[x for child in node.get("Plans",[]) for x in flatten(child)]
+        results=[]
+        with h.engine.connect() as c:
+            c.exec_driver_sql("SET TRANSACTION READ ONLY")
+            for stmt in stmts:
+                raw=c.exec_driver_sql("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+str(stmt.compile(dialect=c.dialect,compile_kwargs={"literal_binds":True}))).scalar_one()
+                if isinstance(raw,str):raw=json.loads(raw)
+                plan=raw[0]
+                results.append(dict(planning_ms=plan["Planning Time"],execution_ms=plan["Execution Time"],nodes=flatten(plan["Plan"])))
+        return results
     def test_actual_current_with_native_prior_history(self):
         start=monotonic();self.exact_unique_target();self.assertTrue(self.driver.start());self.assertTrue(self.enter.wait(15))
         self.until(lambda:all(self.source.health()[s]["offered"]==1 and not self.source.health()[s]["active"] for s in NAMES),seconds=20)
@@ -189,8 +245,8 @@ class ActiveLineageHistory(ActiveReadingObservation):
         self.assertEqual([1] if ARM=="typed" else [0,DEPTH+1],guard["journal_sql_rows"])
         print("KR_TYPED_LINEAGE_HISTORY "+canonical(dict(arm=ARM,holds=self.load,candidates=len(NAMES),history_native_sells=DEPTH,
             history_fake_count=DEPTH,history_gross=DEPTH*940,history_receipts=2*DEPTH,
-            history_ms=self.history_ms,history_native_arm_ms=self.history_arm_ms,history_native_receipt_ms=self.history_receipt_ms,
-            history_cash_snapshot=self.history_snapshot,owner_term=2,guard=guard,entry_wait_ms=self.wait_ms,sibling_ms=sibling_ms,
+            history_ms=self.history_ms,history_native_quote_reserve_arm_fake_ms=self.history_arm_ms,history_native_receipt_ms=self.history_receipt_ms,
+            history_cash_snapshot=self.history_snapshot,closed_zero_separate_refresh=DEPTH,owner_term=2,guard=guard,entry_wait_ms=self.wait_ms,sibling_ms=sibling_ms,
             current_ms=current_ms,current_buy_fake=1,current_buy_gross=49,current_sell_fake=1,current_sell_gross=940,
             applications=DEPTH+2,evidence=2*DEPTH+4,source_auth=False,actual_orders=0,production=False,
-            comparison="separate isolated cases descriptive only")))
+            post_lifecycle_absent_plan=self.final_plan(),comparison="separate isolated cases descriptive only")))
