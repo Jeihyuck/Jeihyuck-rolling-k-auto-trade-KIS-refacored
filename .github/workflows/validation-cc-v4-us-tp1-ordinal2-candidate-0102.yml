@@ -37,7 +37,7 @@ jobs:
       - name: Exact original and validation files only; ephemeral candidate copy
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 1df756fa0b0525ebe16df67efb33e6911267d068
+          test "$(git rev-parse HEAD^)" = bc65358f0c0acfe2041628abb9bc0c76565d57f6
           git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests migrations scripts
           test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = ef880405bdcae2e2d039238459074cd029978af9
           test "$(git hash-object trader/compact_core_v4/decision_reservation_handoff.py)" = d3eec09a685d3b22bf03e6dd334fb5f1c48b9b59
@@ -92,13 +92,13 @@ jobs:
           test "$(git hash-object trader/compact_core_v4/us_tp1_native_buy_review.py)" = dde4ad7ceabaa29c137a87d2319540a31f3f789b
           cp validation/us_standard_tp1_dedicated_dependencies/us_tp1_native_target.py trader/compact_core_v4/us_tp1_native_target.py
           test "$(git hash-object trader/compact_core_v4/us_tp1_native_target.py)" = d56c64a2038116d324b3c06f1ca0132787afc028
-          test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_standard_tp1_second_fixture.py)" = 0e533730e7071ec5c16023893fe43bc512b791f6
+          test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_standard_tp1_second_fixture.py)" = c81499227c046963e176eb09cae864f9b1e1aaf8
           cp validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_standard_tp1_second_fixture.py trader/compact_core_v4/us_standard_tp1_second_fixture.py
-          test "$(git hash-object trader/compact_core_v4/us_standard_tp1_second_fixture.py)" = 0e533730e7071ec5c16023893fe43bc512b791f6
+          test "$(git hash-object trader/compact_core_v4/us_standard_tp1_second_fixture.py)" = c81499227c046963e176eb09cae864f9b1e1aaf8
           test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/settlement_inbox.py)" = 42e15491f276230219b8a8dbc52269f59e61cd6a
           cp validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/settlement_inbox.py trader/compact_core_v4/settlement_inbox.py
           test "$(git hash-object trader/compact_core_v4/settlement_inbox.py)" = 42e15491f276230219b8a8dbc52269f59e61cd6a
-          test "$(git hash-object validation/test_us_tp1_ordinal2_candidate_0102.py)" = 208f536e726d431d2d1bee2122abd8a5f205506d
+          test "$(git hash-object validation/test_us_tp1_ordinal2_candidate_0102.py)" = 712caac43db6da4cc291fa7be21069f85343d86e
           test "$(git hash-object validation/tp1_common_locked_continuation.py)" = 3390fe5cbf713ecdc74db10a5efa967033497c77
           python -m pip install -r requirements.txt
           python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1
@@ -142,7 +142,7 @@ jobs:
               ("trader.us.data_provider","trader/us/data_provider.py","68a1f97e526a5ca9de9231c76bccbc63b2e18eba"),
               ("trader.compact_core_v4.cancel_recovery","trader/compact_core_v4/cancel_recovery.py","d5f0d7d640abc44059dcda8e67b95db38994cdd9"),
               ("trader.compact_core_v4.settlement_inbox","trader/compact_core_v4/settlement_inbox.py","42e15491f276230219b8a8dbc52269f59e61cd6a"),
-              ("trader.compact_core_v4.us_standard_tp1_second_fixture","trader/compact_core_v4/us_standard_tp1_second_fixture.py","0e533730e7071ec5c16023893fe43bc512b791f6"),
+              ("trader.compact_core_v4.us_standard_tp1_second_fixture","trader/compact_core_v4/us_standard_tp1_second_fixture.py","c81499227c046963e176eb09cae864f9b1e1aaf8"),
               ("tp1_common_locked_continuation","validation/tp1_common_locked_continuation.py","3390fe5cbf713ecdc74db10a5efa967033497c77"),
               ("trader.execution_claims","trader/execution_claims.py","c0f28353f75a197d09d0644d65cb8095f1e8d4a9"),
               ("trader.us.entry_exit_contract","trader/us/entry_exit_contract.py","d84e58e89c664e0176ad42c8dfa7757e8afb7fd7"),
