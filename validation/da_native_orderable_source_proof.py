@@ -31,7 +31,7 @@ class R:
     def raise_for_status(self):pass
     def json(self):return copy.deepcopy(self.d)
 
-from dataclasses import dataclass,replace
+from dataclasses import dataclass,asdict
 from hashlib import sha256
 import re,uuid,threading
 SYMS=("ovrs_pdno","pdno","PDNO","symbol","item_cd","prdt_code")
@@ -84,7 +84,7 @@ class Source:
         self.latest=None
     def scope(self):
         c=self.client
-        return (c.env,c._cano,c._acnt_prdt_cd,c._base_url,self.context)
+        return (c._env,c._cano,c._acnt_prdt_cd,c._base_url,self.context)
     def capture(self,p,*,force=True,clock=time.monotonic_ns):
         self.latest=None
         assert self.thread==threading.get_ident()
@@ -115,17 +115,18 @@ class Source:
         with patch.object(self.client,"_get",side_effect=observed),patch.object(requests,"get",side_effect=get),patch.object(requests,"post",side_effect=AssertionError("no POST")),patch.object(requests.sessions.Session,"request",side_effect=AssertionError("no external HTTP")):
             raw=self.client.get_us_balance(force_refresh=force)
         end=clock()
-        cap=Capture(encode(current),gen,start,end,tuple(pages),force is True and raw["balance_complete"] is True)
+        cap=Capture(digest(encode(current)),gen,start,end,tuple(pages),force is True and raw["balance_complete"] is True)
         self.latest=cap
         return cap,raw,calls,returned
-    def verify(self,cap,target,*,client=None,context=None,now=None):
+    def verify(self,cap,target,*,expected_route_venue=None,client=None,context=None,now=None):
         now=time.monotonic_ns() if now is None else now
         if type(cap) is not Capture or cap is not self.latest or (client is not None and client is not self.client) or (context is not None and context!=self.context):return None
-        if self.thread!=threading.get_ident() or cap.context!=encode(self.scope()) or not cap.complete:return None
-        return inspect(cap,target,now)
-def inspect(cap,target,now):
+        if self.thread!=threading.get_ident() or cap.context!=digest(encode(self.scope())) or not cap.complete:return None
+        return inspect(cap,target,now,expected_route_venue=expected_route_venue)
+def inspect(cap,target,now,*,expected_route_venue=None):
     try:
         symbol(target)
+        expected_route=venue(expected_route_venue)
         if not re.fullmatch("[0-9a-f]{32}",cap.generation):return None
         if any(type(x) is not int for x in (cap.start,cap.end,now)) or not (0<cap.start<=cap.end<=now and now-cap.start<=TTL):return None
         by={v:[] for v in VENUES};previous=cap.start
@@ -146,8 +147,14 @@ def inspect(cap,target,now):
                 if p.request_cursor!=cursor:return None
                 cont=p.continuation
                 if cont not in ("D","E","M","F",""):return None
-                fk=b.get("ctx_area_fk200") or b.get("CTX_AREA_FK200") or "";nk=b.get("ctx_area_nk200") or b.get("CTX_AREA_NK200") or ""
-                if type(fk) is not str or type(nk) is not str:return None
+                def cursor_field(names):
+                    raw=keys(b,names)
+                    if not raw:return ""
+                    def cv(x):
+                        if type(x) is not str:raise ValueError
+                        return x.strip()
+                    return agree(raw,cv)
+                fk=cursor_field(("ctx_area_fk200","CTX_AREA_FK200"));nk=cursor_field(("ctx_area_nk200","CTX_AREA_NK200"))
                 nxt=(fk.strip(),nk.strip())
                 terminal=cont in ("D","E") or (cont=="" and nxt==("",""))
                 if terminal!=(i==len(seq)-1) or (not terminal and (nxt==cursor or nxt==("",""))):return None
@@ -165,19 +172,23 @@ def inspect(cap,target,now):
                     o=agree(keys(r,ORDER),integer)
                     if o>h:return None
                     seen.append((v,h,o,encode(r)))
-        if not seen or len(set(seen))!=1:return None
+        if not seen or len(set(seen))!=1 or seen[0][0]!=expected_route:return None
         return tuple(seen[0][:3])
     except (ValueError,TypeError,KeyError,AttributeError):return None
+artifacts=[]
 def case(name,p,expected,peer_expected=("NYSE",4,4),count=3):
     s=Source(client());cap,raw,calls,returned=s.capture(p)
-    got=s.verify(cap,"A");healthy=s.verify(cap,"B")
+    got=s.verify(cap,"A",expected_route_venue="NASD");healthy=s.verify(cap,"B",expected_route_venue="NYSE")
     assert (got,healthy,len(calls))==(expected,peer_expected,count),(name,got,healthy,len(calls),raw)
     print("DA_ORDERABLE_SOURCE "+encode(dict(case=name,target=got,healthy_peer=healthy,gets=len(calls),generic_complete=raw["balance_complete"],broker_authenticated=False,order_authority=False)),flush=True)
+    artifacts.append(dict(case=name,capture=asdict(cap),source_sha256=digest(encode(asdict(cap))),target={"A":got,"B":healthy},synthetic=True,broker_authenticated=False,order_authority=False))
     return s,cap,raw,returned
 case("valid",plan([row()]),("NASD",10,3))
 case("explicit_orderable_zero",plan([row(orderable="0")]),("NASD",10,0))
 case("explicit_holding_zero",plan([row(qty="0",orderable="0")]),("NASD",0,0))
 case("absent",plan([]),None)
+case("all_explicit_empty",{v:[body([])] for v in VENUES},None,None)
+case("all_explicit_zero",{"NASD":[body([row(qty="0",orderable="0")])],"NYSE":[body([row("B","NYSE","0","0")])],"AMEX":[body([])]},("NASD",0,0),("NYSE",0,0))
 case("same_venue_coherent_duplicate",plan([row(),row()]),("NASD",10,3))
 case("same_venue_conflict",plan([row(orderable="8"),row(orderable="2")]),None)
 r=row();r["ovrs_item_name"]="Different";case("same_venue_nonidentical",plan([row(),r]),None)
@@ -195,26 +206,44 @@ for val in (None,False,0,"",{},[row(),None]):
 p=plan([]);p["NASD"][0].pop("output1");case("missing_page_output",p,None,None)
 p=plan([]);p["NASD"]=[dict(body([row()]),__cont="M",ctx_area_fk200="page1"),dict(body([row()]),__cont="E")]
 case("coherent_multipage",p,("NASD",10,3),count=4)
+p=plan([]);p["NASD"]=[dict(body([row()]),__cont="M",ctx_area_fk200="page1",CTX_AREA_FK200="wrong"),dict(body([row()]),__cont="E")]
+case("conflicting_raw_cursor_alias",p,None,None,count=4)
+p=plan([row()]);p["NASD"][0]["ctx_area_fk200"]=False
+case("malformed_falsy_raw_cursor",p,None,None)
 p=plan([]);p["NASD"]=[dict(body([row()]),__cont="M",ctx_area_fk200="page1"),dict(body([row()]),__cont="M",ctx_area_fk200="page1")]
 case("stalled_multipage",p,None,None,count=4)
 s,cap,raw,returned=case("immutable_pre_tag",plan([row()]),("NASD",10,3))
 # Legacy raw objects remain mutable; the frozen receipt does not.
 returned[0]["output1"][0]["ord_psbl_qty"]="9"
 raw["raw_by_exchange"]["NASD"]["output1"][0]["ord_psbl_qty"]="8"
-assert s.verify(cap,"A")==("NASD",10,3)
-assert s.verify(cap,"A",client=client()) is None and s.verify(cap,"A",context="wrong") is None
-assert s.verify(cap,"A",now=cap.start-1) is None and s.verify(cap,"A",now=cap.start+TTL+1) is None
-assert s.verify(None,"A") is None
+assert s.verify(cap,"A",expected_route_venue="NASD")==("NASD",10,3)
+assert s.verify(cap,"A",expected_route_venue="NASD",client=client()) is None and s.verify(cap,"A",expected_route_venue="NASD",context="wrong") is None
+assert s.verify(cap,"A",expected_route_venue="NASD",now=cap.start-1) is None and s.verify(cap,"A",expected_route_venue="NASD",now=cap.start+TTL+1) is None
+assert s.verify(None,"A",expected_route_venue="NASD") is None
+assert s.verify(cap,"A",expected_route_venue="NYSE") is None and s.verify(cap,"A") is None
+for field,new in (("_env","real"),("_cano","other"),("_acnt_prdt_cd","01")):
+    prev=getattr(s.client,field);setattr(s.client,field,new)
+    try:assert s.verify(cap,"A",expected_route_venue="NASD") is None
+    finally:setattr(s.client,field,prev)
+results=[]
+t=threading.Thread(target=lambda:results.append(s.verify(cap,"A",expected_route_venue="NASD")));t.start();t.join(2)
+assert not t.is_alive() and results==[None]
 r=row();r.pop("ovrs_excg_cd")
 s2,cap2,raw2,_=case("actual_outer_tag_not_native",plan([r]),None)
 assert raw2["raw_by_exchange"]["NASD"]["output1"][0]["ovrs_excg_cd"]=="NASD" and "ovrs_excg_cd" not in json.loads(cap2.pages[0].body)["output1"][0]
 old=cap
 fresh,_,calls,_=s.capture(plan([row(orderable="2")]))
-assert len(calls)==3 and s.verify(old,"A") is None and s.verify(fresh,"A")==("NASD",10,2)
+assert len(calls)==3 and s.verify(old,"A",expected_route_venue="NASD") is None and s.verify(fresh,"A",expected_route_venue="NASD")==("NASD",10,2)
 cached,_,calls,_=s.capture(plan([row(orderable="7")]),force=False)
-assert len(calls)==0 and s.verify(cached,"A") is None and s.verify(fresh,"A") is None
+assert len(calls)==0 and s.verify(cached,"A",expected_route_venue="NASD") is None and s.verify(fresh,"A",expected_route_venue="NASD") is None
 # Deliberately malformed clocks are local fixture observations only.
 s3=Source(client());vals=iter([100,99,101,102,103])
 backward,_,calls,_=s3.capture(plan([row()]),clock=lambda:next(vals))
-assert len(calls)==3 and s3.verify(backward,"A",now=104) is None
-print("DA_ORDERABLE_BOUNDARY "+encode(dict(pre_outer_tag=True,immutable_raw=True,wrong_client=True,wrong_context=True,backward=True,stale=True,superseded=True,cached_unknown=True,absent_unknown=True,broker_authenticated=False,order_authority=False)),flush=True)
+assert len(calls)==3 and s3.verify(backward,"A",expected_route_venue="NASD",now=104) is None
+print("DA_ORDERABLE_BOUNDARY "+encode(dict(pre_outer_tag=True,immutable_raw=True,wrong_client=True,wrong_context=True,wrong_thread=True,wrong_current_account_env_product=True,wrong_expected_venue=True,synthetic_context_only=True,backward=True,stale=True,superseded=True,cached_unknown=True,absent_unknown=True,broker_authenticated=False,order_authority=False)),flush=True)
+
+# Synthetic fake response artifact only: no request account/raw auth or real data.
+from pathlib import Path
+out=Path(os.environ["TMPDIR"])/"da_native_orderable_synthetic_receipts.json"
+out.write_text(encode({"source_commit":"206e2604104f1d5dd9d1e824fb200cf9ad9238f2","scope":"synthetic-fixture-only","cases":artifacts,"broker_authenticated":False,"order_authority":False}),encoding="utf8")
+print("DA_ORDERABLE_ARTIFACT "+encode(dict(cases=len(artifacts),sha256=digest(out.read_text()),synthetic=True)),flush=True)

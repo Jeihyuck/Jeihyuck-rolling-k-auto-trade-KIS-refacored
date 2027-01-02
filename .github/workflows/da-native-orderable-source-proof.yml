@@ -34,7 +34,7 @@ jobs:
           python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
           mkdir -p "$RUNNER_TEMP/font"
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
-      - name: Actual original balance/native GET, observer and read-only context
+      - name: Actual original balance/native GET and immutable diagnostic proof
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/balance-da"
@@ -45,3 +45,10 @@ jobs:
           sys.addaudithook(guard)
           runpy.run_path(os.environ["GITHUB_WORKSPACE"]+"/validation/da_native_orderable_source_proof.py",run_name="__main__")
           PY
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: da-native-orderable-synthetic-receipts
+          path: ${{ runner.temp }}/da_native_orderable_synthetic_receipts.json
+          if-no-files-found: error
+          retention-days: 7
