@@ -11,7 +11,8 @@ import sqlalchemy as sa
 from .us_session_gate import SessionReservationExpired
 from .us_prepared_protection import PreparedProtectionUnproven
 from .native_quote_generation_fence import NativeQuoteGenerationFence,NativeGenerationExpired
-from .native_minute_source_debt_diagnostic import SourceDebtUnproven,_Witness,source_tables,scope_mode_present
+from .native_minute_source_debt_diagnostic import SourceDebtUnproven,_Witness,scope_mode_present,source_evidence
+from contextlib import nullcontext
 from .kr_session_gate import select_isolated_session_gate, advisory_fence_status
 from trader.execution_state import SemanticActionIdentity
 from .buy_cash_gate import IsolatedBuyCashGate, _micros
@@ -40,7 +41,7 @@ class IsolatedBuyDecisionHandoff:
         self._source_debt_fence=None
         self._session=select_isolated_session_gate(us_session_gate,kr_session_gate)
         self.inbox, self.cash_gate = inbox, cash_gate
-        self._source_mode,self._source_state,self._source_links=source_tables(inbox.metadata)
+        self._source_mode=cash_gate._source_mode
         self.outcomes = sa.Table("cc_v4_iso_buy_advisory", inbox.metadata,
             sa.Column("identity", sa.String(64), primary_key=True),
             sa.Column("digest", sa.String(64), nullable=False),
@@ -56,7 +57,7 @@ class IsolatedBuyDecisionHandoff:
             sa.Column("native_kr_buy_digest", sa.String(64)),
             sa.Column("native_quote_deadline",sa.String),
             sa.Column("native_quote_deadline_digest",sa.String(64)),
-            sa.Column("native_source_debt_digest",sa.String(64)))
+            sa.Column("native_source_debt_digest",sa.String(64)),sa.Column("native_source_debt_base_digest",sa.String(64)))
 
     def reserve_kr_native_advisory(self, claim, *, quote, **inputs):
         """Legacy isolated non-WS evidence route; native WS must use its gate."""
@@ -135,7 +136,7 @@ class IsolatedBuyDecisionHandoff:
                     (vwap_verified, trigger_ok, setup_ok))
                 or not isinstance(reservation.get("limit_price"), Decimal)
                 or reservation["limit_price"] != quote.ask
-                or "_native_evidence" in reservation or "_source_debt_witness" in reservation):
+                or "_native_evidence" in reservation or "_source_debt_witness" in reservation or "_source_debt_base" in reservation):
             return out("KR_NATIVE_ENTRY_EVIDENCE_UNPROVEN")
         try:
             args = dict(now=now, style=style, vwap=vwap, vwap_verified=vwap_verified,
@@ -159,12 +160,12 @@ class IsolatedBuyDecisionHandoff:
             if _ws_proof is not None:
                 proof_data[0]="KR_NATIVE_WS_TIMING_V2"
                 proof_data.append(_ws_proof)
-            source_witness=None
+            source_witness=None;base_evidence=hashlib.sha256(_dump(proof_data).encode()).hexdigest();source_base=None
             if self._source_debt_fence is not None and isinstance(reservation.get("identity"),SemanticActionIdentity) and reservation["identity"].strategy_owner=="PB1":
                 source_witness=self._source_debt_fence.snapshot_claim(claim)
                 if source_witness is None:return out("KR_NATIVE_SOURCE_DEBT_UNPROVEN")
-                proof_data.append(["KR_SOURCE_DEBT_FIXTURE_V1",source_witness.digest])
-            evidence = hashlib.sha256(_dump(proof_data).encode()).hexdigest()
+                source_base=base_evidence
+            evidence=source_evidence(source_base,source_witness.digest) if source_witness is not None else base_evidence
             native=None
             if kr_order_witness is not None:
                 if _ws_proof is None or not isinstance(kr_order_witness,KRBuyOrderWitness):
@@ -177,7 +178,7 @@ class IsolatedBuyDecisionHandoff:
                     quote_deadline=min(quote.event.source_at,quote.event.observed_at)+max_quote_age)
         except (ValueError, TypeError, ArithmeticError, OverflowError, KeyError, AttributeError):
             return out("KR_NATIVE_ENTRY_EVIDENCE_UNPROVEN")
-        return self.reserve_then_complete(claim, _native_evidence=evidence, _kr_buy_proof=native, _source_debt_witness=source_witness, **reservation)
+        return self.reserve_then_complete(claim, _native_evidence=evidence, _kr_buy_proof=native, _source_debt_witness=source_witness,_source_debt_base=source_base, **reservation)
 
     def reserve_us_verified_policy(self, claim, *, policy, **reservation):
         """Narrow policy + timing path; no caller-only entry authorization bit.
@@ -243,14 +244,19 @@ class IsolatedBuyDecisionHandoff:
     def reserve_then_complete(self, claim, *, identity, attempt_id, client_order_key,
                               qty, limit_price, fee_buffer, currency, writer_term,
                               cash_snapshot_id, custody_snapshot_id,
-                              verified_fresh_cash, verified_entry_authorized, _native_evidence="fixture-only", _slot_admission=None, _kr_buy_proof=None,_kr_infinite_add=None,_tqqq_buy=None,_tqqq_close_tables=None,_kr_close_tables=None,_protection_holdings=None,_source_debt_witness=None):
+                              verified_fresh_cash, verified_entry_authorized, _native_evidence="fixture-only", _slot_admission=None, _kr_buy_proof=None,_kr_infinite_add=None,_tqqq_buy=None,_tqqq_close_tables=None,_kr_close_tables=None,_protection_holdings=None,_source_debt_witness=None,_source_debt_base=None):
         result = lambda status: HandoffResult(status, attempt_id)
         if (not isinstance(claim, DurableDecisionClaim) or claim.scope != claim.item.event.scope
                 or event_identity(claim.item) != claim.identity or not isinstance(identity, SemanticActionIdentity)):
             return result("ENTRY_ADVISORY_UNPROVEN")
         source_required=(self._source_debt_fence is not None and claim.scope.market=="KR" and identity.strategy_owner=="PB1" and claim.lane is Lane.ENTRY)
         if (source_required and (type(_source_debt_witness) is not _Witness or _kr_buy_proof is None)
-                or not source_required and _source_debt_witness is not None):return result("KR_NATIVE_SOURCE_DEBT_UNPROVEN")
+                or not source_required and (_source_debt_witness is not None or _source_debt_base is not None)):return result("KR_NATIVE_SOURCE_DEBT_UNPROVEN")
+        if source_required:
+            try:
+                if source_evidence(_source_debt_base,_source_debt_witness.digest)!=_native_evidence or _kr_buy_proof["evidence"]!=_native_evidence:
+                    return result("KR_NATIVE_SOURCE_DEBT_UNPROVEN")
+            except (SourceDebtUnproven,KeyError,TypeError):return result("KR_NATIVE_SOURCE_DEBT_UNPROVEN")
         if _kr_infinite_add is not None and _tqqq_buy is not None:return result("ENTRY_ADVISORY_UNPROVEN")
         if _tqqq_buy is not None:
             from .tqqq_native_buy import TQQQBuyProof
@@ -292,7 +298,8 @@ class IsolatedBuyDecisionHandoff:
                      fee_micros=fee, currency=currency, native_evidence=_native_evidence,
                      native_kr_buy_proof=_kr_buy_proof,native_kr_buy_digest=kr_digest(_kr_buy_proof) if _kr_buy_proof is not None else None,
                      native_quote_deadline=deadline_text,native_quote_deadline_digest=deadline_digest,
-                     native_source_debt_digest=_source_debt_witness.digest if source_required else None)
+                     native_source_debt_digest=_source_debt_witness.digest if source_required else None,
+                     native_source_debt_base_digest=_source_debt_base if source_required else None)
         if _kr_infinite_add is not None and _kr_infinite_add.event_digest!=digest:return result("KR_INF_ADD_NATIVE_PROOF_UNPROVEN")
         if _tqqq_buy is not None and _tqqq_buy.event_digest!=digest:return result("TQQQ_NATIVE_ADVISORY_PROOF_UNPROVEN")
         k = self.inbox.key(claim.scope, claim.lane)
@@ -335,11 +342,13 @@ class IsolatedBuyDecisionHandoff:
                     return result("ADVISORY_CLAIM_STALE")
                 if not allowed_now():return result(advisory_fence_status(self._session))
                 if not native_current():return result("NATIVE_QUOTE_GENERATION_FENCED")
-                reserve = self.cash_gate.reserve_initial_buy(scope=claim.scope, identity=identity,
-                    symbol=claim.item.event.symbol, attempt_id=attempt_id, client_order_key=client_order_key,
-                    qty=qty, limit_price=limit_price, fee_buffer=fee_buffer, currency=currency,
-                    writer_term=writer_term, cash_snapshot_id=cash_snapshot_id, custody_snapshot_id=custody_snapshot_id,
-                    verified_fresh_cash=verified_fresh_cash, verified_entry_authorized=verified_entry_authorized, _conn=c, _slot_admission=_slot_admission,_kr_infinite_add=_kr_infinite_add,_tqqq_buy=_tqqq_buy,_tqqq_close_tables=_tqqq_close_tables,_kr_close_tables=_kr_close_tables)
+                request=(self._source_debt_fence.cash_request(c,claim,_source_debt_witness,identity,attempt_id,client_order_key,qty,writer_term) if source_required else nullcontext(None))
+                with request as source_request:
+                    reserve = self.cash_gate.reserve_initial_buy(scope=claim.scope, identity=identity,
+                        symbol=claim.item.event.symbol, attempt_id=attempt_id, client_order_key=client_order_key,
+                        qty=qty, limit_price=limit_price, fee_buffer=fee_buffer, currency=currency,
+                        writer_term=writer_term, cash_snapshot_id=cash_snapshot_id, custody_snapshot_id=custody_snapshot_id,
+                        verified_fresh_cash=verified_fresh_cash, verified_entry_authorized=verified_entry_authorized, _conn=c, _slot_admission=_slot_admission,_kr_infinite_add=_kr_infinite_add,_tqqq_buy=_tqqq_buy,_tqqq_close_tables=_tqqq_close_tables,_kr_close_tables=_kr_close_tables,_source_debt_request=source_request)
                 if reserve.status != "CASH_RESERVED_NOT_DISPATCH_AUTHORIZED":
                     return result(reserve.status)
                 coverage=None

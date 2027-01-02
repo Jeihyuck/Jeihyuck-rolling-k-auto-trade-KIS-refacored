@@ -157,6 +157,23 @@ def plan(source,st,symbol,batch,now,batch_cls,record_cls):
     if batch.generation!=catalog._generation:return "MINUTE_SOURCE_UNVERIFIED",None
     original_index=dict(st.overlap_index);index=dict(original_index);high=st.overlap_high;new=[];seen=set();prev=None
     old_last=st.last;last=old_last;expected=source._open if last is None else last.start+MINUTE
+    debt=getattr(source,"_source_debt",None);ticket=None;ticket_pages=None
+    if debt is not None:
+        ticket=debt.ticket(symbol);captured=None if ticket is None else catalog.ticket_pages(ticket)
+        if captured is None:return "MINUTE_SOURCE_UNVERIFIED",None
+        ticket_pages,unfinished=captured
+        # Every actual complete physical page acquired under this ticket is
+        # inspected, even if the callback omitted a whole conflicting page.
+        for page in ticket_pages:
+            for page_idx,text in enumerate(page.rows):
+                page_raw=_loads(text)
+                pb=adapt_verified_bar(page_raw,scope=source._scope,symbol=symbol,source=source._source,generation=batch.generation,
+                    local_sequence=page.sequence(page_idx),observed_at=page.observed_at,session_open=source._open,
+                    session_close=source._close,verified_native_scope=True)
+                if pb is None:return "MINUTE_SOURCE_UNVERIFIED",None
+                known=original_index.get(pb.start)
+                if known is not None and known.semantic!=_semantic(page_raw,pb):return "MINUTE_REBUILD_REQUIRED",None
+        if unfinished or not ticket_pages:return "MINUTE_SOURCE_UNVERIFIED",None
     page_members={};fresh=set();coherent=exact=0
     for record in batch.rows:
         if (type(record) is not record_cls or record.completed is not True
@@ -175,9 +192,7 @@ def plan(source,st,symbol,batch,now,batch_cls,record_cls):
             return "MINUTE_SOURCE_UNVERIFIED",None
         prev=b.start;seen.add(b.start)
         semantic=_semantic(raw,b);ident=_identity(semantic,record,page,idx);prior=index.get(b.start)
-        debt=getattr(source,"_source_debt",None)
         if debt is not None and (prior is None or ident not in (prior.original,prior.last)):
-            ticket=debt.ticket(symbol)
             if ticket is None or page.read_token!=ticket.read_token:return "MINUTE_SOURCE_UNVERIFIED",None
         if old_last is not None and b.start<=old_last.start:
             if prior is None or prior.semantic!=semantic:return "MINUTE_REBUILD_REQUIRED",None
@@ -218,6 +233,7 @@ def plan(source,st,symbol,batch,now,batch_cls,record_cls):
             index[b.start]=_MinuteProof(semantic,ident,ident);new.append(b);last=b;expected+=MINUTE
     # Every newly-considered capture must retain ALL original completed
     # records. Exact already indexed replays may be subsets, not fresh proof.
+    if debt is not None and fresh!={p.id for p in ticket_pages}:return "MINUTE_SOURCE_UNVERIFIED",None
     for pid in fresh:
         page,indices=page_members[pid]
         if tuple(indices)!=tuple(range(len(page.rows))):return "MINUTE_SOURCE_UNVERIFIED",None

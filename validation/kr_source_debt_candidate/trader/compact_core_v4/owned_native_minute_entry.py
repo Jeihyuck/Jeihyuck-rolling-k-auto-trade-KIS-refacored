@@ -227,6 +227,9 @@ class IsolatedOwnedNativeMinuteEntry:
                     st.pending.extend(packets)
                 st.overlap_index=stage.index;st.overlap_high=stage.high
                 st.overlap_coherent+=stage.coherent;st.overlap_exact+=stage.exact
+        if self._source_debt is not None and not self._source_debt.commit_local(owner,ticket):
+            with self._guard:st.blocked=True
+            return "MINUTE_SOURCE_MARKER_UNPROVEN"
         return status
 
     def _overlap_fixture_health(self,symbol):
@@ -329,8 +332,8 @@ class IsolatedOwnedNativeMinuteEntry:
         finally:
             if read_ticket is not None:
                 if status in ("MINUTE_REBUILD_REQUIRED","MINUTE_SOURCE_UNVERIFIED","MINUTE_GAP_UNVERIFIED","MINUTE_SOURCE_MARKER_UNPROVEN"):
-                    self._source_debt.reject(owner,read_ticket,status)
                     with self._guard:st.blocked=True
+                    self._source_debt.reject(owner,read_ticket,status)
                 self._source_debt.clear_local(read_ticket)
             end=self._clock()
             with self._guard:

@@ -40,7 +40,7 @@ class DurableSourceDebt(bl.ActualSourceDebtBaseline):
         for e in (self.go,self.release_stage,self.enter,self.source_release,self.fake_release,self.postwriter_release):self.addCleanup(e.set)
         self.phase="initial";self.buy_result=None;self.permit=None;self.dispatch_result=None;self.entry_error=None
         self.http_calls=[];self.http_lock=Lock();self.tls=local();self.phase_clock=None
-        self.normal_source_times=[];self.actual_tickets={}
+        self.normal_source_times=[];self.actual_tickets={};self.saved_rows={};self.lower_existing=False
         self.marker_begin_times=[];self.marker_complete_times=[];self.marker_reading_times=[];self.marker_open={};self.marker_lock=Lock()
         # Exact fresh synthetic numeric scope before original isolated fixture DB seed.
         orig_scope=base.Scope
@@ -59,7 +59,13 @@ class DurableSourceDebt(bl.ActualSourceDebtBaseline):
         def fresh_source(**kwargs):
             source=source_cls(**kwargs);self.catalog=_DynamicFixtureCaptureCatalog(kwargs["runtime"]._scope,frozenset(NAMES))
             source._enable_overlap_fixture(self.catalog)
-            self.debt=_SourceDebtDiagnostic(source);self.assertTrue(self.debt.activate());self.debt.attach()
+            self.debt=_SourceDebtDiagnostic(source)
+            if MODE=="lower_existing":
+                # Actual unmarked existing lower reservation already committed before
+                # explicit selected mode; not an upgrade/repair or source authority.
+                got=self.h.buy.reserve_initial_buy(**self.lower_args())
+                self.assertEqual("CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",got.status);self.lower_existing=True
+            self.assertTrue(self.debt.activate());self.debt.attach()
             return source
         self.Source=fresh_source
         try:
@@ -114,6 +120,23 @@ class DurableSourceDebt(bl.ActualSourceDebtBaseline):
             def fake_boundary(attempt):
                 self.assertEqual("a",attempt);self.fake_pause.set();self.assertTrue(self.fake_release.wait(15));return original(attempt)
             stack.enter_context(patch.object(self.h.buy_fake,"_send",side_effect=fake_boundary))
+    def lower_args(self):
+        keys=("identity","attempt_id","client_order_key","qty","limit_price","fee_buffer","currency","writer_term","cash_snapshot_id","custody_snapshot_id","verified_fresh_cash","verified_entry_authorized")
+        return dict(scope=self.scope,symbol=TARGET,**{k:self.h.buy_args[k] for k in keys})
+    def lower_mode_guard(self,existing=False):
+        from trader.compact_core_v4.buy_preio_fence import IsolatedBuyPreIOFence
+        if not existing:
+            got=self.h.buy.reserve_initial_buy(**self.lower_args());self.assertEqual("KR_NATIVE_SOURCE_DEBT_UNPROVEN",got.status)
+            self.assertIsNone(self.target_state()["reserved"]);return
+        gate=IsolatedBuyPreIOFence(self.h.buy);seen=[];old=gate._source_debt_current
+        with self.h.engine.connect() as c:
+            r=c.execute(sa.select(self.h.buy.reserved).where(self.h.buy.reserved.c.attempt_id=="a")).mappings().one()
+            self.assertIs(r["native_kr_order_required"],False);self.assertIsNone(r["native_source_debt_digest"])
+        def record(c,p):
+            ok=old(c,p);seen.append(ok);return ok
+        with patch.object(gate,"_source_debt_current",side_effect=record):
+            self.assertIsNone(gate.arm(scope=self.scope,**self.h.buy_arm))
+        self.assertEqual([False],seen);self.assertIsNone(self.target_state()["journal"])
     def projected(self):
         anchor,start=self.phase_clock
         return anchor+timedelta(seconds=monotonic()-start)
@@ -151,8 +174,14 @@ class DurableSourceDebt(bl.ActualSourceDebtBaseline):
         if self.phase=="initial":
             if symbol!=TARGET:self.assertTrue(self.enter.wait(10))
             rows=self.fetch(symbol,range(30),ticket)+self.fetch(symbol,range(30,38),ticket)
+            self.saved_rows[symbol]=rows
         elif self.phase=="correction" and symbol==TARGET:
             rows=self.fetch(symbol,[37],ticket,corrected=True)
+        elif symbol==TARGET and self.phase=="omitted_page":
+            omitted=self.fetch(symbol,[37],ticket,corrected=True);self.assertEqual(1,len(omitted))
+            rows=self.fetch(symbol,range(8,38),ticket) # hide entire actual known correction page
+        elif symbol==TARGET and self.phase=="old_replay":rows=self.saved_rows[symbol][-1:]
+        elif symbol==TARGET and self.phase=="empty":rows=()
         else:
             rows=self.fetch(symbol,range(8,38),ticket) # actual fresh coherent complete native page
         self.normal_source_times.append((self.phase,symbol,(monotonic()-started)*1000))
@@ -163,8 +192,9 @@ class DurableSourceDebt(bl.ActualSourceDebtBaseline):
         self.target_claim=claim;self.enter.set()
         try:
             self.assertTrue(self.go.wait(20));h=self.h
+            if MODE=="lower_existing":self.lower_mode_guard(existing=True);return
             self.buy_result=self.rt.reserve_verified_entry(claim,**(h.buy_args|{"gate":h.w.gate}))
-            if MODE in ("reserve","reserve_post","controls","unknown","precommit","complete_unknown"):
+            if MODE in ("reserve","reserve_post","controls","unknown","precommit","complete_unknown","omitted_page","old_replay","empty"):
                 self.assertEqual("KR_NATIVE_SOURCE_DEBT_UNPROVEN",self.buy_result.status);return
             self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.buy_result.status)
             if MODE=="arm":self.stage.set();self.assertTrue(self.release_stage.wait(20))
@@ -221,10 +251,10 @@ class DurableSourceDebt(bl.ActualSourceDebtBaseline):
         h=self.h;t=h.buy.reserved;o=self.rt._buy.outcomes;fence=self.rt._buy_fence
         with h.engine.begin() as c:
             old=c.execute(sa.select(t.c.native_source_debt_digest).where(t.c.attempt_id=="a")).scalar_one()
-            other=c.execute(sa.select(o.c.native_source_debt_digest).where(o.c.attempt_id=="a")).scalar_one()
-            self.assertEqual(old,other);self.assertRegex(old,"[0-9a-f]{64}")
+            other,base_digest=c.execute(sa.select(o.c.native_source_debt_digest,o.c.native_source_debt_base_digest).where(o.c.attempt_id=="a")).one()
+            self.assertEqual(old,other);self.assertRegex(old,"[0-9a-f]{64}");self.assertRegex(base_digest,"[0-9a-f]{64}")
             c.execute(t.update().where(t.c.attempt_id=="a").values(native_source_debt_digest=None))
-            c.execute(o.update().where(o.c.attempt_id=="a").values(native_source_debt_digest=None))
+            c.execute(o.update().where(o.c.attempt_id=="a").values(native_source_debt_digest=None,native_source_debt_base_digest=None))
         try:
             self.assertIsNone(self.rt.arm_buy(**h.buy_arm)) # mandatory selected mode cannot silently reinterpret stripped marker
             with patch.object(fence,"_source_debt_fence",None):
@@ -237,10 +267,36 @@ class DurableSourceDebt(bl.ActualSourceDebtBaseline):
         finally:
             with h.engine.begin() as c:
                 c.execute(t.update().where(t.c.attempt_id=="a").values(native_source_debt_digest=old))
-                c.execute(o.update().where(o.c.attempt_id=="a").values(native_source_debt_digest=other))
+                c.execute(o.update().where(o.c.attempt_id=="a").values(native_source_debt_digest=other,native_source_debt_base_digest=base_digest))
         self.assertEqual("CREATED",self.target_state()["attempt"][0]);self.assertIsNone(self.target_state()["journal"])
+    def coherent_link_rehash_denial(self,claim):
+        # Disposable source witness/markers coherently changed, original frozen
+        # native evidence untouched. Actual preIO `_native` must deny.
+        from hashlib import sha256
+        h=self.h;f=self.rt._buy_fence;o=self.rt._buy.outcomes;r=h.buy.reserved;links=self.debt.links
+        with h.engine.begin() as c:
+            old=c.execute(sa.select(links).where(links.c.identity==claim.identity)).mappings().one()
+            old=dict(old);body=dict(old["body"]);body["plan_digest"]="f"*64
+            self.assertNotEqual(old["body"],body)
+            fake=sha256(canonical(body).encode()).hexdigest()
+            self.assertNotEqual(fake,old["witness_digest"])
+            c.execute(links.update().where(links.c.identity==claim.identity).values(body=body,witness_digest=fake))
+            c.execute(o.update().where(o.c.attempt_id=="a").values(native_source_debt_digest=fake))
+            c.execute(r.update().where(r.c.attempt_id=="a").values(native_source_debt_digest=fake))
+        try:
+            check=f._native;seen=[]
+            def observe(*args,**kwargs):
+                got=check(*args,**kwargs);seen.append(got);return got
+            with patch.object(f,"_native",side_effect=observe):self.assertIsNone(self.rt.arm_buy(**h.buy_arm))
+            self.assertEqual([False],seen)
+            self.assertIsNone(self.target_state()["journal"])
+        finally:
+            with h.engine.begin() as c:
+                c.execute(links.update().where(links.c.identity==claim.identity).values(body=old["body"],witness_digest=old["witness_digest"]))
+                c.execute(o.update().where(o.c.attempt_id=="a").values(native_source_debt_digest=old["witness_digest"]))
+                c.execute(r.update().where(r.c.attempt_id=="a").values(native_source_debt_digest=old["witness_digest"]))
     def test_selected_durable_marker(self):
-        self.assertIn(MODE,("reserve","arm","final","positive","controls","unknown","precommit","complete_unknown","reserve_post","final_busy"))
+        self.assertIn(MODE,("reserve","arm","final","positive","controls","unknown","precommit","complete_unknown","reserve_post","final_busy","omitted_page","old_replay","empty","lower_existing"))
         self.assertTrue(self.driver.start());self.assertTrue(self.enter.wait(12))
         self.until(lambda:all(self.source.health()[s]["offered"]==1 and not self.source.health()[s]["active"] for s in NAMES),seconds=20)
         claim=self.target_claim;self.assertEqual(TARGET,claim.item.event.symbol)
@@ -248,14 +304,16 @@ class DurableSourceDebt(bl.ActualSourceDebtBaseline):
         self.assertTrue(self.source._valid_entry(TARGET,claim.identity,encode(claim.item)[1]))
         witness=self.debt.snapshot_claim(claim);self.assertIsNotNone(witness)
         self.set_now(self.open+timedelta(minutes=38,seconds=13));self.healthy_hold();q=self.fresh_candidate_quote()
+        if MODE!="lower_existing":self.lower_mode_guard()
         start=monotonic();boundary=None;busy_no_get=False;postwriter_rollback=False;unknown_no_get=False;mode_downgrade=False;quote_wall_age=None
         if MODE in ("arm","final","final_busy"):
             self.go.set();self.assertTrue(self.stage.wait(15),self.entry_error)
         if MODE=="reserve_post":
             self.go.set();self.assertTrue(self.postwriter.wait(15),self.entry_error)
         before=self.target_state()
-        if MODE in ("reserve","reserve_post","controls","unknown","precommit","complete_unknown","positive"):self.assertIsNone(before["reserved"])
-        elif MODE=="arm":self.assertEqual(("CREATED",None),before["attempt"]);self.assertIsNone(before["journal"])
+        if MODE=="arm":self.coherent_link_rehash_denial(claim)
+        if MODE in ("reserve","reserve_post","controls","unknown","precommit","complete_unknown","positive","omitted_page","old_replay","empty"):self.assertIsNone(before["reserved"])
+        elif MODE in ("arm","lower_existing"):self.assertEqual(("CREATED",None),before["attempt"]);self.assertIsNone(before["journal"])
         else:self.assertEqual(("UNRESOLVED",None),before["attempt"]);self.assertEqual("POSSIBLE_SEND",before["journal"])
         if MODE=="final_busy":
             # Real original account-writer-held fake boundary. Marker SHARE
@@ -276,16 +334,23 @@ class DurableSourceDebt(bl.ActualSourceDebtBaseline):
         elif MODE=="complete_unknown":
             old=self.read_count()
             def uncertain_complete(ticket):
-                if ticket.symbol==TARGET:raise RuntimeError("fixture lost response after actual source completion commit")
+                if ticket.symbol==TARGET:
+                    self.source_pause.set();self.assertTrue(self.source_release.wait(15))
+                    raise RuntimeError("fixture lost response after actual source completion commit")
             self.debt._fixture_after_complete_commit=uncertain_complete
             self.advance("coherent",6.)
+            self.assertTrue(self.source_pause.wait(15))
+            try:
+                self.assertEqual(old+1,self.read_count());self.assertEqual("CURRENT",self.marker()["state"])
+                self.assertTrue(self.source._valid_entry(TARGET,claim.identity,encode(claim.item)[1]))
+                self.assertIsNone(self.debt.snapshot_claim(claim))
+                self.fresh_candidate_quote();self.go.set()
+                self.assertTrue(self.finished.wait(15),self.entry_error);self.assertIsNone(self.entry_error)
+                self.assertIsNone(self.target_state()["reserved"])
+                s,selected,boundary=self.hard_sibling()
+            finally:self.source_release.set()
             self.until(lambda:self.source.health()[TARGET]["status"]=="MINUTE_SOURCE_MARKER_UNPROVEN" and not self.source.health()[TARGET]["active"],seconds=15)
-            self.assertEqual(old+1,self.read_count());self.assertEqual("UNPROVEN",self.marker()["state"])
-            self.assertFalse(self.source._valid_entry(TARGET,claim.identity,encode(claim.item)[1]))
-            self.fresh_candidate_quote();self.go.set()
-            self.assertTrue(self.finished.wait(15),self.entry_error);self.assertIsNone(self.entry_error)
-            self.assertIsNone(self.target_state()["reserved"])
-            s,selected,boundary=self.hard_sibling()
+            self.assertEqual("UNPROVEN",self.marker()["state"]);self.assertFalse(self.source._valid_entry(TARGET,claim.identity,encode(claim.item)[1]))
         elif MODE in ("unknown","precommit"):
             old=self.read_count()
             if MODE=="unknown":
@@ -322,6 +387,18 @@ class DurableSourceDebt(bl.ActualSourceDebtBaseline):
             self.assertTrue(self.finished.wait(15),self.entry_error);self.assertIsNone(self.entry_error)
             if MODE=="precommit":tx.rollback();hold.close()
             self.assertIsNone(self.target_state()["reserved"])
+            s,selected,boundary=self.hard_sibling()
+        elif MODE in ("omitted_page","old_replay","empty"):
+            old=self.read_count();self.advance(MODE,6.)
+            self.until(lambda:not self.source.health()[TARGET]["active"] and self.marker()["state"]==("BLOCKED" if MODE=="omitted_page" else "UNPROVEN"),seconds=15)
+            self.assertEqual(old+(2 if MODE=="omitted_page" else 0),self.read_count())
+            self.assertFalse(self.source._valid_entry(TARGET,claim.identity,encode(claim.item)[1]))
+            self.assertIsNone(self.debt.snapshot_claim(claim));self.assertEqual(38,self.marker()["revision"])
+            self.fresh_candidate_quote();self.go.set();self.assertTrue(self.finished.wait(15),self.entry_error);self.assertIsNone(self.entry_error)
+            s,selected,boundary=self.hard_sibling()
+        elif MODE=="lower_existing":
+            self.assertTrue(self.lower_existing);self.go.set()
+            self.assertTrue(self.finished.wait(15),self.entry_error);self.assertIsNone(self.entry_error)
             s,selected,boundary=self.hard_sibling()
         elif MODE=="controls":
             # Busy source pre-read with actual exact SHARE lock. No target GET.
@@ -384,9 +461,9 @@ class DurableSourceDebt(bl.ActualSourceDebtBaseline):
         self.assertIsNone(self.entry_error)
         self.assertEqual(1,len(self.h.fake.requests))
         endstate=self.target_state()
-        if MODE in ("reserve","reserve_post","controls","unknown","precommit","complete_unknown"):
+        if MODE in ("reserve","reserve_post","controls","unknown","precommit","complete_unknown","omitted_page","old_replay","empty"):
             self.assertEqual(dict(reserved=None,attempt=None,journal=None),endstate)
-        elif MODE=="arm":
+        elif MODE in ("arm","lower_existing"):
             self.assertEqual(dict(reserved=(2,0,False),attempt=("CREATED",None),journal=None),endstate)
         elif MODE=="final":
             self.assertEqual(dict(reserved=(2,0,False),attempt=("UNRESOLVED",None),journal="POSSIBLE_SEND"),endstate)
@@ -420,6 +497,7 @@ class DurableSourceDebt(bl.ActualSourceDebtBaseline):
         else:sell=self.settle_sibling(s,selected)
         # Stale completed read ticket cannot mutate current marker.
         stale=self.actual_tickets[TARGET];state=self.marker()
+        self.until(lambda:not self.source.health()[TARGET]["active"],seconds=15)
         self.assertFalse(self.debt.reject(self.driver,stale,"MINUTE_REBUILD_REQUIRED"))
         self.assertEqual(state,self.marker())
         self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
@@ -434,6 +512,6 @@ class DurableSourceDebt(bl.ActualSourceDebtBaseline):
             source_http=len(self.http_calls),target_http=self.read_count(),source_ms=normal,sibling_ms=boundary,
             marker_begin_ms=self.marker_begin_times,marker_complete_ms=self.marker_complete_times,marker_reading_ms=self.marker_reading_times,
             source_busy_no_get=busy_no_get,unknown_no_get=unknown_no_get,postwriter_rollback=postwriter_rollback,
-            default_downgrade_denied=mode_downgrade,restart_denied=True,stale_ticket_denied=True,
+            default_downgrade_denied=mode_downgrade,coherent_link_rehash_denied=(MODE=="arm"),restart_denied=True,stale_ticket_denied=True,lower_mode_deny=True,
             sibling_sell=1,sibling_gross=940,target_gross=49 if positive else None,historical_ack_after_correction=(MODE=="positive"),source_auth=False,actual_orders=0,
             phase_wall_ms=(monotonic()-start)*1000,quote_wall_age_ms=None if quote_wall_age is None else quote_wall_age*1000)))

@@ -1,5 +1,6 @@
 """Validation-only durable KR source read/debt and event fence. No broker auth."""
 from dataclasses import dataclass
+from contextlib import contextmanager
 from datetime import datetime,timezone,timedelta
 from hashlib import sha256
 from math import isfinite
@@ -9,6 +10,7 @@ from uuid import uuid4
 import json,re
 import sqlalchemy as sa
 from .decision_events import Scope,Lane
+from .durable_decision_inbox import IsolatedDurableDecisionInbox
 from .decision_payload import encode,event_identity,decode
 from .decision_inputs import bind_completed_bar
 from .native_minute_overlap_diagnostic import _Page,_Stage,_canonical,_loads,_sha,_aware,KST
@@ -28,6 +30,10 @@ def _bounded(c):
         (CASE WHEN setting::integer=0 THEN 75 ELSE least(75,setting::integer) END)::text||'ms',true)
         FROM pg_settings WHERE name='statement_timeout'"""))
 def _hex(v,n=64):return type(v) is str and re.fullmatch(f"[0-9a-f]{{{n}}}",v) is not None
+def source_mode_key(scope):return IsolatedDurableDecisionInbox.key(scope,Lane.ENTRY)
+def source_evidence(base,witness):
+    if not _hex(base) or not _hex(witness):raise SourceDebtUnproven()
+    return _sha(_canonical(["KR_SOURCE_DEBT_FIXTURE_V1",base,witness]))
 def _scope(scope):
     return dict(market=scope.market,account_sha256=_sha(scope.account),epoch=scope.epoch,trade_date=scope.trading_date.isoformat())
 @dataclass(frozen=True)
@@ -36,6 +42,17 @@ class _ReadTicket:
 @dataclass(frozen=True)
 class _Witness:
     symbol:str;identity:str;event_digest:str;digest:str;canonical_body:str
+@dataclass(frozen=True)
+class _CashRequest:
+    connection:object
+    transaction:object
+    claim:object
+    witness:_Witness
+    action_key:str
+    attempt_id:str
+    client_key:str
+    qty:int
+    writer_term:int
 @dataclass(frozen=True)
 class _RawCapture:
     ticket:_ReadTicket
@@ -115,6 +132,11 @@ class _DynamicFixtureCaptureCatalog:
             if self._pending.get(cap.ordinal) is not cap or pid in self._pages:raise ValueError("capture replay")
             del self._pending[cap.ordinal];self._pages[pid]=page
         return tuple(record_cls(row,page.sequence(i),page.observed_at,True) for i,row in enumerate(page.rows))
+    def ticket_pages(self,ticket):
+        if self._debt.ticket(ticket.symbol) is not ticket:return None
+        with self._guard:
+            return (tuple(p for p in self._pages.values() if p.read_token==ticket.read_token and p.symbol==ticket.symbol),
+                any(c.ticket is ticket for c in self._pending.values()))
     def verify(self,record,symbol):
         raw=_loads(record.raw_json)
         if type(raw) is not dict:return None
@@ -171,9 +193,9 @@ class _SourceDebtDiagnostic:
         self.source=source;self.rt=source._rt;self.scope=source._scope;self.engine=self.rt._gateway.engine
         self.generation=source._overlap_catalog._generation;self.source_id=source._source;self.source_generation=self.generation
         self.nonce=uuid4().hex;self.key=self.rt._inbox.key(self.scope,Lane.ENTRY)
-        self.md=self.rt._inbox.metadata;self.mode,self.state,self.links=source_tables(self.md)
+        self.md=self.rt._gateway.metadata;self.mode,self.state,self.links=source_tables(self.md)
         self._mode_active=False
-        self._guard=Lock();self._tickets={};self._owner_token=None;self._owner_bound=None
+        self._guard=Lock();self._tickets={};self._pending_reads=set();self._staged_commits={};self._local_current={};self._cash_requests={};self._owner_token=None;self._owner_bound=None
         self._fixture_after_begin_commit=None
         self._fixture_after_complete_commit=None
     def _mode_fields(self):return dict(lane_key=self.key,**_scope(self.scope),nonce=self.nonce,mode="KR_SOURCE_DEBT_FIXTURE_V1",source_generation=self.generation)
@@ -195,10 +217,10 @@ class _SourceDebtDiagnostic:
         # Explicit disposable fixture only; no schema create or alteration here.
         if not self._mode_active or self.source._owner is not None or getattr(self.source,"_source_debt",None) is not None:
             raise ValueError("already bound")
-        if self.rt._buy._source_debt_fence is not None or self.rt._buy_fence._source_debt_fence is not None:
+        if self.rt._buy._source_debt_fence is not None or self.rt._buy_fence._source_debt_fence is not None or self.rt._cash_gate._source_debt_fence is not None:
             raise ValueError("bound guard")
         self.source._overlap_catalog.bind(self)
-        self.source._source_debt=self;self.rt._buy._source_debt_fence=self;self.rt._buy_fence._source_debt_fence=self
+        self.source._source_debt=self;self.rt._buy._source_debt_fence=self;self.rt._buy_fence._source_debt_fence=self;self.rt._cash_gate._source_debt_fence=self
     def ticket(self,symbol):
         with self._guard:return self._tickets.get(symbol)
     def _owner_fields(self,owner,*,bind=False):
@@ -256,11 +278,43 @@ class _SourceDebtDiagnostic:
         except (sa.exc.SQLAlchemyError,SourceDebtUnproven,RuntimeError) as exc:
             return ("MINUTE_SOURCE_MARKER_BUSY" if _lock_busy(exc) else "MINUTE_SOURCE_MARKER_UNPROVEN"),None
         if self._owner_fields(owner)!=fields:return "MINUTE_SOURCE_OWNER_UNPROVEN",None
-        with self._guard:self._tickets[symbol]=ticket
+        with self._guard:
+            self._tickets[symbol]=ticket;self._pending_reads.add(ticket.read_token)
         return "MINUTE_SOURCE_READING",ticket
     def clear_local(self,ticket):
         with self._guard:
-            if self._tickets.get(ticket.symbol) is ticket:self._tickets.pop(ticket.symbol)
+            if self._tickets.get(ticket.symbol) is ticket:
+                self._tickets.pop(ticket.symbol);self._pending_reads.discard(ticket.read_token);self._staged_commits.pop(ticket.read_token,None)
+    def commit_local(self,owner,ticket):
+        # Only after the original private window/index publication. Source row
+        # may be CURRENT already, but economic guard denies while pending.
+        fields=self._owner_fields(owner)
+        if fields is None:return False
+        with self._guard:
+            current=self._staged_commits.get(ticket.read_token)
+            if self._tickets.get(ticket.symbol) is not ticket or ticket.read_token not in self._pending_reads or current is None:return False
+            self._local_current[ticket.symbol]=current;self._pending_reads.remove(ticket.read_token)
+            return True
+    @contextmanager
+    def cash_request(self,c,claim,witness,identity,attempt_id,client_key,qty,writer_term):
+        if c.engine is not self.engine or not c.in_transaction() or claim.scope!=self.scope or claim.lane is not Lane.ENTRY or type(witness) is not _Witness:
+            raise SourceDebtUnproven()
+        req=_CashRequest(c,c.get_transaction(),claim,witness,identity.action_key,attempt_id,client_key,qty,writer_term)
+        with self._guard:self._cash_requests[id(req)]=req
+        try:yield req
+        finally:
+            with self._guard:self._cash_requests.pop(id(req),None)
+    def consume_cash(self,c,req,scope,identity,symbol,attempt_id,client_key,qty,writer_term):
+        if type(req) is not _CashRequest:return False
+        with self._guard:
+            if self._cash_requests.get(id(req)) is not req:return False
+            self._cash_requests.pop(id(req))
+        return (c is req.connection and c.get_transaction() is req.transaction and c.in_transaction()
+            and scope==self.scope==req.claim.scope and req.claim.lane is Lane.ENTRY
+            and symbol==req.claim.item.event.symbol==req.witness.symbol and req.claim.identity==req.witness.identity
+            and encode(req.claim.item)[1]==req.witness.event_digest and identity.action_key==req.action_key
+            and (attempt_id,client_key,qty,writer_term)==(req.attempt_id,req.client_key,req.qty,req.writer_term)
+            and self._mode_current(c))
     def _ticket_row(self,c,owner,ticket):
         fields=self._owner_fields(owner)
         if not self._mode_current(c):raise SourceDebtUnproven()
@@ -325,7 +379,9 @@ class _SourceDebtDiagnostic:
                     state="CURRENT",revision=revision,plan_digest=plan_digest,reason="QUALIFIED_LOCAL_SOURCE_PLAN"))
                 if changed.rowcount!=1:raise SourceDebtUnproven()
             if self._fixture_after_complete_commit is not None:self._fixture_after_complete_commit(ticket)
-            return self._owner_fields(owner)==fields
+            if self._owner_fields(owner)!=fields:return False
+            with self._guard:self._staged_commits[ticket.read_token]=(ticket.read_seq,ticket.read_token,revision,plan_digest)
+            return True
         except (SourceDebtUnproven,sa.exc.SQLAlchemyError,RuntimeError,ValueError,TypeError,KeyError,ArithmeticError):return False
     def _witness(self,c,item,identity,event_digest,*,lock=False):
         e=item.event;symbol=e.symbol
@@ -337,6 +393,10 @@ class _SourceDebtDiagnostic:
         row=self._row(c,symbol,share=lock)
         if (not self._matches(row,fields) or row["state"]!="CURRENT" or type(row["revision"]) is not int
                 or not 1<=row["revision"]<=390 or not _hex(row["plan_digest"])):return None
+        with self._guard:
+            active=self._tickets.get(symbol)
+            if active is not None and active.read_token in self._pending_reads:return None
+            if self._local_current.get(symbol)!=(row["read_seq"],row["read_token"],row["revision"],row["plan_digest"]):return None
         link=c.execute(sa.select(self.links).where(self.links.c.identity==identity,self.links.c.lane_key==self.key,
             self.links.c.symbol==symbol,self.links.c.event_digest==event_digest,self.links.c.nonce==self.nonce)).mappings().one_or_none()
         if link is None or type(link["revision"]) is not int or not 1<=link["revision"]<=row["revision"]:return None
@@ -347,6 +407,10 @@ class _SourceDebtDiagnostic:
                 or any(body[k]!=v for k,v in expected.items()) or not _hex(body["plan_digest"])
                 or not _hex(link["witness_digest"]) or _sha(_canonical(body))!=link["witness_digest"]
                 or self._owner_fields(owner)!=fields or not self.source._valid_entry(symbol,identity,event_digest)):return None
+        with self._guard:
+            active=self._tickets.get(symbol)
+            if active is not None and active.read_token in self._pending_reads:return None
+            if self._local_current.get(symbol)!=(row["read_seq"],row["read_token"],row["revision"],row["plan_digest"]):return None
         return _Witness(symbol,identity,event_digest,link["witness_digest"],_canonical(body))
     def snapshot_claim(self,claim):
         try:

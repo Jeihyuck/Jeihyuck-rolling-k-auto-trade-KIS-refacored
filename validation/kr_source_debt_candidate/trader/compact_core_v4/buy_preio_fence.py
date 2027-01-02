@@ -14,7 +14,7 @@ from trader.execution_state import SemanticActionIdentity
 from .decision_events import Scope,Lane
 from .decision_payload import _dump,_scope,encode,event_identity
 from .native_quote_generation_fence import NativeQuoteGenerationFence
-from .native_minute_source_debt_diagnostic import SourceDebtUnproven,_hex,scope_mode_present
+from .native_minute_source_debt_diagnostic import SourceDebtUnproven,_hex,scope_mode_present,source_evidence,source_mode_key
 from .buy_cash_gate import IsolatedBuyCashGate
 from .preio_fence import FakeTransport
 from .buy_risk_preio import BuyRiskPreIOProof,check_risk_before_fake_send
@@ -73,7 +73,8 @@ class IsolatedBuyPreIOFence:
             marker=row["native_source_debt_digest"]
             if required:
                 if not _hex(marker) or marker!=r["native_source_debt_digest"]:return False
-            elif marker is not None or r["native_source_debt_digest"] is not None:return False
+                if source_evidence(row["native_source_debt_base_digest"],marker)!=row["native_evidence"]:return False
+            elif marker is not None or r["native_source_debt_digest"] is not None or row["native_source_debt_base_digest"] is not None:return False
             if p.identity.strategy_owner=="KR_INFINITE":
                 from .kr_infinite_add import freeze_infinite_buy_intent
                 payload=r["native_infinite_buy_proof"];data=payload["data"]
@@ -113,7 +114,7 @@ class IsolatedBuyPreIOFence:
             return p.kr_native_intent==freeze_buy_intent(proof,identity=p.identity,symbol=p.symbol,
                 attempt_id=p.attempt_id,client_key=r["client_key"],requested_qty=r["qty"],
                 submitted_at=datetime.fromisoformat(p.kr_native_intent["submitted_at"]))
-        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return False
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,SourceDebtUnproven):return False
 
     def _tqqq(self,c,p,r,custody):
         if (p.identity.strategy_owner!="TQQQ_INFINITE" or p.scope.market!="US" or p.symbol!="TQQQ"
@@ -219,8 +220,7 @@ class IsolatedBuyPreIOFence:
         guard=self._source_debt_fence
         if p.scope.market!="KR" or p.identity.strategy_owner!="PB1":return True
         if guard is None:
-            if self._kr_buy is None:return True
-            try:return not scope_mode_present(c,self._kr_buy._source_mode,self._kr_buy.inbox.key(p.scope,Lane.ENTRY))
+            try:return not scope_mode_present(c,self.buy._source_mode,source_mode_key(p.scope))
             except sa.exc.SQLAlchemyError as exc:raise SourceDebtUnproven() from exc
         return guard.hold_attempt(c,p)
 

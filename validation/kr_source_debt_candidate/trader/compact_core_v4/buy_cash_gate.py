@@ -53,11 +53,14 @@ def risk_holdings_digest(proof):
         for p in proof.proven]]).encode()).hexdigest()
 
 
+from .native_minute_source_debt_diagnostic import source_tables,scope_mode_present,source_mode_key
+
 class IsolatedBuyCashGate:
     def __init__(self,gateway):
         if not isinstance(gateway,IsolatedReservationGateway):raise ValueError("isolated gateway required")
         self.g=gateway;self.engine=gateway.engine
         md=gateway.metadata
+        self._source_mode,self._source_state,self._source_links=source_tables(md);self._source_debt_fence=None
         self.cash=sa.Table("cc_v4_iso_buy_cash",md,
           sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
           sa.Column("currency",sa.String,nullable=False),sa.Column("epoch",sa.String,nullable=False),
@@ -163,7 +166,7 @@ class IsolatedBuyCashGate:
           sa.UniqueConstraint("market","account","new_digest"))
     def reserve_initial_buy(self,*,scope,identity,symbol,attempt_id,client_order_key,qty,limit_price,
                             fee_buffer,currency,writer_term,cash_snapshot_id,custody_snapshot_id,
-                            verified_fresh_cash,verified_entry_authorized,_conn=None,_slot_admission=None,_kr_infinite_add=None,_tqqq_buy=None,_tqqq_close_tables=None,_kr_close_tables=None):
+                            verified_fresh_cash,verified_entry_authorized,_conn=None,_slot_admission=None,_kr_infinite_add=None,_tqqq_buy=None,_tqqq_close_tables=None,_kr_close_tables=None,_source_debt_request=None):
         blocked=lambda reason:ReservationResult(reason,attempt_id)
         if (not isinstance(scope,Scope) or not isinstance(identity,SemanticActionIdentity)
                 or identity.env!="practice" or identity.market!=scope.market
@@ -236,6 +239,14 @@ class IsolatedBuyCashGate:
         with (self.engine.begin() if _conn is None else nullcontext(_conn)) as c:
             writer=self.g._locked(c,self.g.writer,key,"term")
             if writer is None or writer["epoch"]!=scope.epoch or writer["term"]!=writer_term:return blocked("WRITER_NOT_CURRENT")
+            if scope.market=="KR" and identity.strategy_owner=="PB1":
+                selected=scope_mode_present(c,self._source_mode,source_mode_key(scope))
+                guard=self._source_debt_fence
+                if selected:
+                    if guard is None or not guard.consume_cash(c,_source_debt_request,scope,identity,symbol,attempt_id,client_order_key,qty,writer_term):
+                        return blocked("KR_NATIVE_SOURCE_DEBT_UNPROVEN")
+                elif _source_debt_request is not None or guard is not None:return blocked("KR_NATIVE_SOURCE_DEBT_UNPROVEN")
+            elif _source_debt_request is not None:return blocked("KR_NATIVE_SOURCE_DEBT_UNPROVEN")
             cash=self.g._locked(c,self.cash,key,"spendable_micros")
             if cash is None or cash["uncertain"] or cash["epoch"]!=scope.epoch or cash["currency"]!=currency or cash["snapshot_id"]!=cash_snapshot_id:return blocked("CASH_UNPROVEN")
             if c.execute(sa.select(self.g.custody.c.symbol).where(self.g._where(self.g.custody,key),self.g.custody.c.uncertain_reason=="CANCEL_IDENTITY_CONFLICT").limit(1)).first():return blocked("ACCOUNT_CANCEL_CONFLICT")
