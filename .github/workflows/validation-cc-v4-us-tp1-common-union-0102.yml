@@ -37,7 +37,7 @@ jobs:
       - name: Exact source and dependency isolation
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 66b821f9e85cd5043570093c125bdbc1f1c3ad8a
+          test "$(git rev-parse HEAD^)" = acad279f07b3f58939b358c0e970bfc8f40a286c
           git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests migrations scripts
           test "$(git hash-object trader/compact_core_v4/us_session_runtime.py)" = c24857f22415ee11fbaafdec79bb002fabdb6dd5
           test "$(git hash-object trader/us/entry_exit_contract.py)" = d84e58e89c664e0176ad42c8dfa7757e8afb7fd7
@@ -58,11 +58,8 @@ jobs:
           test "$(git hash-object trader/compact_core_v4/us_tp1_prior_daily.py)" = 03e78f47595868ac3c5eda66ec5681275760ed75
           git show 2ac62c32f36a2317363fa0de2dcdb6ae7378eae0:validation/test_us_tp1_prior_daily_0102.py > validation/test_us_tp1_prior_daily_0102.py
           test "$(git hash-object validation/test_us_tp1_prior_daily_0102.py)" = 8e652f71d837e20d45820b24d83098812bb20a5f
-          git show f04784b50ad0b863a55f77aa49939a1f82564bf3:tests/compact_core_v4_validation/tp1_native_buy_enrollment_probe.py > validation/tp1_native_buy_enrollment_probe.py
           test "$(git hash-object validation/tp1_native_buy_enrollment_probe.py)" = f7af3a5ac8f4fab6d2833edceec230f0406f9d5f
-          git show f04784b50ad0b863a55f77aa49939a1f82564bf3:tests/compact_core_v4_validation/tp1_common_target_fixture_registry.py > validation/tp1_common_target_fixture_registry.py
           test "$(git hash-object validation/tp1_common_target_fixture_registry.py)" = 3cc7202538baa33d050948849c6d4f9f43cde33e
-          git show f04784b50ad0b863a55f77aa49939a1f82564bf3:tests/compact_core_v4_validation/tp1_common_typed_contract_bridge.py > validation/tp1_common_typed_contract_bridge.py
           test "$(git hash-object validation/tp1_common_typed_contract_bridge.py)" = 0a536fa1417e578c509266a7cd6560b5158bf3c2
           python -m pip install -r requirements.txt
           python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1
