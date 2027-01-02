@@ -23,14 +23,14 @@ jobs:
       - name: Exact baseline and independent prior-source artifacts only
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 2fbb0eeffac8d925e4df7758e273eadd94fe5f08
+          test "$(git rev-parse HEAD^)" = 2ac62c32f36a2317363fa0de2dcdb6ae7378eae0
           git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests migrations scripts
           test "$(git hash-object trader/us/execution/kis_us_client.py)" = 2f96a8af1f41f228f1e3f24e3e05b5105ab4b438
           test "$(git hash-object trader/us/data_provider.py)" = 68a1f97e526a5ca9de9231c76bccbc63b2e18eba
           test "$(git hash-object trader/us/market_calendar.py)" = 74e821503e22284b5533836be752ce1b910a2898
           test "$(git hash-object trader/us/pb1/v3_atr_readonly_cache.py)" = 321c84f4c08838bff9a033c5f1c268d8db357163
           test "$(git hash-object validation/us_tp1_prior_daily_candidate/trader/compact_core_v4/us_tp1_prior_daily.py)" = 03e78f47595868ac3c5eda66ec5681275760ed75
-          test "$(git hash-object validation/test_us_tp1_prior_daily_0102.py)" = 9b346895cd5b478261def7a2cb6bd9e10cc6bedb
+          test "$(git hash-object validation/test_us_tp1_prior_daily_0102.py)" = 8e652f71d837e20d45820b24d83098812bb20a5f
           git show 44135a1f6b94b041e1ea0bf63ee957c8ad1d4798:validation/us_tp1_policy_review_candidate/trader/compact_core_v4/us_tp1_policy_review.py > trader/compact_core_v4/us_tp1_policy_review.py
           test "$(git hash-object trader/compact_core_v4/us_tp1_policy_review.py)" = 2740dea1517cc47008c33ffecca5e148fa0fc74e
           cp validation/us_tp1_prior_daily_candidate/trader/compact_core_v4/us_tp1_prior_daily.py trader/compact_core_v4/us_tp1_prior_daily.py
