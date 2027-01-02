@@ -46,7 +46,8 @@ from tp1_common_typed_contract_bridge import SelectedTypedFixtureEnrollmentProbe
 from tp1_common_target_fixture_registry import FixtureDecision,key_for
 from tp1_common_orderless_continuation import (StageTargetRoot,NativeCancelSourceFixture,StageAttemptTerminalAudit,
     StageActionAudit,ContinuationCustodyAudit,audit_continuation,audit_us_native_second_cancelled_terminal_fixture,generic_cancel_row_is_source_proof)
-from tp1_common_locked_continuation import PriorTerminalRoot,read_locked_continuation,MODE
+from tp1_common_locked_continuation import (PriorTerminalRoot,read_locked_continuation,MODE,
+    read_locked_actual_us_two_cancelled_prefix,ACTUAL_US_TERMINAL2_MODE)
 from us_tp1_native_cancel_fixture import (raw_order,read_fake_book,verify_book,exact_original,exact_terminal_cancel,
     dump,dg,FakeBook)
 
@@ -1141,6 +1142,94 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
                         self.assertIsNone(second_route.terminal_second(db,sell,stage2,native_cancel))
                     finally:save.rollback()
                     self.assertEqual(exact,read_chain(db))
+                    # New shared orderless same-writer diagnostic with two actual
+                    # canceled native legs. The market re-verifiers are the exact
+                    # existing independently reviewed terminal/source readers;
+                    # no new order path or cached successful verdict.
+                    def common_two_root(c):
+                        r,b=completion.root(c,sell,symbol)
+                        return r,(b,),completion._anchor(c,r,b)
+                    def common_two_leg(c,r,linked,prefix):
+                        result=second_route.terminal_second(c,sell,stage2,native_cancel)
+                        req(result is not None,"actual terminal source at shared boundary")
+                        ar,ab,al1,al2=result
+                        selected=next((leg for leg in (al1,al2) if leg.attempt_id==linked.attempt_id),None)
+                        req(ar==r and ab==common_two_root(c)[1][0] and selected is not None
+                            and selected.previous_terminal_chain_digest==prefix,"exact actual two-leg linkage")
+                        return selected
+                    def common_two_current(c,r,inventory):
+                        current=read_chain(c)
+                        req(current[0]==r,"exact fresh current root")
+                        return current[3]
+                    def common_two_market(c,r,prior,inventory,ll):
+                        current=read_chain(c)
+                        return current==exact and (r,ll)==(current[0],current[1]) and prior==common_two_root(c)[1]
+                    def common_two_second(c,r,l1,l2,inventory):
+                        return second_route.stored(c,sell,stage2)
+                    def common_two_verify_second(c,r,l1,l2,p):
+                        current=read_chain(c)
+                        return current==exact and (r,(l1,l2),p)==(current[0],current[1],current[4])
+                    two_kw=dict(runtime=rt,identity=sell,symbol=symbol,writer_term=1,snapshot_id=snap2,
+                        first_proof_table=g.us_standard_tp1_proofs,actual_second_proof_table=g.us_standard_tp1_second_proofs,
+                        market_source_tables=(source_table,),market_root_tables=(reg.native_enrollment,reg.targets),
+                        read_root=common_two_root,read_leg=common_two_leg,read_current=common_two_current,
+                        verify_market_inventory=common_two_market,read_actual_second_proof=common_two_second,
+                        verify_actual_second_proof=common_two_verify_second,mode=ACTUAL_US_TERMINAL2_MODE)
+                    locked_start=perf_counter()
+                    locked=read_locked_actual_us_two_cancelled_prefix(db,**two_kw)
+                    locked_ms=(perf_counter()-locked_start)*1000
+                    self.assertEqual("REMAINDER_AUDIT_ONLY",locked.status)
+                    self.assertEqual(diag,locked.continuation);self.assertEqual(64,len(locked.inventory_digest))
+                    self.assertFalse(locked.order_authorized);self.assertFalse(locked.stage_completed)
+                    wrong=read_locked_actual_us_two_cancelled_prefix(db,**(two_kw|{"actual_second_proof_table":g.us_standard_tp1_proofs}))
+                    self.assertNotEqual("REMAINDER_AUDIT_ONLY",wrong.status);self.assertFalse(wrong.order_authorized)
+                    wrong=read_locked_actual_us_two_cancelled_prefix(db,**(two_kw|{"verify_actual_second_proof":lambda *a:False}))
+                    self.assertNotEqual("REMAINDER_AUDIT_ONLY",wrong.status);self.assertFalse(wrong.order_authorized)
+                    # Mutate actual raw native source only AFTER the last
+                    # independent current callback has returned its good result.
+                    # The independent final common fingerprint must deny.
+                    for fault in ("second_raw","second_proof","first_target_event"):
+                        save=db.begin_nested();calls=[]
+                        try:
+                            def late_current(c,r,inv):
+                                actual=common_two_current(c,r,inv);calls.append(1)
+                                if len(calls)==2:
+                                    if fault=="second_raw":
+                                        raw=json.loads(dump(native_second.payload()));raw["cancel_order_no"]="94"
+                                        c.execute(source_table.update().where(source_table.c.attempt==stage2,source_table.c.kind=="SECOND_CANCEL_SOURCE")
+                                            .values(body=dump(raw),digest=dg(raw)))
+                                    elif fault=="second_proof":
+                                        c.execute(g.us_standard_tp1_second_proofs.update().where(g.us_standard_tp1_second_proofs.c.attempt_id==stage2)
+                                            .values(proof_digest="e"*64))
+                                    else:
+                                        c.execute(rt._inbox.events.update().where(rt._inbox.events.c.identity==rr.first_event_id)
+                                            .values(no_order_reason="ALTERED_FIRST_TARGET_FIXTURE"))
+                                return actual
+                            denied=read_locked_actual_us_two_cancelled_prefix(db,**(two_kw|{"read_current":late_current}))
+                            self.assertEqual(2,len(calls),fault)
+                            self.assertNotEqual("REMAINDER_AUDIT_ONLY",denied.status,fault);self.assertFalse(denied.order_authorized)
+                        finally:save.rollback()
+                        self.assertEqual(exact,read_chain(db),fault)
+                    # A future registered third proof table is not permitted
+                    # to contain any rows in this exact two-terminal prefix.
+                    third_table=sa.Table("cc_v4_iso_us_standard_tp1_third_proof",g.metadata,
+                        sa.Column("attempt_id",sa.String(160),primary_key=True))
+                    save=db.begin_nested()
+                    try:
+                        third_table.create(db)
+                        db.execute(third_table.insert().values(attempt_id="orphan-third-proof-fixture"))
+                        with patch.object(g,"us_standard_tp1_third_proofs",third_table,create=True):
+                            denied=read_locked_actual_us_two_cancelled_prefix(db,**two_kw)
+                            self.assertEqual("EXISTING_THIRD_PROOF_UNPROVEN",denied.status)
+                            self.assertFalse(denied.order_authorized)
+                    finally:
+                        save.rollback();g.metadata.remove(third_table)
+                    self.assertEqual(exact,read_chain(db))
+                    restored=read_locked_actual_us_two_cancelled_prefix(db,**two_kw)
+                    self.assertEqual(locked,restored)
+                    print("COMMON_ACTUAL_US_TWO_CANCELED_PREFIX",dict(status=locked.status,confirmed=locked.continuation.confirmed_stage_fill,
+                        remaining=locked.continuation.remaining_target,diagnostic=locked.continuation.diagnostic_qty,local_audit_ms=locked_ms,
+                        late_controls=3,orphan_third_denied=True,order_authorized=False,stage_completed=False),flush=True)
                 audit_ms=(perf_counter()-start_audit)*1000
                 self.assertEqual(audit_before,full_snapshot())
                 q3=self.native_quote(symbol,offer_price+D(".01"),bid=offer_price+D(".01"),ask=offer_price+D(".02"))
