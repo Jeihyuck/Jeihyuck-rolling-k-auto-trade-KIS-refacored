@@ -1,0 +1,25 @@
+# V4 local native balance namespace and current writer binding (validation prerequisite, NO-START auth)
+2027-01-02 KST. Exact approved Compact-Core d232515e7375610fc4e94e9bcbdd788dbb818827. Validation-only exact f5e54130f80b3af5a1b7e42103211f99b6f823b7 [run53225254016](https://github.com/Jeihyuck/Jeihyuck-rolling-k-auto-trade-KIS-refacored/actions/runs/53225254016) **1/1 SUCCESS, 13/13 cases**. No source product changes, real credentials/auth/access/order, operating DB, PR, merge or deployment.
+
+## Existing exact local identity integration prerequisite
+Shared `trader/account_state.py` blob a0e471975294e1638ce0b41633e0e1019f995afb identical DA206e and V4d232. Actual original local account key env:CANO:product from explicit configured account. Existing `USDataProvider.get_order_lookup_provenance` relevant method identical across DA206e and V4d232 (provider whole differs), computes SHA256 from actual client configured account/product/env and requires exact equality to original configured local key; its "verified"/"kis_authenticated_order_book" label itself does not prove real KIS authentication. Current V4 `Scope.account` is raw account namespace; BalancePoll and BoundaryRecovery hash it for exact normalized account. V4 writer row independently binds market/hash/epoch/term.
+
+The earlier DA strict source artifact6930 is synthetic and does NOT encode an authenticated current V4 scope/epoch/trade date/owner. Do not relabel it. Instead this test creates **NEW** source requests from identical explicit local synthetic config (CANO00000000/product01 practice) before V4 scope creation, two actual independent disposable PostgreSQL writer rows including foreign account, pre/post actual RR/read-only writer snapshots, original current V4 legacy native client/provider and actual fake GET only. Exact retired/current writer and original source local namespace checked both sides of each request, source raw immutable page captured before mutable outer venue tagging. Exact independently reviewed pure parser from6930 only (not executable old capture/artifact/rerun of previous cases). Current source scope equality uses actual original provider method, not invented "verified" flag. Synthetic market query date2026-12-24 is explicitly local request input, not broker-issued execution date; actual host UTC and monotonic source observation separate. No source poll or order path invoked, no protected venue/quantity claim for arbitrary raw roster beyond exact A/B fixture.
+
+## Actual results
+| Case | Result | Fake GET |
+|---|---|---:|
+| valid term1 new | LOCAL_NAMESPACE_AND_WRITER_ONLY | 3 |
+| wrong CANO/product/env (3) | SOURCE_LOCAL_NAMESPACE_UNPROVEN | 0 each |
+| valid but foreign V4 writer scope | SOURCE_LOCAL_NAMESPACE_UNPROVEN | 0 |
+| wrong current term | WRITER_BEFORE_UNPROVEN | 0 |
+| malformed page / alias conflict / missing explicit venue (3) | STRICT_RAW_ROSTER_UNPROVEN despite original generic complete=True | 3 each |
+| product changes during actual source | SOURCE_LOCAL_NAMESPACE_CHANGED | 3 |
+| actual independent PG writer changes term1→2 during first native fake GET | WRITER_CHANGED_AFTER_SOURCE | 3 |
+| old term1 after actual rotation | WRITER_BEFORE_UNPROVEN | 0 |
+| fresh new source term2 | LOCAL_NAMESPACE_AND_WRITER_ONLY | 3 |
+
+21 actual fake GET, no extra source/real request; matching local binding only for valid and fresh term2. Exact two typed CustodyRows A holding10/orderable3, B4/4, same digest `0c93ed6afc0ac84a3fa70439617a8b734cf1c9ec7ac1ad9ce80dc65c7fecfd63`; each projected `OriginalBalance` explicitly source "fixture_unverified_local_namespace", authoritative=False, original exact `OriginalBalance.verified` false even with matching current local hash/epoch/query/time. This demonstrates local namespace compatibility, not source authorization. Old binding cannot qualify after actual current writer term rotation, new independently requested source capture distinct. Existing writer token local identity check does not establish broker-side authentication, physical source request trust, same-term latest-only or post-check atomicity; test captures actual new request and pre/post source scope, no persistent source cache or runtime consumer. No custody, balance-poll state, action, attempt, reservation, dispatch journal, ACK or receipt rows created; no economic state or order.
+
+## Remaining integration gate
+An actual authenticated KIS read-only producer must carry this exact current configured native account/product/market scope, immutable complete per-venue pages/aliases, provider receipt/clock and authenticated actual request ownership into the exact current V4 source lease/writer epoch/date/term, with current source generation and no re-labeling. Current `Scope`/writer namespace + original local provider self-label is insufficient. Existing V4 balance/recovery source guards already deny unverified/unknown; no redundant None poll or fabricated auth. Native transport/owned provider/real current source unavailable; held #841/#851 and existing source clock dependency separate. No operational parity, production readiness or speed credit.
