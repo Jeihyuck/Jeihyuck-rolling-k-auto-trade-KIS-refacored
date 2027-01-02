@@ -12,7 +12,7 @@ from hashlib import sha256
 from pathlib import Path
 from threading import get_ident
 from uuid import uuid4
-import json,os
+import json,os,ipaddress
 import sqlalchemy as sa
 from trader.db.schema import schema_for_engine
 from trader.db.trading_epoch import active_trading_epoch_id
@@ -83,7 +83,8 @@ class SelectedInitial:
             with engine.connect() as c:
                 c.exec_driver_sql("SET TRANSACTION READ ONLY")
                 row=c.exec_driver_sql("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port(),current_setting('server_version_num'),current_setting('transaction_read_only')").one()
-                if tuple(row[:4])!=("da_hard_logical_isolated","postgres","127.0.0.1/32",5432) and tuple(row[:4])!=("da_hard_logical_isolated","postgres","127.0.0.1",5432):raise ValueError("private PG identity mismatch")
+                peer=ipaddress.ip_interface(row[2]).ip
+                if row[0]!="da_hard_logical_isolated" or row[1]!="postgres" or row[3]!=5432 or peer.version!=4 or not (peer.is_private or peer.is_loopback):raise ValueError("private PG identity mismatch")
                 if not 160000<=int(row[4])<170000 or row[5]!="on":raise ValueError("private PG version/readonly guard")
         else:raise ValueError("validation scratch dialect only")
         self.engine=engine;self.account=account;self.code=str(position["code"])

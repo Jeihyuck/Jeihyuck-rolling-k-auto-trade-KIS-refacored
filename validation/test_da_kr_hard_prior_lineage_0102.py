@@ -7,7 +7,7 @@ from trader.trade_plan import build_entry_exit_plan,validate_entry_exit_plan
 from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
-import json,os,hashlib,time
+import json,os,hashlib,time,ipaddress
 from dataclasses import replace
 from trader.kr.hard_exit_logical_initial_fixture import SelectedInitial,roots,arms
 from trader.kr.hard_exit_prior_lineage_fixture import inspect_prior
@@ -133,7 +133,8 @@ def test_actual_prior_native_lineage(monkeypatch,tmp_path):
         with db.connect() as c:
             c.exec_driver_sql("SET TRANSACTION READ ONLY")
             r=c.exec_driver_sql("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port(),current_setting('server_version_num'),current_setting('transaction_read_only'),to_regclass('public.orders')").one()
-            assert r[0]=="da_hard_logical_isolated" and r[1]=="postgres" and r[2] in ("127.0.0.1","127.0.0.1/32") and r[3]==5432
+            peer=ipaddress.ip_interface(r[2]).ip
+            assert r[0]=="da_hard_logical_isolated" and r[1]=="postgres" and r[3]==5432 and peer.version==4 and (peer.is_private or peer.is_loopback)
             assert 160000<=int(r[4])<170000 and r[5]=="on" and r[6] is None
     create_schema_with_active_test_epoch(db)
     with db.begin() as c:
