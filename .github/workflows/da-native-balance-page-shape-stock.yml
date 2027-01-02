@@ -1,0 +1,112 @@
+name: DA native balance page shape corrected stock fixture only
+on:
+  push:
+    branches: ["validation-da-balance-page-shape-stock-0101"]
+permissions:
+  contents: read
+jobs:
+  corrected-stock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original source and isolated two-file candidate
+        run: |
+          set -euo pipefail
+          DA=206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test -z "$(git diff --name-only "$DA" HEAD -- trader migrations tests)"
+          git worktree add --detach "$RUNNER_TEMP/stock-old" "$DA"
+          git worktree add --detach "$RUNNER_TEMP/stock-fixed" "$DA"
+          python validation/da_native_balance_shape_patch.py "$RUNNER_TEMP/stock-fixed"
+          test "$(git hash-object "$RUNNER_TEMP/stock-fixed/trader/us/execution/kis_us_client.py")" = "b88430a919f26bf29d084753978c27f41c43eeb7"
+          test "$(git hash-object "$RUNNER_TEMP/stock-fixed/trader/us/runner/protection_balance_observation.py")" = "b8a4bb7200b644f95c189657676fa05d3057e15e"
+          test "$(git -C "$RUNNER_TEMP/stock-fixed" diff --name-only HEAD -- trader migrations tests)" = "$(printf '%s\n' trader/us/execution/kis_us_client.py trader/us/runner/protection_balance_observation.py)"
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 pytest
+          mkdir -p "$RUNNER_TEMP/font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: Original stock exact mock transport and retained source-less fixture failures
+        run: |
+          set -euo pipefail
+          for arm in old fixed; do
+            cd "$RUNNER_TEMP/stock-$arm"
+            set +e
+            # The original tested native methods explicitly mock _get or
+            # _get_us_balance_single_exchange. Do not force OFFLINE_BLOCK
+            # before their mock; all real sessions/sockets remain denied.
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" MPLCONFIGDIR="$RUNNER_TEMP/font" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice PYTHON_DOTENV_DISABLED=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 RUNNER_TEMP="$RUNNER_TEMP" SHAPE_ARM="$arm" python - <<'PY' | tee "$RUNNER_TEMP/stock-raw-$arm.log"
+          import os,sys
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network or process")
+          sys.addaudithook(guard)
+          import requests
+          def deny(*a,**kw):raise AssertionError("No actual HTTP session")
+          requests.sessions.Session.request=deny
+          import pytest
+          arm=os.environ["SHAPE_ARM"]
+          raise SystemExit(pytest.main(["-q","--basetemp="+os.environ["RUNNER_TEMP"]+"/stock-raw-tmp-"+arm,"--junitxml="+os.environ["RUNNER_TEMP"]+"/stock-raw-"+arm+".xml",
+              "tests/us/test_us_balance_exchanges.py","tests/us/test_us_balance_pagination_and_dedupe.py",
+              "tests/us/test_trading_epoch_broker_pagination.py","tests/us/test_us_protection_coverage_20261230.py"]))
+          PY
+            rc=$?
+            set -e
+            printf '%s\n' "$rc" > "$RUNNER_TEMP/stock-raw-$arm.status"
+          done
+          python - "$RUNNER_TEMP" <<'PY'
+          import sys,xml.etree.ElementTree as ET
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          expected={"test_exact_original_scope_and_native_all_venues","test_explicit_operational_98_full_178_skip_count",
+              "test_failed_partial_empty_and_expired_proof_cannot_authorize_buy","test_observe_for_tick_fails_closed_and_reuses_only_exact_native",
+              "test_original_venue_duplicate_and_distinct_custody_math","test_progress_retains_late_history_and_rejects_older_final"}
+          for arm in ("old","fixed"):
+              r=ET.parse(p/f"stock-raw-{arm}.xml");cases=r.findall(".//testcase")
+              assert len(cases)==43 and not r.findall(".//error") and not r.findall(".//skipped")
+              failures=[x for x in cases if x.find("failure") is not None]
+              actual={x.get("name") for x in failures}
+              assert actual==(set() if arm=="old" else expected),(arm,actual)
+              assert all(x.get("classname","").endswith("NativeCoverageProof") for x in failures)
+              assert int((p/f"stock-raw-{arm}.status").read_text())==(0 if arm=="old" else 1)
+              print("DA_BALANCE_CORRECTED_STOCK_RAW",arm,len(cases)-len(failures),len(failures),"legacy source-less expected failures explicitly retained")
+          PY
+      - name: Candidate unchanged stock remainder and actual producer-backed original native coverage
+        if: always()
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/stock-fixed"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" MPLCONFIGDIR="$RUNNER_TEMP/font" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice PYTHON_DOTENV_DISABLED=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 RUNNER_TEMP="$RUNNER_TEMP" SHAPE_ARM=fixed python - <<'PY'
+          import os,sys
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network or process")
+          sys.addaudithook(guard)
+          import requests
+          def deny(*a,**kw):raise AssertionError("No actual HTTP session")
+          requests.sessions.Session.request=deny
+          import pytest
+          raise SystemExit(pytest.main(["-q","-k","not NativeCoverageProof","--basetemp="+os.environ["RUNNER_TEMP"]+"/stock-remain","--junitxml="+os.environ["RUNNER_TEMP"]+"/stock-remain.xml",
+              "tests/us/test_us_balance_exchanges.py","tests/us/test_us_balance_pagination_and_dedupe.py",
+              "tests/us/test_trading_epoch_broker_pagination.py","tests/us/test_us_protection_coverage_20261230.py"]))
+          PY
+          python - "$RUNNER_TEMP" <<'PY'
+          import sys,xml.etree.ElementTree as ET
+          from pathlib import Path
+          r=ET.parse(Path(sys.argv[1])/"stock-remain.xml")
+          assert len(r.findall(".//testcase"))==36 and not r.findall(".//failure") and not r.findall(".//error") and not r.findall(".//skipped")
+          print("DA_BALANCE_CORRECTED_STOCK_REMAINDER",36)
+          PY
+          for arm in old fixed; do
+            cd "$RUNNER_TEMP/stock-$arm"
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" MPLCONFIGDIR="$RUNNER_TEMP/font" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice KIS_HTTP_BLOCK=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 US_BALANCE_EXCHANGES="NASD,NYSE,AMEX" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" SHAPE_ARM="$arm" python - <<'PY'
+          import os,sys,runpy
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn","sqlite3.connect"}:raise RuntimeError("no external network DB or process")
+          sys.addaudithook(guard)
+          runpy.run_path(os.environ["GITHUB_WORKSPACE"]+"/validation/da_native_balance_shape_coverage_adapter.py",run_name="__main__")
+          PY
+          done
