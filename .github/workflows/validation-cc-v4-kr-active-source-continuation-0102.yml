@@ -17,6 +17,7 @@ jobs:
           - {load: 5, boundary: timeout}
           - {load: 5, boundary: anchor}
           - {load: 5, boundary: policy_changed}
+          - {load: 5, boundary: journal_orphan}
     services:
       postgres:
         image: postgres:16
@@ -52,11 +53,11 @@ jobs:
           test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_owned_kr_session_driver.py")" = 57f5151047289609896d56424926cfbb6c2d447a
           test "$(git hash-object validation/test_kr_native_source_debt_baseline_0102.py)" = f29f300f7515867b053755c0ce20e22705e7aa95
           git -C "$RUNNER_TEMP/held" diff --exit-code HEAD -- trader tests migrations
-          test "$(git rev-parse HEAD^)" = ecdad7280b761c348289b0cb27e3c9f45e0233c3
+          test "$(git rev-parse HEAD^)" = 58e62654ecf486e7817b5c148e7b141a52aaa7ae
           git diff --exit-code HEAD^ HEAD -- trader tests migrations scripts
           test "$(git hash-object "$RUNNER_TEMP/held/trader/kis_wrapper.py")" = 3453cdb170ee390b9c2adc4dff08692279080d0d
           test "$(git hash-object validation/test_kr_durable_source_debt_0102.py)" = 893b2bc0325811df423bba4a06eebe4f5c5c2134
-          test "$(git hash-object validation/test_kr_active_callback_continuation_0102.py)" = cac0ae5f385c6d2580537d60d37b3ee46be767d1
+          test "$(git hash-object validation/test_kr_active_callback_continuation_0102.py)" = 14ec8a1037cbad1971ca2d21b4f1516ca8840941
           test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_kr_native_buy_handoff.py")" = f4a8f6853ce30fed306e5169656f10b2f5134cd7
           test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_kr_session_runtime.py")" = ced375c19d2ada18d7898e1290f3a80227f64230
           test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_reservation_gateway.py")" = 2d53ff81c5c151b4c2ec8bb822610ca93c4135c5
@@ -73,7 +74,7 @@ jobs:
           cp validation/kr_source_debt_candidate/trader/compact_core_v4/buy_decision_handoff.py "$RUNNER_TEMP/held/trader/compact_core_v4/buy_decision_handoff.py"
           test "$(git hash-object validation/kr_source_debt_candidate/trader/compact_core_v4/buy_preio_fence.py)" = 5394635fcefc414723eb1b7928c896a44b4e299f
           cp validation/kr_source_debt_candidate/trader/compact_core_v4/buy_preio_fence.py "$RUNNER_TEMP/held/trader/compact_core_v4/buy_preio_fence.py"
-          test "$(git hash-object validation/kr_source_debt_candidate/trader/compact_core_v4/native_minute_continuation_diagnostic.py)" = a416d2ad26e919caf0a33512e2ca069cacd05351
+          test "$(git hash-object validation/kr_source_debt_candidate/trader/compact_core_v4/native_minute_continuation_diagnostic.py)" = 93647b5428d341801acc15faf9de6124262bc625
           cp validation/kr_source_debt_candidate/trader/compact_core_v4/native_minute_continuation_diagnostic.py "$RUNNER_TEMP/held/trader/compact_core_v4/native_minute_continuation_diagnostic.py"
           cd "$RUNNER_TEMP/held"
           python -m pip install -r requirements.txt
@@ -100,7 +101,7 @@ jobs:
                   assert (name,user,ro,prior)==("cc_v4_isolated","postgres","on",None) and v.startswith("16")
           from trader.compact_core_v4 import native_minute_continuation_diagnostic,native_minute_source_debt_diagnostic,native_minute_overlap_diagnostic,owned_native_minute_entry,buy_cash_gate,buy_decision_handoff,buy_preio_fence
           from trader import kis_wrapper as k
-          for mod,path,blob in [(native_minute_continuation_diagnostic,"trader/compact_core_v4/native_minute_continuation_diagnostic.py","a416d2ad26e919caf0a33512e2ca069cacd05351"),(native_minute_source_debt_diagnostic,"trader/compact_core_v4/native_minute_source_debt_diagnostic.py","1b2c8e23e711c8318317635922ef6162680a1a0d"),(native_minute_overlap_diagnostic,"trader/compact_core_v4/native_minute_overlap_diagnostic.py","3522b4f07495222bc2c145a26bd68145796cce60"),(owned_native_minute_entry,"trader/compact_core_v4/owned_native_minute_entry.py","c9d3f326e60bc2ed4528afd7875a6470f1ee2500"),(buy_cash_gate,"trader/compact_core_v4/buy_cash_gate.py","c053cdbdcf6e053a3caf761dc1da398397158c0b"),(buy_decision_handoff,"trader/compact_core_v4/buy_decision_handoff.py","e75e7885b94347a91cf67d624a0742fa6d0e8733"),(buy_preio_fence,"trader/compact_core_v4/buy_preio_fence.py","5394635fcefc414723eb1b7928c896a44b4e299f"),(k,"trader/kis_wrapper.py","3453cdb170ee390b9c2adc4dff08692279080d0d")]:
+          for mod,path,blob in [(native_minute_continuation_diagnostic,"trader/compact_core_v4/native_minute_continuation_diagnostic.py","93647b5428d341801acc15faf9de6124262bc625"),(native_minute_source_debt_diagnostic,"trader/compact_core_v4/native_minute_source_debt_diagnostic.py","1b2c8e23e711c8318317635922ef6162680a1a0d"),(native_minute_overlap_diagnostic,"trader/compact_core_v4/native_minute_overlap_diagnostic.py","3522b4f07495222bc2c145a26bd68145796cce60"),(owned_native_minute_entry,"trader/compact_core_v4/owned_native_minute_entry.py","c9d3f326e60bc2ed4528afd7875a6470f1ee2500"),(buy_cash_gate,"trader/compact_core_v4/buy_cash_gate.py","c053cdbdcf6e053a3caf761dc1da398397158c0b"),(buy_decision_handoff,"trader/compact_core_v4/buy_decision_handoff.py","e75e7885b94347a91cf67d624a0742fa6d0e8733"),(buy_preio_fence,"trader/compact_core_v4/buy_preio_fence.py","5394635fcefc414723eb1b7928c896a44b4e299f"),(k,"trader/kis_wrapper.py","3453cdb170ee390b9c2adc4dff08692279080d0d")]:
               actual=Path(mod.__file__).resolve();assert actual==Path(os.environ["SOURCE_ROOT"])/path
               b=actual.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()==blob
           from test_kr_active_callback_continuation_0102 import ActiveReadingObservation
