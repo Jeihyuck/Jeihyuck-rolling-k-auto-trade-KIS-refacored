@@ -1,0 +1,363 @@
+{
+  "source": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+  "workflow": "9be5b2ebeaaf63400fdc795f7819375616f1fdff",
+  "run": 53295092457,
+  "passed": 3,
+  "prior_failed_runs": [
+    53294145258,
+    53294552092
+  ],
+  "result": "Actual original hard target10 holding/orderable3 -> exact native full3 and claim SATISFIED target3, residual7; both new DAY and CLOSE hard7 blocked EXECUTION_ACTION_ALREADY_SATISFIED; sibling10 exact native independently.",
+  "raw": [
+    {
+      "id": 165047980442,
+      "name": "baseline (15)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "fakes": [
+          [
+            "123450",
+            3
+          ],
+          [
+            "123451",
+            10
+          ]
+        ],
+        "first": {
+          "active": null,
+          "attempts": [
+            [
+              3,
+              3,
+              "FILLED",
+              true
+            ]
+          ],
+          "cum": 3,
+          "key": "a9c279efa43d10ee0d269b1eb369b35f344ed314164ec5da1746d2d4f180af4f",
+          "remaining": 0,
+          "state": "SATISFIED",
+          "target": 3
+        },
+        "holds": 15,
+        "host_started": "2027-01-02T21:08:14.077247+09:00",
+        "market_clock": "2027-01-02T13:00:00+09:00",
+        "native_gets": 8,
+        "outcomes": [
+          {
+            "decision": "EXIT_HARD_STOP",
+            "market_at": "2027-01-02T13:00:15+09:00",
+            "prior": {
+              "active": null,
+              "attempts": [
+                [
+                  3,
+                  3,
+                  "FILLED",
+                  true
+                ]
+              ],
+              "cum": 3,
+              "key": "a9c279efa43d10ee0d269b1eb369b35f344ed314164ec5da1746d2d4f180af4f",
+              "remaining": 0,
+              "state": "SATISFIED",
+              "target": 3
+            },
+            "qty_before": 7,
+            "result": "EXECUTION_ACTION_ALREADY_SATISFIED",
+            "skip": [
+              "EXECUTION_ACTION_ALREADY_SATISFIED"
+            ],
+            "submitted": 0,
+            "window": "day"
+          },
+          {
+            "decision": "EXIT_HARD_STOP",
+            "market_at": "2027-01-02T15:20:00+09:00",
+            "prior": {
+              "active": null,
+              "attempts": [
+                [
+                  3,
+                  3,
+                  "FILLED",
+                  true
+                ]
+              ],
+              "cum": 3,
+              "key": "a9c279efa43d10ee0d269b1eb369b35f344ed314164ec5da1746d2d4f180af4f",
+              "remaining": 0,
+              "state": "SATISFIED",
+              "target": 3
+            },
+            "qty_before": 7,
+            "result": "EXECUTION_ACTION_ALREADY_SATISFIED",
+            "skip": [
+              "EXECUTION_ACTION_ALREADY_SATISFIED"
+            ],
+            "submitted": 0,
+            "window": "close"
+          }
+        ],
+        "production": false,
+        "remaining": 7,
+        "sibling_economics": [
+          10,
+          "940.0",
+          1
+        ],
+        "source_auth": false,
+        "target_economics": [
+          3,
+          "282.0",
+          1
+        ]
+      },
+      "raw": [
+        "2027-01-02T12:08:14.8672256Z DA_NATIVE_RECONCILE {\"q\": 1, \"requested\": 3, \"result\": {\"ccld_status\": \"ok\", \"degraded\": \"unresolved_execution_actions\", \"execution_claim_health\": {\"available\": true, \"claim_conflicts_source_date_current\": 0, \"claim_conflicts_source_date_other_or_unknown\": 0, \"claim_conflicts_source_date_prior\": 0, \"execution_claim_conflicts\": 0, \"integrity_reason\": \"unresolved_execution_actions\", \"integrity_status\": \"DEGRADED\", \"unresolved_execution_actions\": 1, \"unresolved_source_date_current\": 1, \"unresolved_source_date_other_or_unknown\": 0, \"unresolved_source_date_prior\": 0}, \"execution_claim_observation_failure_details\": [], \"execution_claim_observation_failures\": 0, \"fill_source\": \"daily_ccld\", \"filled_codes\": [\"123450\"], \"fills\": 1, \"ok\": false, \"orders\": 1, \"terminal_replay_skips\": 0, \"verified_infinite_owner_orders\": 0}}",
+        "2027-01-02T12:08:14.8675086Z DA_NATIVE_RECONCILE {\"q\": 3, \"requested\": 3, \"result\": {\"ccld_status\": \"ok\", \"degraded\": null, \"execution_claim_health\": {\"available\": true, \"claim_conflicts_source_date_current\": 0, \"claim_conflicts_source_date_other_or_unknown\": 0, \"claim_conflicts_source_date_prior\": 0, \"execution_claim_conflicts\": 0, \"integrity_status\": \"OK\", \"unresolved_execution_actions\": 0, \"unresolved_source_date_current\": 0, \"unresolved_source_date_other_or_unknown\": 0, \"unresolved_source_date_prior\": 0}, \"execution_claim_observation_failure_details\": [], \"execution_claim_observation_failures\": 0, \"fill_source\": \"daily_ccld\", \"filled_codes\": [\"123450\"], \"fills\": 1, \"ok\": true, \"orders\": 1, \"terminal_replay_skips\": 0, \"verified_infinite_owner_orders\": 0}}",
+        "2027-01-02T12:08:14.8677278Z DA_RESIDUAL_PHASE {\"decision\": \"EXIT_HARD_STOP\", \"market_at\": \"2027-01-02T13:00:15+09:00\", \"prior\": {\"active\": null, \"attempts\": [[3, 3, \"FILLED\", true]], \"cum\": 3, \"key\": \"a9c279efa43d10ee0d269b1eb369b35f344ed314164ec5da1746d2d4f180af4f\", \"remaining\": 0, \"state\": \"SATISFIED\", \"target\": 3}, \"qty_before\": 7, \"result\": \"EXECUTION_ACTION_ALREADY_SATISFIED\", \"skip\": [\"EXECUTION_ACTION_ALREADY_SATISFIED\"], \"submitted\": 0, \"window\": \"day\"}",
+        "2027-01-02T12:08:14.8679145Z DA_RESIDUAL_PHASE {\"decision\": \"EXIT_HARD_STOP\", \"market_at\": \"2027-01-02T15:20:00+09:00\", \"prior\": {\"active\": null, \"attempts\": [[3, 3, \"FILLED\", true]], \"cum\": 3, \"key\": \"a9c279efa43d10ee0d269b1eb369b35f344ed314164ec5da1746d2d4f180af4f\", \"remaining\": 0, \"state\": \"SATISFIED\", \"target\": 3}, \"qty_before\": 7, \"result\": \"EXECUTION_ACTION_ALREADY_SATISFIED\", \"skip\": [\"EXECUTION_ACTION_ALREADY_SATISFIED\"], \"submitted\": 0, \"window\": \"close\"}",
+        "2027-01-02T12:08:14.8681659Z DA_NATIVE_RECONCILE {\"q\": 1, \"requested\": 10, \"result\": {\"ccld_status\": \"ok\", \"degraded\": \"unresolved_execution_actions\", \"execution_claim_health\": {\"available\": true, \"claim_conflicts_source_date_current\": 0, \"claim_conflicts_source_date_other_or_unknown\": 0, \"claim_conflicts_source_date_prior\": 0, \"execution_claim_conflicts\": 0, \"integrity_reason\": \"unresolved_execution_actions\", \"integrity_status\": \"DEGRADED\", \"unresolved_execution_actions\": 1, \"unresolved_source_date_current\": 1, \"unresolved_source_date_other_or_unknown\": 0, \"unresolved_source_date_prior\": 0}, \"execution_claim_observation_failure_details\": [], \"execution_claim_observation_failures\": 0, \"fill_source\": \"daily_ccld\", \"filled_codes\": [\"123451\"], \"fills\": 1, \"ok\": false, \"orders\": 2, \"terminal_replay_skips\": 0, \"verified_infinite_owner_orders\": 0}}",
+        "2027-01-02T12:08:14.8684515Z DA_NATIVE_RECONCILE {\"q\": 10, \"requested\": 10, \"result\": {\"ccld_status\": \"ok\", \"degraded\": null, \"execution_claim_health\": {\"available\": true, \"claim_conflicts_source_date_current\": 0, \"claim_conflicts_source_date_other_or_unknown\": 0, \"claim_conflicts_source_date_prior\": 0, \"execution_claim_conflicts\": 0, \"integrity_status\": \"OK\", \"unresolved_execution_actions\": 0, \"unresolved_source_date_current\": 0, \"unresolved_source_date_other_or_unknown\": 0, \"unresolved_source_date_prior\": 0}, \"execution_claim_observation_failure_details\": [], \"execution_claim_observation_failures\": 0, \"fill_source\": \"daily_ccld\", \"filled_codes\": [\"123451\"], \"fills\": 1, \"ok\": true, \"orders\": 2, \"terminal_replay_skips\": 0, \"verified_infinite_owner_orders\": 0}}",
+        "2027-01-02T12:08:14.8688349Z DA_KR_HARD_RESIDUAL {\"actual_orders\": 0, \"fakes\": [[\"123450\", 3], [\"123451\", 10]], \"first\": {\"active\": null, \"attempts\": [[3, 3, \"FILLED\", true]], \"cum\": 3, \"key\": \"a9c279efa43d10ee0d269b1eb369b35f344ed314164ec5da1746d2d4f180af4f\", \"remaining\": 0, \"state\": \"SATISFIED\", \"target\": 3}, \"holds\": 15, \"host_started\": \"2027-01-02T21:08:14.077247+09:00\", \"market_clock\": \"2027-01-02T13:00:00+09:00\", \"native_gets\": 8, \"outcomes\": [{\"decision\": \"EXIT_HARD_STOP\", \"market_at\": \"2027-01-02T13:00:15+09:00\", \"prior\": {\"active\": null, \"attempts\": [[3, 3, \"FILLED\", true]], \"cum\": 3, \"key\": \"a9c279efa43d10ee0d269b1eb369b35f344ed314164ec5da1746d2d4f180af4f\", \"remaining\": 0, \"state\": \"SATISFIED\", \"target\": 3}, \"qty_before\": 7, \"result\": \"EXECUTION_ACTION_ALREADY_SATISFIED\", \"skip\": [\"EXECUTION_ACTION_ALREADY_SATISFIED\"], \"submitted\": 0, \"window\": \"day\"}, {\"decision\": \"EXIT_HARD_STOP\", \"market_at\": \"2027-01-02T15:20:00+09:00\", \"prior\": {\"active\": null, \"attempts\": [[3, 3, \"FILLED\", true]], \"cum\": 3, \"key\": \"a9c279efa43d10ee0d269b1eb369b35f344ed314164ec5da1746d2d4f180af4f\", \"remaining\": 0, \"state\": \"SATISFIED\", \"target\": 3}, \"qty_before\": 7, \"result\": \"EXECUTION_ACTION_ALREADY_SATISFIED\", \"skip\": [\"EXECUTION_ACTION_ALREADY_SATISFIED\"], \"submitted\": 0, \"window\": \"close\"}], \"production\": false, \"remaining\": 7, \"sibling_economics\": [10, \"940.0\", 1], \"source_auth\": false, \"target_economics\": [3, \"282.0\", 1]}"
+      ]
+    },
+    {
+      "id": 165047980704,
+      "name": "baseline (5)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "fakes": [
+          [
+            "123450",
+            3
+          ],
+          [
+            "123451",
+            10
+          ]
+        ],
+        "first": {
+          "active": null,
+          "attempts": [
+            [
+              3,
+              3,
+              "FILLED",
+              true
+            ]
+          ],
+          "cum": 3,
+          "key": "9dee90391f6ff67516b9761ea6ad28ec447ef7354f87734d3c42535c71facbae",
+          "remaining": 0,
+          "state": "SATISFIED",
+          "target": 3
+        },
+        "holds": 5,
+        "host_started": "2027-01-02T21:08:17.135621+09:00",
+        "market_clock": "2027-01-02T13:00:00+09:00",
+        "native_gets": 8,
+        "outcomes": [
+          {
+            "decision": "EXIT_HARD_STOP",
+            "market_at": "2027-01-02T13:00:15+09:00",
+            "prior": {
+              "active": null,
+              "attempts": [
+                [
+                  3,
+                  3,
+                  "FILLED",
+                  true
+                ]
+              ],
+              "cum": 3,
+              "key": "9dee90391f6ff67516b9761ea6ad28ec447ef7354f87734d3c42535c71facbae",
+              "remaining": 0,
+              "state": "SATISFIED",
+              "target": 3
+            },
+            "qty_before": 7,
+            "result": "EXECUTION_ACTION_ALREADY_SATISFIED",
+            "skip": [
+              "EXECUTION_ACTION_ALREADY_SATISFIED"
+            ],
+            "submitted": 0,
+            "window": "day"
+          },
+          {
+            "decision": "EXIT_HARD_STOP",
+            "market_at": "2027-01-02T15:20:00+09:00",
+            "prior": {
+              "active": null,
+              "attempts": [
+                [
+                  3,
+                  3,
+                  "FILLED",
+                  true
+                ]
+              ],
+              "cum": 3,
+              "key": "9dee90391f6ff67516b9761ea6ad28ec447ef7354f87734d3c42535c71facbae",
+              "remaining": 0,
+              "state": "SATISFIED",
+              "target": 3
+            },
+            "qty_before": 7,
+            "result": "EXECUTION_ACTION_ALREADY_SATISFIED",
+            "skip": [
+              "EXECUTION_ACTION_ALREADY_SATISFIED"
+            ],
+            "submitted": 0,
+            "window": "close"
+          }
+        ],
+        "production": false,
+        "remaining": 7,
+        "sibling_economics": [
+          10,
+          "940.0",
+          1
+        ],
+        "source_auth": false,
+        "target_economics": [
+          3,
+          "282.0",
+          1
+        ]
+      },
+      "raw": [
+        "2027-01-02T12:08:17.8891062Z DA_NATIVE_RECONCILE {\"q\": 1, \"requested\": 3, \"result\": {\"ccld_status\": \"ok\", \"degraded\": \"unresolved_execution_actions\", \"execution_claim_health\": {\"available\": true, \"claim_conflicts_source_date_current\": 0, \"claim_conflicts_source_date_other_or_unknown\": 0, \"claim_conflicts_source_date_prior\": 0, \"execution_claim_conflicts\": 0, \"integrity_reason\": \"unresolved_execution_actions\", \"integrity_status\": \"DEGRADED\", \"unresolved_execution_actions\": 1, \"unresolved_source_date_current\": 1, \"unresolved_source_date_other_or_unknown\": 0, \"unresolved_source_date_prior\": 0}, \"execution_claim_observation_failure_details\": [], \"execution_claim_observation_failures\": 0, \"fill_source\": \"daily_ccld\", \"filled_codes\": [\"123450\"], \"fills\": 1, \"ok\": false, \"orders\": 1, \"terminal_replay_skips\": 0, \"verified_infinite_owner_orders\": 0}}",
+        "2027-01-02T12:08:17.8900370Z DA_NATIVE_RECONCILE {\"q\": 3, \"requested\": 3, \"result\": {\"ccld_status\": \"ok\", \"degraded\": null, \"execution_claim_health\": {\"available\": true, \"claim_conflicts_source_date_current\": 0, \"claim_conflicts_source_date_other_or_unknown\": 0, \"claim_conflicts_source_date_prior\": 0, \"execution_claim_conflicts\": 0, \"integrity_status\": \"OK\", \"unresolved_execution_actions\": 0, \"unresolved_source_date_current\": 0, \"unresolved_source_date_other_or_unknown\": 0, \"unresolved_source_date_prior\": 0}, \"execution_claim_observation_failure_details\": [], \"execution_claim_observation_failures\": 0, \"fill_source\": \"daily_ccld\", \"filled_codes\": [\"123450\"], \"fills\": 1, \"ok\": true, \"orders\": 1, \"terminal_replay_skips\": 0, \"verified_infinite_owner_orders\": 0}}",
+        "2027-01-02T12:08:17.8907272Z DA_RESIDUAL_PHASE {\"decision\": \"EXIT_HARD_STOP\", \"market_at\": \"2027-01-02T13:00:15+09:00\", \"prior\": {\"active\": null, \"attempts\": [[3, 3, \"FILLED\", true]], \"cum\": 3, \"key\": \"9dee90391f6ff67516b9761ea6ad28ec447ef7354f87734d3c42535c71facbae\", \"remaining\": 0, \"state\": \"SATISFIED\", \"target\": 3}, \"qty_before\": 7, \"result\": \"EXECUTION_ACTION_ALREADY_SATISFIED\", \"skip\": [\"EXECUTION_ACTION_ALREADY_SATISFIED\"], \"submitted\": 0, \"window\": \"day\"}",
+        "2027-01-02T12:08:17.8913062Z DA_RESIDUAL_PHASE {\"decision\": \"EXIT_HARD_STOP\", \"market_at\": \"2027-01-02T15:20:00+09:00\", \"prior\": {\"active\": null, \"attempts\": [[3, 3, \"FILLED\", true]], \"cum\": 3, \"key\": \"9dee90391f6ff67516b9761ea6ad28ec447ef7354f87734d3c42535c71facbae\", \"remaining\": 0, \"state\": \"SATISFIED\", \"target\": 3}, \"qty_before\": 7, \"result\": \"EXECUTION_ACTION_ALREADY_SATISFIED\", \"skip\": [\"EXECUTION_ACTION_ALREADY_SATISFIED\"], \"submitted\": 0, \"window\": \"close\"}",
+        "2027-01-02T12:08:17.8921040Z DA_NATIVE_RECONCILE {\"q\": 1, \"requested\": 10, \"result\": {\"ccld_status\": \"ok\", \"degraded\": \"unresolved_execution_actions\", \"execution_claim_health\": {\"available\": true, \"claim_conflicts_source_date_current\": 0, \"claim_conflicts_source_date_other_or_unknown\": 0, \"claim_conflicts_source_date_prior\": 0, \"execution_claim_conflicts\": 0, \"integrity_reason\": \"unresolved_execution_actions\", \"integrity_status\": \"DEGRADED\", \"unresolved_execution_actions\": 1, \"unresolved_source_date_current\": 1, \"unresolved_source_date_other_or_unknown\": 0, \"unresolved_source_date_prior\": 0}, \"execution_claim_observation_failure_details\": [], \"execution_claim_observation_failures\": 0, \"fill_source\": \"daily_ccld\", \"filled_codes\": [\"123451\"], \"fills\": 1, \"ok\": false, \"orders\": 2, \"terminal_replay_skips\": 0, \"verified_infinite_owner_orders\": 0}}",
+        "2027-01-02T12:08:17.8930564Z DA_NATIVE_RECONCILE {\"q\": 10, \"requested\": 10, \"result\": {\"ccld_status\": \"ok\", \"degraded\": null, \"execution_claim_health\": {\"available\": true, \"claim_conflicts_source_date_current\": 0, \"claim_conflicts_source_date_other_or_unknown\": 0, \"claim_conflicts_source_date_prior\": 0, \"execution_claim_conflicts\": 0, \"integrity_status\": \"OK\", \"unresolved_execution_actions\": 0, \"unresolved_source_date_current\": 0, \"unresolved_source_date_other_or_unknown\": 0, \"unresolved_source_date_prior\": 0}, \"execution_claim_observation_failure_details\": [], \"execution_claim_observation_failures\": 0, \"fill_source\": \"daily_ccld\", \"filled_codes\": [\"123451\"], \"fills\": 1, \"ok\": true, \"orders\": 2, \"terminal_replay_skips\": 0, \"verified_infinite_owner_orders\": 0}}",
+        "2027-01-02T12:08:17.8943214Z DA_KR_HARD_RESIDUAL {\"actual_orders\": 0, \"fakes\": [[\"123450\", 3], [\"123451\", 10]], \"first\": {\"active\": null, \"attempts\": [[3, 3, \"FILLED\", true]], \"cum\": 3, \"key\": \"9dee90391f6ff67516b9761ea6ad28ec447ef7354f87734d3c42535c71facbae\", \"remaining\": 0, \"state\": \"SATISFIED\", \"target\": 3}, \"holds\": 5, \"host_started\": \"2027-01-02T21:08:17.135621+09:00\", \"market_clock\": \"2027-01-02T13:00:00+09:00\", \"native_gets\": 8, \"outcomes\": [{\"decision\": \"EXIT_HARD_STOP\", \"market_at\": \"2027-01-02T13:00:15+09:00\", \"prior\": {\"active\": null, \"attempts\": [[3, 3, \"FILLED\", true]], \"cum\": 3, \"key\": \"9dee90391f6ff67516b9761ea6ad28ec447ef7354f87734d3c42535c71facbae\", \"remaining\": 0, \"state\": \"SATISFIED\", \"target\": 3}, \"qty_before\": 7, \"result\": \"EXECUTION_ACTION_ALREADY_SATISFIED\", \"skip\": [\"EXECUTION_ACTION_ALREADY_SATISFIED\"], \"submitted\": 0, \"window\": \"day\"}, {\"decision\": \"EXIT_HARD_STOP\", \"market_at\": \"2027-01-02T15:20:00+09:00\", \"prior\": {\"active\": null, \"attempts\": [[3, 3, \"FILLED\", true]], \"cum\": 3, \"key\": \"9dee90391f6ff67516b9761ea6ad28ec447ef7354f87734d3c42535c71facbae\", \"remaining\": 0, \"state\": \"SATISFIED\", \"target\": 3}, \"qty_before\": 7, \"result\": \"EXECUTION_ACTION_ALREADY_SATISFIED\", \"skip\": [\"EXECUTION_ACTION_ALREADY_SATISFIED\"], \"submitted\": 0, \"window\": \"close\"}], \"production\": false, \"remaining\": 7, \"sibling_economics\": [10, \"940.0\", 1], \"source_auth\": false, \"target_economics\": [3, \"282.0\", 1]}"
+      ]
+    },
+    {
+      "id": 165047980708,
+      "name": "baseline (10)",
+      "status": "success",
+      "result": {
+        "actual_orders": 0,
+        "fakes": [
+          [
+            "123450",
+            3
+          ],
+          [
+            "123451",
+            10
+          ]
+        ],
+        "first": {
+          "active": null,
+          "attempts": [
+            [
+              3,
+              3,
+              "FILLED",
+              true
+            ]
+          ],
+          "cum": 3,
+          "key": "d663942fa1e540c70b7510a5abe96d914dcb3f7039fb3172d44083aa8d462aca",
+          "remaining": 0,
+          "state": "SATISFIED",
+          "target": 3
+        },
+        "holds": 10,
+        "host_started": "2027-01-02T21:08:06.105872+09:00",
+        "market_clock": "2027-01-02T13:00:00+09:00",
+        "native_gets": 8,
+        "outcomes": [
+          {
+            "decision": "EXIT_HARD_STOP",
+            "market_at": "2027-01-02T13:00:15+09:00",
+            "prior": {
+              "active": null,
+              "attempts": [
+                [
+                  3,
+                  3,
+                  "FILLED",
+                  true
+                ]
+              ],
+              "cum": 3,
+              "key": "d663942fa1e540c70b7510a5abe96d914dcb3f7039fb3172d44083aa8d462aca",
+              "remaining": 0,
+              "state": "SATISFIED",
+              "target": 3
+            },
+            "qty_before": 7,
+            "result": "EXECUTION_ACTION_ALREADY_SATISFIED",
+            "skip": [
+              "EXECUTION_ACTION_ALREADY_SATISFIED"
+            ],
+            "submitted": 0,
+            "window": "day"
+          },
+          {
+            "decision": "EXIT_HARD_STOP",
+            "market_at": "2027-01-02T15:20:00+09:00",
+            "prior": {
+              "active": null,
+              "attempts": [
+                [
+                  3,
+                  3,
+                  "FILLED",
+                  true
+                ]
+              ],
+              "cum": 3,
+              "key": "d663942fa1e540c70b7510a5abe96d914dcb3f7039fb3172d44083aa8d462aca",
+              "remaining": 0,
+              "state": "SATISFIED",
+              "target": 3
+            },
+            "qty_before": 7,
+            "result": "EXECUTION_ACTION_ALREADY_SATISFIED",
+            "skip": [
+              "EXECUTION_ACTION_ALREADY_SATISFIED"
+            ],
+            "submitted": 0,
+            "window": "close"
+          }
+        ],
+        "production": false,
+        "remaining": 7,
+        "sibling_economics": [
+          10,
+          "940.0",
+          1
+        ],
+        "source_auth": false,
+        "target_economics": [
+          3,
+          "282.0",
+          1
+        ]
+      },
+      "raw": [
+        "2027-01-02T12:08:06.5919002Z DA_NATIVE_RECONCILE {\"q\": 1, \"requested\": 3, \"result\": {\"ccld_status\": \"ok\", \"degraded\": \"unresolved_execution_actions\", \"execution_claim_health\": {\"available\": true, \"claim_conflicts_source_date_current\": 0, \"claim_conflicts_source_date_other_or_unknown\": 0, \"claim_conflicts_source_date_prior\": 0, \"execution_claim_conflicts\": 0, \"integrity_reason\": \"unresolved_execution_actions\", \"integrity_status\": \"DEGRADED\", \"unresolved_execution_actions\": 1, \"unresolved_source_date_current\": 1, \"unresolved_source_date_other_or_unknown\": 0, \"unresolved_source_date_prior\": 0}, \"execution_claim_observation_failure_details\": [], \"execution_claim_observation_failures\": 0, \"fill_source\": \"daily_ccld\", \"filled_codes\": [\"123450\"], \"fills\": 1, \"ok\": false, \"orders\": 1, \"terminal_replay_skips\": 0, \"verified_infinite_owner_orders\": 0}}",
+        "2027-01-02T12:08:06.5922286Z DA_NATIVE_RECONCILE {\"q\": 3, \"requested\": 3, \"result\": {\"ccld_status\": \"ok\", \"degraded\": null, \"execution_claim_health\": {\"available\": true, \"claim_conflicts_source_date_current\": 0, \"claim_conflicts_source_date_other_or_unknown\": 0, \"claim_conflicts_source_date_prior\": 0, \"execution_claim_conflicts\": 0, \"integrity_status\": \"OK\", \"unresolved_execution_actions\": 0, \"unresolved_source_date_current\": 0, \"unresolved_source_date_other_or_unknown\": 0, \"unresolved_source_date_prior\": 0}, \"execution_claim_observation_failure_details\": [], \"execution_claim_observation_failures\": 0, \"fill_source\": \"daily_ccld\", \"filled_codes\": [\"123450\"], \"fills\": 1, \"ok\": true, \"orders\": 1, \"terminal_replay_skips\": 0, \"verified_infinite_owner_orders\": 0}}",
+        "2027-01-02T12:08:06.5924598Z DA_RESIDUAL_PHASE {\"decision\": \"EXIT_HARD_STOP\", \"market_at\": \"2027-01-02T13:00:15+09:00\", \"prior\": {\"active\": null, \"attempts\": [[3, 3, \"FILLED\", true]], \"cum\": 3, \"key\": \"d663942fa1e540c70b7510a5abe96d914dcb3f7039fb3172d44083aa8d462aca\", \"remaining\": 0, \"state\": \"SATISFIED\", \"target\": 3}, \"qty_before\": 7, \"result\": \"EXECUTION_ACTION_ALREADY_SATISFIED\", \"skip\": [\"EXECUTION_ACTION_ALREADY_SATISFIED\"], \"submitted\": 0, \"window\": \"day\"}",
+        "2027-01-02T12:08:06.5926326Z DA_RESIDUAL_PHASE {\"decision\": \"EXIT_HARD_STOP\", \"market_at\": \"2027-01-02T15:20:00+09:00\", \"prior\": {\"active\": null, \"attempts\": [[3, 3, \"FILLED\", true]], \"cum\": 3, \"key\": \"d663942fa1e540c70b7510a5abe96d914dcb3f7039fb3172d44083aa8d462aca\", \"remaining\": 0, \"state\": \"SATISFIED\", \"target\": 3}, \"qty_before\": 7, \"result\": \"EXECUTION_ACTION_ALREADY_SATISFIED\", \"skip\": [\"EXECUTION_ACTION_ALREADY_SATISFIED\"], \"submitted\": 0, \"window\": \"close\"}",
+        "2027-01-02T12:08:06.5928849Z DA_NATIVE_RECONCILE {\"q\": 1, \"requested\": 10, \"result\": {\"ccld_status\": \"ok\", \"degraded\": \"unresolved_execution_actions\", \"execution_claim_health\": {\"available\": true, \"claim_conflicts_source_date_current\": 0, \"claim_conflicts_source_date_other_or_unknown\": 0, \"claim_conflicts_source_date_prior\": 0, \"execution_claim_conflicts\": 0, \"integrity_reason\": \"unresolved_execution_actions\", \"integrity_status\": \"DEGRADED\", \"unresolved_execution_actions\": 1, \"unresolved_source_date_current\": 1, \"unresolved_source_date_other_or_unknown\": 0, \"unresolved_source_date_prior\": 0}, \"execution_claim_observation_failure_details\": [], \"execution_claim_observation_failures\": 0, \"fill_source\": \"daily_ccld\", \"filled_codes\": [\"123451\"], \"fills\": 1, \"ok\": false, \"orders\": 2, \"terminal_replay_skips\": 0, \"verified_infinite_owner_orders\": 0}}",
+        "2027-01-02T12:08:06.5932106Z DA_NATIVE_RECONCILE {\"q\": 10, \"requested\": 10, \"result\": {\"ccld_status\": \"ok\", \"degraded\": null, \"execution_claim_health\": {\"available\": true, \"claim_conflicts_source_date_current\": 0, \"claim_conflicts_source_date_other_or_unknown\": 0, \"claim_conflicts_source_date_prior\": 0, \"execution_claim_conflicts\": 0, \"integrity_status\": \"OK\", \"unresolved_execution_actions\": 0, \"unresolved_source_date_current\": 0, \"unresolved_source_date_other_or_unknown\": 0, \"unresolved_source_date_prior\": 0}, \"execution_claim_observation_failure_details\": [], \"execution_claim_observation_failures\": 0, \"fill_source\": \"daily_ccld\", \"filled_codes\": [\"123451\"], \"fills\": 1, \"ok\": true, \"orders\": 2, \"terminal_replay_skips\": 0, \"verified_infinite_owner_orders\": 0}}",
+        "2027-01-02T12:08:06.5936206Z DA_KR_HARD_RESIDUAL {\"actual_orders\": 0, \"fakes\": [[\"123450\", 3], [\"123451\", 10]], \"first\": {\"active\": null, \"attempts\": [[3, 3, \"FILLED\", true]], \"cum\": 3, \"key\": \"d663942fa1e540c70b7510a5abe96d914dcb3f7039fb3172d44083aa8d462aca\", \"remaining\": 0, \"state\": \"SATISFIED\", \"target\": 3}, \"holds\": 10, \"host_started\": \"2027-01-02T21:08:06.105872+09:00\", \"market_clock\": \"2027-01-02T13:00:00+09:00\", \"native_gets\": 8, \"outcomes\": [{\"decision\": \"EXIT_HARD_STOP\", \"market_at\": \"2027-01-02T13:00:15+09:00\", \"prior\": {\"active\": null, \"attempts\": [[3, 3, \"FILLED\", true]], \"cum\": 3, \"key\": \"d663942fa1e540c70b7510a5abe96d914dcb3f7039fb3172d44083aa8d462aca\", \"remaining\": 0, \"state\": \"SATISFIED\", \"target\": 3}, \"qty_before\": 7, \"result\": \"EXECUTION_ACTION_ALREADY_SATISFIED\", \"skip\": [\"EXECUTION_ACTION_ALREADY_SATISFIED\"], \"submitted\": 0, \"window\": \"day\"}, {\"decision\": \"EXIT_HARD_STOP\", \"market_at\": \"2027-01-02T15:20:00+09:00\", \"prior\": {\"active\": null, \"attempts\": [[3, 3, \"FILLED\", true]], \"cum\": 3, \"key\": \"d663942fa1e540c70b7510a5abe96d914dcb3f7039fb3172d44083aa8d462aca\", \"remaining\": 0, \"state\": \"SATISFIED\", \"target\": 3}, \"qty_before\": 7, \"result\": \"EXECUTION_ACTION_ALREADY_SATISFIED\", \"skip\": [\"EXECUTION_ACTION_ALREADY_SATISFIED\"], \"submitted\": 0, \"window\": \"close\"}], \"production\": false, \"remaining\": 7, \"sibling_economics\": [10, \"940.0\", 1], \"source_auth\": false, \"target_economics\": [3, \"282.0\", 1]}"
+      ]
+    }
+  ],
+  "source_auth": false,
+  "production": false
+}
