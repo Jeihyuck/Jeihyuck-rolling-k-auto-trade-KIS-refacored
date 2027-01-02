@@ -2,6 +2,7 @@
 All old original and cold source validation remain separate.
 """
 from dataclasses import replace
+from copy import deepcopy
 from datetime import timedelta
 import json
 import sqlalchemy as sa
@@ -72,8 +73,8 @@ class KRPriorApplyFaults(KRActualThirdFinal):
         with self.engine.connect() as c:
             native=one(c,self.g.receipts,digest=rr);_,_,obs,_,_=_decode_sell_receipt(native,rr)
         key=canonical_settlement_key(obs);eid=_evidence_id(obs)
-        original_source=m.second.cancel2
-        for kind in ("observed_prior_dml","raw_prior_dml","mutated_prior_source","mutated_projection_keys",
+        original_source=m.second.cancel2;original_cap=m.second.cap
+        for kind in ("observed_prior_dml","raw_prior_dml","mutated_prior_source","equivalent_replaced_prior_cap","mutated_projection_keys",
                      "raw_own_application","raw_own_evidence","late_last_guard_prior_dml"):
             seen=[];report=[]
             def fault(c,manager,phase):
@@ -87,6 +88,8 @@ class KRPriorApplyFaults(KRActualThirdFinal):
                     self.raw_mutation(c,"cc_v4_fixture_kr_tp1_ordinal2_cancel_source","digest","attempt_id","e"*64,SPEC.attempt)
                 elif kind=="mutated_prior_source":
                     m.second.cancel2=replace(original_source,raw_pages_digest="f"*64)
+                elif kind=="equivalent_replaced_prior_cap":
+                    m.second.cap=deepcopy(original_cap)
                 elif kind=="mutated_projection_keys":
                     prior=m.second.prior;ctx=prior._retry_prior.get()
                     self.assertIsNotNone(ctx)
@@ -100,7 +103,7 @@ class KRPriorApplyFaults(KRActualThirdFinal):
             try:
                 with m.installed(),installed(report,fault=fault):
                     with self.assertRaises((SettlementConflict,ValueError)):m.receipts.drain_sell(rr)
-            finally:m.second.cancel2=original_source
+            finally:m.second.cancel2=original_source;m.second.cap=original_cap
             self.assertEqual(1,len(seen),(kind,seen));self.assertEqual(1,len(report))
             self.assertFalse(report[0]["final_pre_economic_guard"],kind)
             self.assertEqual(before,self.exact_third_snapshot(),kind)
@@ -121,7 +124,7 @@ class KRPriorApplyFaults(KRActualThirdFinal):
         self.assertFalse(replay["final_pre_economic_guard"]);self.assertEqual(0,replay["reused_prior_only"])
         self.assertGreater(replay["outside_original_checks"],0)
         self.assertEqual(["a","stop",ATTEMPT,SPEC.attempt,THIRD_SPEC.attempt],self.transport.requests)
-        print("KR_TP1_PRIOR_APPLY_MUTATION_CONTROLS",json.dumps(dict(exact_negative_count=7,
+        print("KR_TP1_PRIOR_APPLY_MUTATION_CONTROLS",json.dumps(dict(exact_negative_count=8,
             prior_dml_raw_and_source_projection_held=True,actual_transient_own_app_evidence_mutation_held=True,
             last_pre_economic_guard_mutation_held=True,exact_native_rollback=True,final_holding=0,
             actual_applied_replay_unchanged=True,native_receipt_windows=report,real_orders=0,

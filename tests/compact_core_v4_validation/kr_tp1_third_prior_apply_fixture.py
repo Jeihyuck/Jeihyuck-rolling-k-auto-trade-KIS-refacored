@@ -26,8 +26,13 @@ FAULT=ContextVar("kr_prior_prefix_fault",default=None)
 def exact_source_refs(m):
     registry=m.e.registry;p=m.second.prior
     # Same callback objects and original historical adapter source.
+    def retained(x):
+        # Exact object identities plus source_state canonical contents.
+        return (x.cap,x.cancel,x.balance,x.cutoff,x.closed,x.acks,x.books)+tuple(
+            v for mapping in (x.closed,x.acks,x.books) for _,v in sorted(mapping.items()))
     return refs(m)+(m.receipts,m.receipts.sell,m.atomic_apply,m.second.third_prior,p._retry_prior,
-        registry.verify_historical_buy,registry.verify_historical_target,registry.verify_historical_prior)
+        registry.verify_historical_buy,registry.verify_historical_target,registry.verify_historical_prior,
+        m.second.partial_cap,m.second.cancel2)+retained(m)+retained(m.second)
 
 class PrefixWindow:
     def __init__(self,receipt,receipt_digest):
@@ -56,9 +61,10 @@ class PrefixWindow:
             and c.get_transaction() is not None)
         if self.ctx is None:
             self.ctx=ctx;self.conn=c;self.tx=c.get_transaction();self.nested=c.get_nested_transaction()
+        current_refs=exact_source_refs(m)
         need(ctx is self.ctx and c is self.conn and c.get_transaction() is self.tx
-            and c.get_nested_transaction() is self.nested
-            and all(a is b for a,b in zip(exact_source_refs(m),self.objects)))
+            and c.get_nested_transaction() is self.nested and len(current_refs)==len(self.objects)
+            and all(a is b for a,b in zip(current_refs,self.objects)))
         return ctx
 
     def is_original_lock(self,conn,ctx,executemany):
@@ -144,16 +150,20 @@ class PrefixWindow:
         self.reading=True
         try:
             if self.entry is None:
+                prior=self.prior._retry_prior.get();third=self.m.second.third_prior.get()
                 key=self.projection_key(c,cap,source);before=self.raw_guard(c)
                 result=self.original(c,cap,source);self.checks+=1
                 after=self.raw_guard(c)
-                need(before==after and self.projection_key(c,cap,source)==key)
-                self.entry=(key,after,deepcopy(result))
+                need(before==after and self.projection_key(c,cap,source)==key
+                    and self.prior._retry_prior.get() is prior and self.m.second.third_prior.get() is third)
+                self.entry=(key,after,deepcopy(result),cap,source)
                 return result
             hook=FAULT.get()
             if hook is not None:hook(c,self.m,"BEFORE_REPEATED_PRIOR_PROOF")
+            prior=self.prior._retry_prior.get();third=self.m.second.third_prior.get()
             key=self.projection_key(c,cap,source);raw=self.raw_guard(c)
-            need(key==self.entry[0] and raw==self.entry[1])
+            need(key==self.entry[0] and raw==self.entry[1] and cap is self.entry[3] and source is self.entry[4]
+                and self.prior._retry_prior.get() is prior and self.m.second.third_prior.get() is third)
             self.hits+=1
             # Never return any own current third proof, reservation, receipt
             # or economics. Exact original first terminal result only.
