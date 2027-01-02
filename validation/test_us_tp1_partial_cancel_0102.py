@@ -681,6 +681,26 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
             new_kw=old_kw|dict(read_root=common_root_projected,verify_market_inventory=common_market_inventory_projected)
             exact_controls=[]
             for variant,kw in (("ORIGINAL",old_kw),("PROJECTED",new_kw)):
+                if variant=="PROJECTED":
+                    # One-load localized diagnostic only. Constructor and
+                    # direct root callback exceptions must be visible here;
+                    # preserve normal fail-closed wrapper behavior.
+                    diagnostic_source=source_reader(db)
+                    self.assertTrue(diagnostic_source.cardinality_valid)
+                    import tp1_common_typed_contract_bridge as bridge_module
+                    original_check=bridge_module.check
+                    def trace_check(ok,reason):
+                        if not ok:print("US_SNAPSHOT_DIRECT_PREDICATE_DENIED",reason,flush=True)
+                        return original_check(ok,reason)
+                    with patch.object(bridge_module,"check",side_effect=trace_check):
+                        direct=read_typed_enrollment(db,runtime=rt,enrollment_table=reg.native_enrollment,
+                            identity=reg.buy_identity,symbol=reg.buy_symbol,receipt_digest=reg.original_receipt_digest,
+                            verify_historical_adapter=reg.verify_historical_buy,_us_projection=diagnostic_source)
+                        self.assertEqual("TYPED_TERMINAL_BUY_COMMITMENT_AUDIT_ONLY",direct.status,"projected direct native source")
+                        diagnostic_root,source=root_snapshot(db)
+                        self.assertEqual(common_root(db),diagnostic_root)
+                        self.assertTrue(source.revalidate(),"explicit independent source snapshot")
+                    print("US_SNAPSHOT_DIRECT_ROOT_VERIFIED",flush=True)
                 start_locked=perf_counter()
                 locked=read_locked_continuation(db,**kw)
                 locked_ms=(perf_counter()-start_locked)*1000
