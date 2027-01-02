@@ -77,10 +77,21 @@ class JournalPredicateDifferential(ReservationGatewayContract):
         if mutator is not None:body=mutator(body)
         if body_spec=="sql_null":c.execute(j.insert().values(**row,kr_native_intent=sa.null()))
         elif body_spec=="json_null":c.execute(j.insert().values(**row,kr_native_intent=None))
-        elif body_spec=="raw":self.insert_raw(c,row,body)
+        elif body_spec=="raw":
+            try:
+                with c.begin_nested():self.insert_raw(c,row,body)
+            except sa.exc.DBAPIError as ex:
+                if not lexical:raise
+                self.lexical.append((label,None,"INSERT_REJECTED",getattr(ex.orig,"pgcode",None)));return
         else:c.execute(j.insert().values(**row,kr_native_intent=body))
-        dbrow=c.execute(sa.select(j.c.attempt_id,j.c.action_key,j.c.status,j.c.kr_native_intent)).one()
-        old=conflict(dbrow,p)
+        try:
+            dbrow=c.execute(sa.select(j.c.attempt_id,j.c.action_key,j.c.status,j.c.kr_native_intent)).one()
+            old=conflict(dbrow,p)
+        except (ValueError,UnicodeError,sa.exc.DBAPIError) as ex:
+            if not lexical:raise
+            # No original Python accepted-row claim if PG or its decoder
+            # refuses the original stored JSON before the predicate.
+            self.lexical.append((label,None,"OLD_DECODE_ERROR",type(ex).__name__));return
         if expected is not None:self.assertIs(expected,old,label)
         try:
             # Diagnostic only: don't poison entire disposable transaction on
