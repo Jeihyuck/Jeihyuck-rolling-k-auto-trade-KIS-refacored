@@ -189,16 +189,18 @@ class USCompletionFixture:
         buy_number=normalize_us_order_no(buy_ack["broker_order_no"])
         expected_ids={buy_number,normalize_us_order_no(obs.broker_order_no)}
         if prior is not None:expected_ids|={normalize_us_order_no(prior.broker_order_no),normalize_us_order_no(prior.cancel.cancel_order_no)}
-        require(parsed is not None and len(parsed)==len(expected_ids)
+        require(parsed is not None and len(parsed)==len(expected_ids)==(2 if prior is None else 4)
             and {x["canonical_order_no"] for x in parsed}==expected_ids,"closed complete source identities")
         buyrows=[x for x in parsed if x["canonical_order_no"]==buy_number];require(len(buyrows)==1,"one native original BUY row")
         braw=buyrows[0];bobs=buy_receipt["body"]["observation"];buy_at=datetime.fromisoformat(braw["submitted_at_utc"])
         require(braw["normalization_result"]=="normalized" and braw["broker_operation"]=="ORDER" and braw["side"]=="BUY"
             and braw["symbol"]==root.symbol and braw["exchange"]==buy_ack["exchange"]=="NASD" and braw["status"]=="FILLED"
-            and braw["requested_qty_present"] is True and braw["filled_qty_present"] is True and braw["broker_open_qty_present"] is True
+            and braw["requested_qty_present"] is True and braw["filled_qty_present"] is True and braw["remaining_qty_present"] is True
+            and braw["broker_open_qty_present"] is True
             and (braw["requested_qty"],braw["filled_qty"],braw["broker_open_qty"])==(buy.quantity,buy.quantity,0)
             and bobs["requested_qty"]==bobs["cumulative_qty"]==buy.quantity and bobs["broker_order_no"]==buy_ack["broker_order_no"]
-            and Decimal(braw["raw"]["ft_ccld_unpr3"])*buy.quantity==Decimal(bobs["execution_price"])*buy.quantity==buy.notional
+            and Decimal(braw["raw"]["ft_ccld_unpr3"])*buy.quantity==Decimal(str(braw["avg_price"]))*buy.quantity
+                ==Decimal(bobs["execution_price"])*buy.quantity==buy.notional
             and braw["us_trade_date"]==i.trade_date.isoformat() and
             braw["order_timestamp_source"]=="KIS_INQUIRE_CCNL_ORD_DT_ORD_TMD"
             and buy_at<root.first_event_observed_at,
