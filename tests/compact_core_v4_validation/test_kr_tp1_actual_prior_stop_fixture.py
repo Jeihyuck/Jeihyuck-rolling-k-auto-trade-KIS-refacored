@@ -25,6 +25,7 @@ from trader.compact_core_v4.kr_buy_cash_source import KRBuyCashSource,KRBuyFeeWi
 from trader.compact_core_v4.recovery_sources import OriginalBalance,CustodyRow,balance_rows_digest
 from trader.compact_core_v4.holding_ownership import BrokerHolding,OwnershipWitness,verify_holdings
 from trader.compact_core_v4.decision_events import Lane
+from trader.compact_core_v4.decision_payload import encode
 from trader.kr.paper_stop36_policy import evaluate_kr_pb1_paper_stop36
 from trader.execution_state import SemanticActionIdentity
 from trader.settlement.schema import applications
@@ -126,6 +127,7 @@ class KRActualPriorStopFixture(unittest.TestCase):
             self.current_book_reads=getattr(self,"current_book_reads",0)+1
             return replace(book,query_id="fixture-cutoff-"+str(self.current_book_reads),rows=rows,rows_sha256=raw_rows_digest(rows)),self.now
         current,captured_at=read_fixture_native_book()
+        self.last_book_capture=(current,at if at is not None else captured_at,observed)
         with self.engine.connect() as c:return read_same_day_history_fixture(c,runtime=self.rt,buy=buy or self.original_buy,
             scope=self.scope,symbol=self.symbol,decision_at=self.now,current_book=current,current_book_observed_at=at if at is not None else captured_at,observed=observed)
 
@@ -183,9 +185,24 @@ class KRActualPriorStopFixture(unittest.TestCase):
         self.assertEqual("KR_NATIVE_PROTECTION_NOT_TRIGGERED",self.reserve_original_stop(first,hp,snapshot,pos,"native-tick-1","wait").status)
         second,hp,snapshot=self.current_price(24,25,12347,10)
         pos["position_meta"]=decision.update_meta
+        # The actual native quote lane must be bound to this verified local
+        # owner. BUY uses the minute BAR claim, so BUY completion alone does
+        # not bind the separate protection quote generation. Reproduce the
+        # original unbound fence and then bind the genuine fixture owner.
+        self.assertFalse(self.rt._native_quote_fence.current(second.item.event))
+        denied=self.reserve_original_stop(second,hp,snapshot,pos,"native-tick-2","stop")
+        self.assertEqual("NATIVE_QUOTE_GENERATION_FENCED",denied.status)
+        self.assertEqual(0,self.count(self.g.reservations));self.assertEqual(1,self.count(self.g.actions))
+        self.assertEqual(0,self.count(self.rt._sell.outcomes));self.assertEqual(["a"],self.transport.requests)
+        with self.engine.connect() as c:
+            ev=c.execute(sa.select(self.rt._inbox.events).where(self.rt._inbox.events.c.identity==second.identity)).mappings().one()
+            self.assertEqual(("CLAIMED",second.token,second.term,encode(second.item)[1]),(ev["state"],ev["token"],ev["term"],ev["digest"]))
+        self.assertTrue(self.rt._native_quote_fence.bind(self.ws_gate,self.ws_owner))
+        self.assertTrue(self.rt._native_quote_fence.current(second.item.event))
         out=self.reserve_original_stop(second,hp,snapshot,pos,"native-tick-2","stop")
-        self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",5,"SELL:SWING_STAGED_EXIT:KR_PAPER_SOFT_STOP_PARTIAL_1"),
-            (out.status,out.qty,out.identity.action))
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",out.status)
+        self.assertIsNotNone(out.identity)
+        self.assertEqual((5,"SELL:SWING_STAGED_EXIT:KR_PAPER_SOFT_STOP_PARTIAL_1"),(out.qty,out.identity.action))
         attempted,_=self.cutoff_history(self.buy_native_book)
         self.assertEqual("UNKNOWN",self.state(attempted))
         blocked=self.policy(second,hp,attempted,unresolved=True)
@@ -257,6 +274,6 @@ class KRActualPriorStopFixture(unittest.TestCase):
         self.assertEqual(1,self.count(self.g.reservations))
         print("KR_ACTUAL_PRIOR_STOP_TP1_FIXTURE",json.dumps(dict(buy_qty=10,buy_notional="250",actual_original_soft_stop_qty=5,
             actual_original_soft_stop_notional="120",remaining_holding=5,legacy_tp1_qty=1,candidate_target_qty=5,breakout_override=True,
-            attempted_only="UNKNOWN",partial_fill_not_terminal="UNKNOWN",missing_wrong_old_source="UNKNOWN",
+            attempted_only="UNKNOWN",partial_fill_not_terminal="UNKNOWN",missing_wrong_old_source="UNKNOWN",native_quote_unbound_fenced=True,
             native_fake_buy_posts=1,native_fake_legacy_sell_posts=1,experimental_sell_posts=0,independently_authenticated=False,
             fixture_lifecycle_only=True,fixture_after_drain_clock=True,current_fake_full_book_reads=self.current_book_reads),sort_keys=True))
