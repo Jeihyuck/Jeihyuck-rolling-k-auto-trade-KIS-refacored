@@ -1,0 +1,69 @@
+name: DA and V4 scoped token owner source-only load (validation only)
+on:
+  push:
+    branches: ["validation-da-v4-token-owner-source-load-0102"]
+permissions:
+  contents: read
+jobs:
+  source-load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        tree: [da, v4]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact detached source and scoped artifact only
+        env:
+          TOKEN_TREE: ${{ matrix.tree }}
+        run: |
+          set -euo pipefail
+          case "$TOKEN_TREE" in
+            da)
+              BASE=206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+              FIX=f9740be27bb03a21e734b219f1288e7af525c82e
+              OLD=eb5e015fbeb40570a34afa7f9152f97280985a76
+              NEW=b1d880bdd3c44eef954e56af5fb0e0863f6a30b5 ;;
+            v4)
+              BASE=d232515e7375610fc4e94e9bcbdd788dbb818827
+              FIX=062e3a24ea497389d224463379255e795832810a
+              OLD=2f96a8af1f41f228f1e3f24e3e05b5105ab4b438
+              NEW=5995ec38e6c729df9a4ba6ad0aad9d7727d758a5 ;;
+            *) exit 1 ;;
+          esac
+          for arm in old fixed; do
+            target="$RUNNER_TEMP/source-$TOKEN_TREE-$arm"
+            git worktree add --detach "$target" "$BASE"
+            test "$(git -C "$target" rev-parse HEAD)" = "$BASE"
+            test "$(git hash-object "$target/trader/us/execution/kis_us_client.py")" = "$OLD"
+            test "$(git hash-object "$target/tests/us/test_us_price_aware_opening_entry_20261029.py")" = dc12958fe54a98cdb82aab97c0988bf9d79a5d97
+          done
+          fixed="$RUNNER_TEMP/source-$TOKEN_TREE-fixed"
+          git show "$FIX:validation/token_owner_candidate/kis_us_client.py" > "$fixed/trader/us/execution/kis_us_client.py"
+          test "$(git hash-object "$fixed/trader/us/execution/kis_us_client.py")" = "$NEW"
+          test "$(git -C "$fixed" diff --name-only HEAD -- trader migrations tests)" = trader/us/execution/kis_us_client.py
+          test -z "$(git -C "$RUNNER_TEMP/source-$TOKEN_TREE-old" diff --name-only HEAD -- trader migrations tests)"
+          python -m pip install -r "$fixed/requirements.txt"
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 pytest
+          mkdir -p "$RUNNER_TEMP/token-source-font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/token-source-font" python -c 'import matplotlib.font_manager'
+      - name: Balanced matched cold/warm actual client source workload
+        env:
+          TOKEN_TREE: ${{ matrix.tree }}
+        run: |
+          set -euo pipefail
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/token-source-font" RUNNER_TEMP="$RUNNER_TEMP" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_ACTIONS=true TOKEN_TREE="$TOKEN_TREE" python validation/da_v4_token_source_driver.py
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: token-source-${{ matrix.tree }}-all-raw
+          path: ${{ runner.temp }}/token-source-${{ matrix.tree }}-all-raw.json
+          retention-days: 7
+          if-no-files-found: error
