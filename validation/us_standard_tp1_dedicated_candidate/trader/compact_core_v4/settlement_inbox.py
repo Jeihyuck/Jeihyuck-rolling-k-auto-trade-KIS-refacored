@@ -355,6 +355,30 @@ class IsolatedSettlementInbox:
     def drain(self, digest: str, *, lock_timeout_ms=None) -> str:
         from .recovery_budget import receipt_lock_config
         prepare=receipt_lock_config(lock_timeout_ms)
+        # Explicit validation-only first ordinal2 partial economics must be
+        # freshly inserted by the ORIGINAL settle_atomic invocation. A
+        # retained app-only zero watermark cannot masquerade as a new row
+        # after INSERT ON CONFLICT DO NOTHING. No new SQL/lock sequence.
+        from trader.settlement.core import canonical_settlement_key,_evidence_id
+        from trader.settlement.schema import applications as app_table,evidence as ev_table
+        auth=getattr(self.g,"_us_standard_tp1_fixture",None)
+        observe_inserts=(identity.market=="US" and identity.strategy_owner=="US_STANDARD"
+            and identity.action=="SELL:TAKE_PROFIT_TP1" and getattr(getattr(auth,"second",None),"partial_mode",False) is True)
+        witness_conn=[];insert_writes=[]
+        def tracked_prepare(conn):
+            witness_conn.append(conn)
+            if prepare is not None:prepare(conn)
+        def observe_insert(conn,cursor,statement,parameters,context,executemany):
+            if witness_conn!=[conn] or not context.isinsert:return
+            compiled=getattr(context,"compiled",None);table=getattr(getattr(compiled,"statement",None),"table",None)
+            table_name=getattr(table,"name",None)
+            if table_name not in (app_table.name,ev_table.name):return
+            cp=getattr(context,"compiled_parameters",None)
+            key_field,key=(("settlement_key",canonical_settlement_key(obs)) if table_name==app_table.name else ("evidence_id",_evidence_id(obs)))
+            insert_writes.append((table_name,cursor.rowcount,bool(not executemany and isinstance(cp,list)
+                       and len(cp)==1 and cp[0].get(key_field)==key)))
+        def exact_first_inserts(conn):
+            return observe_inserts and witness_conn==[conn] and insert_writes==[(app_table.name,1,True),(ev_table.name,1,True)]
         with self.engine.connect() as conn:
             receipt=conn.execute(sa.select(self.g.receipts).where(self.g.receipts.c.digest==digest)).mappings().one()
         body,identity,obs,attempt,physical=_decode_sell_receipt(receipt,digest)
@@ -409,7 +433,7 @@ class IsolatedSettlementInbox:
                 authority=getattr(self.g,"_us_standard_tp1_fixture",None)
                 if type(authority) is not USStandardTP1FixtureRoute or type(authority.second) is not USStandardTP1SecondFixture:
                     raise SettlementConflict("US_STANDARD_TP1_SECOND_RECEIPT_PREFIX_UNPROVEN")
-                base_qty=authority.second.receipt_base(conn,identity,attempt,receipt,observation)
+                base_qty=authority.second.receipt_base(conn,identity,attempt,receipt,observation,first_insert_witness=exact_first_inserts(conn))
                 if type(base_qty) is not int or base_qty<=0:
                     raise SettlementConflict("US_STANDARD_TP1_SECOND_RECEIPT_PREFIX_UNPROVEN")
             if identity.market=="US" and identity.strategy_owner=="TQQQ_INFINITE":
@@ -461,6 +485,11 @@ class IsolatedSettlementInbox:
             self._locked_scope(conn,physical,identity.trading_epoch_id)
             if replayed and typed_second_required(conn):raise SettlementConflict("US_STANDARD_TP1_SECOND_RECEIPT_REPLAY_UNPROVEN")
             _finalize_receipt(conn,self.g.receipts,receipt,replayed=replayed)
-        settle_atomic(self.engine,obs,apply,validate_replay=validate_replay if standard_us_numeric_receipt(
-            obs.market,obs.strategy_owner,obs.broker_order_no) else None,finalize_receipt=finalize,prepare_transaction=prepare)
+        if observe_inserts:sa.event.listen(self.engine,"after_cursor_execute",observe_insert)
+        try:
+            settle_atomic(self.engine,obs,apply,validate_replay=validate_replay if standard_us_numeric_receipt(
+                obs.market,obs.strategy_owner,obs.broker_order_no) else None,finalize_receipt=finalize,
+                prepare_transaction=tracked_prepare if observe_inserts else prepare)
+        finally:
+            if observe_inserts:sa.event.remove(self.engine,"after_cursor_execute",observe_insert)
         return "APPLIED"

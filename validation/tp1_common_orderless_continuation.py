@@ -20,6 +20,7 @@ KR_ACTION="SELL:KR_TAKE_PROFIT_TP1:KR_US_TP1"
 FIRST_KIND={"US":"US_STANDARD_TP1_NATIVE_VALIDATION_V1","KR":"KR_PB1_NATIVE_SELECTIVE_TP1_FIXTURE_V1"}
 LATER_KIND={"US":"US_STANDARD_TP1_ORDERLESS_CONTINUATION_FIXTURE_V1","KR":"KR_PB1_TP1_ORDERLESS_CONTINUATION_FIXTURE_V1"}
 CANCEL_SOURCE_KIND="ISOLATED_NATIVE_SHAPED_COMPLETE_CANCEL_BOOK"
+ACTUAL_US_SECOND_KIND="US_STANDARD_TP1_CONTINUATION_VALIDATION_V1"
 
 
 def dump(v):return json.dumps(v,sort_keys=True,separators=(",",":"),ensure_ascii=True,allow_nan=False)
@@ -223,10 +224,16 @@ class StageAttemptTerminalAudit:
                            leg=self.payload()))
 
     def valid(self,root):
+        try:return self._valid_expected_kind(root,root.proof_kind if self.ordinal==1 else LATER_KIND.get(root.identity.market))
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return False
+
+    def _valid_expected_kind(self,root,expected_kind):
+        # Shared structural arithmetic/source shape only; default public
+        # valid() retains exact original synthetic orderless kind behavior.
         try:
             i=root.identity
             if not (type(self.ordinal) is int and 1<=self.ordinal<=MAX_LEGS
-                and self.proof_kind==(root.proof_kind if self.ordinal==1 else LATER_KIND.get(i.market))
+                and self.proof_kind==expected_kind
                 and all(text(x) for x in (self.attempt_id,self.client_key,self.exchange,self.broker_order_no,self.terminal_custody_snapshot_id))
                 and self.action_key==i.action_key and self.target_digest==root.target_digest
                 and (self.previous_terminal_chain_digest is None or is_sha(self.previous_terminal_chain_digest))
@@ -304,6 +311,75 @@ class ContinuationAudit:
 
 
 def audit_continuation(*,root,legs,action,custody,verify_root,verify_attempt,verify_current):
+    """Original pure synthetic/orderless diagnostic only; no actual second kind."""
+    return _audit_continuation(root=root,legs=legs,action=action,custody=custody,verify_root=verify_root,
+        verify_attempt=verify_attempt,verify_current=verify_current)
+
+def _actual_us_second_binding(root,legs,second_proof):
+    """Exact actual typed second source shape; does not authenticate source.
+
+    Lazy import avoids changing pure legacy source dependency. Only the
+    exact tested native fixture class is accepted, no generic caller kind or
+    reconstructed/renamed synthetic leg.
+    """
+    try:
+        from trader.compact_core_v4.us_standard_tp1_second_fixture import USStandardTP1SecondProof
+        if (type(root) is not StageTargetRoot or not root.valid() or root.identity.market!="US"
+            or root.identity.strategy_owner!="US_STANDARD" or root.identity.action!=US_ACTION
+            or type(legs) is not tuple or len(legs)!=2 or any(type(x) is not StageAttemptTerminalAudit for x in legs)
+            or type(second_proof) is not USStandardTP1SecondProof or not second_proof.valid()):
+            return False
+        first,second=legs;i=root.identity;d=json.loads(second_proof.body)
+        chain=first.terminal_chain_digest(root)
+        return (first.ordinal==1 and second.ordinal==2 and first.proof_kind==root.proof_kind==FIRST_KIND["US"]
+            and second.proof_kind==ACTUAL_US_SECOND_KIND and d["kind"]==ACTUAL_US_SECOND_KIND
+            and first.trade_date==second.trade_date==i.trade_date
+            and first.state==second.state=="CANCELLED_PARTIAL_FILL"
+            # Exact explicitly selected isolated BUY4/target3 fixture only:
+            # first partial1/cancel2; second partial1/cancel1; no general
+            # residual sizing or any third-leg candidate.
+            and (root.initial_holding,root.target_qty,first.requested_qty,first.filled_qty,
+                 second.requested_qty,second.filled_qty)==(4,3,3,1,2,1)
+            and first.valid(root) and second._valid_expected_kind(root,ACTUAL_US_SECOND_KIND)
+            and first.cancel.cancelled==2 and second.cancel.cancelled==1
+            and second_proof.identity==i and second_proof.symbol==root.symbol
+            and second_proof.attempt_id==second.attempt_id==d["attempt_id"]
+            and second_proof.client_key==second.client_key==d["client_key"]
+            and second_proof.event_id==second.event_id==d["event_id"]
+            and second_proof.event_digest==second.event_digest==d["event_digest"]
+            and d["event_observed_at"]==second.event_observed_at.isoformat()
+            and second_proof.qty==second.requested_qty==d["qty"]==root.target_qty-first.filled_qty
+            and second_proof.digest==second.stage_proof_digest==hash_text(second_proof.body)
+            and second.stage_proof_digest!=first.stage_proof_digest
+            and d["action_key"]==root.identity.action_key and d["cycle"]==root.identity.lifecycle_id
+            and d["target_digest"]==root.target_digest and d["target_qty"]==root.target_qty
+            and d["candidate_sha"]==root.candidate_sha and d["legacy_sha"]==root.legacy_sha
+            and d["original_buy_enrollment"]==root.original_buy_enrollment
+            and d["original_buy_receipt"]==root.original_buy_receipt
+            and d["initial_holding"]==root.initial_holding and d["confirmed_prior"]==first.filled_qty
+            and d["holding"]==root.initial_holding-first.filled_qty
+            and d["prior_leg"]==first.payload()
+            and d["terminal_chain_digest"]==chain==second.previous_terminal_chain_digest
+            and is_sha(d["original_first_event_row_digest"])
+            and d.get("first_partial_fixture") is True and d["fixture_only"] is True and d["order_authorized"] is False)
+    except (ImportError,ValueError,TypeError,KeyError,IndexError,AttributeError,ArithmeticError,RuntimeError):return False
+
+def audit_us_native_second_cancelled_terminal_fixture(*,root,legs,action,custody,second_proof,
+        verify_root,verify_attempt,verify_current,verify_actual_second_proof):
+    """Read-only exact actual ordinal2 partial-cancel fixture diagnostic.
+
+    This is separate from synthetic LATER_KIND and never accepts a third leg.
+    Market callback must independently re-read actual typed second proof,
+    original receipt/ACK/raw complete cancel source and terminal economics
+    under original same writer/custody scope. No order permission or stage
+    completion; no caller-provided proof-kind override.
+    """
+    if not callable(verify_actual_second_proof) or not _actual_us_second_binding(root,legs,second_proof):
+        return ContinuationAudit("ACTUAL_US_SECOND_TERMINAL_PROOF_UNPROVEN")
+    return _audit_continuation(root=root,legs=legs,action=action,custody=custody,verify_root=verify_root,
+        verify_attempt=verify_attempt,verify_current=verify_current,_native_second=(second_proof,verify_actual_second_proof))
+
+def _audit_continuation(*,root,legs,action,custody,verify_root,verify_attempt,verify_current,_native_second=None):
     """Diagnostic quantity only. All callbacks are explicit native fixture
     proof re-read contracts, not trusted booleans from a caller's classifier.
 
@@ -318,11 +394,18 @@ def audit_continuation(*,root,legs,action,custody,verify_root,verify_attempt,ver
                 or verify_root(root) is not True):return bad("FROZEN_CANDIDATE_ROOT_UNPROVEN")
         if (type(legs) is not tuple or not 1<=len(legs)<=MAX_LEGS or type(action) is not StageActionAudit
                 or not callable(verify_attempt) or not callable(verify_current)):return bad("TERMINAL_ATTEMPT_CHAIN_UNPROVEN")
+        if _native_second is not None:
+            proof,actual_verifier=_native_second
+            if not callable(actual_verifier) or not _actual_us_second_binding(root,legs,proof):
+                return bad("ACTUAL_US_SECOND_TERMINAL_PROOF_UNPROVEN")
         if action.active_attempt_id is not None or action.action_state in ("IN_FLIGHT","UNCERTAIN","OPEN"):
             return bad("WAIT_ORIGINAL_TERMINAL")
         total=0;notional=Decimal(0);prefix=None;prior=None;used_ids=set();used_clients=set();used_native=set();used_events=set();used_event_digests=set()
         for index,leg in enumerate(legs,1):
-            if type(leg) is not StageAttemptTerminalAudit or not leg.valid(root) or leg.ordinal!=index:
+            if type(leg) is not StageAttemptTerminalAudit or leg.ordinal!=index:
+                return bad("TERMINAL_ATTEMPT_CHAIN_UNPROVEN")
+            exact_native_second=_native_second is not None and index==2
+            if not (leg._valid_expected_kind(root,ACTUAL_US_SECOND_KIND) if exact_native_second else leg.valid(root)):
                 return bad("TERMINAL_ATTEMPT_CHAIN_UNPROVEN")
             # Distinct native broker identities incl original date/exchange.
             # US numeric ODNO aliases may denote the same order; normalize
@@ -340,6 +423,8 @@ def audit_continuation(*,root,legs,action,custody,verify_root,verify_attempt,ver
                                                or leg.terminal_custody_snapshot_id==prior.terminal_custody_snapshot_id)
                     or verify_attempt(root,leg) is not True):
                 return bad("TERMINAL_ATTEMPT_CHAIN_UNPROVEN")
+            if exact_native_second and actual_verifier(root,legs[0],leg,proof) is not True:
+                return bad("ACTUAL_US_SECOND_TERMINAL_PROOF_UNPROVEN")
             used_ids.add(leg.attempt_id);used_clients.add(leg.client_key);used_native.update(native_keys)
             used_events.add(leg.event_id);used_event_digests.add(leg.event_digest)
             total+=leg.filled_qty;notional+=leg.cumulative_notional
