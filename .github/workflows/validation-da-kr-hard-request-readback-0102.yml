@@ -1,0 +1,116 @@
+name: Validation-only DA actual original reconcile request observations and SQLite naive timestamp
+on:
+  push:
+    branches: ["validation-da-kr-hard-request-readback-0102"]
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5]
+        case: [selected_initial]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact detached DA and source-only validation transplant
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 756a4771d3ec9c60b29698a66e32743ea76181a0
+          git diff --exit-code HEAD^ HEAD -- trader tests migrations scripts
+          git worktree add --detach "$RUNNER_TEMP/da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/kis_wrapper.py")" = fbfe63b2456f7a2f247a36d0921ed003fd65f42a
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/pb1_runner.py")" = c0392780930e0ba7b5a27634023be38298e69176
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/account_state.py")" = a0e471975294e1638ce0b41633e0e1019f995afb
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/execution_state.py")" = 6964ee93d5ecee5b27ddd12c31ce309dd397feaf
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/kr/test_kr_balance_retry_bound.py")" = c1e55e8a4ddf5d03592472d98d88feb75801d1e8
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/kr/test_kr_balance_opening_evidence.py")" = 3616c4fedaa7ad989e27681c17d304206524c520
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/kr/test_kr_balance_freshness_provenance_20261106.py")" = c822a92ead01b70b2bdd72c9f055b20104ff894e
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/kr/test_kr_pb1_current_only_original_balance_proof.py")" = f880636441c3215e01b0689711e5684aae8c4cfc
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/test_trading_epoch_broker_guard.py")" = fa14409bf62ba954d4d758147f6c0d28de5a4213
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/pb1_engine.py")" = fee878c4333fa162957da17343cb6cde6bfc9a7c
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/reconcile_kis.py")" = b43816a03812e76fc25d9e3e4b5ec2109c8c3958
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/execution_claims.py")" = 169e0a28f98cd4044376d0cdf0ae99f3bdb68d36
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/kr/paper_stop36_policy.py")" = 3d39710867235ff51a806d7d78c338e0ac044c77
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/kr/paper_final_stop_key.py")" = f957a8d34c7eeac55eb09a7a8e311ac2cf11bded
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/kr/pb1_stability.py")" = 09865d6a002e7a6c6565f7a5c2850b1ac295061f
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/db/schema.py")" = 08387225f10ce49d543b48c66ffa171ec2264d4b
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/db/repos.py")" = 4194fc7b59eba19894773162fafbbb13c371c3e7
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/kr/test_pr144_pb1_ambiguous_order_paths.py")" = d0ae97f8da868799d02e9da843048939716b9275
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/kr/test_kr257_paper_stop36_e2e.py")" = 5551ab99ec78024ace69daa691170d1d4e5f4f1f
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/kr/test_kr_v4_exact_sell_amount_a2.py")" = 61556c8a201e2140cdd13682741aace760e67c23
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/kr/execution_claim_fixtures.py")" = d1ebf5cd73071b24248f8cd9d8ba6d1449f62e8d
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/trade_plan.py")" = 2aade2a65dd3d840971a2e0e31de2a15c84c03d3
+          test ! -e "$RUNNER_TEMP/da/trader/kr/hard_exit_balance_source.py"
+          git -C "$RUNNER_TEMP/da" diff --exit-code HEAD -- trader tests migrations scripts
+          test "$(git hash-object validation/da_kr_hard_balance_source_candidate/trader/kr/hard_exit_balance_source.py)" = f50897632e93e3835b3b1b4aa7ee7076d1b72704
+          cp validation/da_kr_hard_balance_source_candidate/trader/kr/hard_exit_balance_source.py "$RUNNER_TEMP/da/trader/kr/hard_exit_balance_source.py"
+          test "$(git hash-object validation/da_kr_hard_balance_source_candidate/trader/kis_wrapper.py)" = aaf478c783e1831cd0bd535308075830a3d5ccef
+          cp validation/da_kr_hard_balance_source_candidate/trader/kis_wrapper.py "$RUNNER_TEMP/da/trader/kis_wrapper.py"
+          test "$(git hash-object validation/da_kr_hard_balance_source_candidate/trader/pb1_runner.py)" = bae22fa66be7073828428bc132a32be3d0b8e6d2
+          cp validation/da_kr_hard_balance_source_candidate/trader/pb1_runner.py "$RUNNER_TEMP/da/trader/pb1_runner.py"
+          test "$(git hash-object validation/test_da_kr_hard_balance_source_0102.py)" = ab4c9255457c96812983cb989a1f5b7c882954cd
+          cp validation/test_da_kr_hard_balance_source_0102.py "$RUNNER_TEMP/da/tests/kr/"
+          test "$(git hash-object validation/da_kr_hard_logical_initial_candidate/trader/execution_claims.py)" = d412ba1dfa03431028a083b3e293e39b2f2cb13a
+          cp validation/da_kr_hard_logical_initial_candidate/trader/execution_claims.py "$RUNNER_TEMP/da/trader/execution_claims.py"
+          test "$(git hash-object validation/da_kr_hard_logical_initial_candidate/trader/kr/hard_exit_logical_initial_fixture.py)" = 9fa162857b8f9c6e6f429226733c578ad3629505
+          cp validation/da_kr_hard_logical_initial_candidate/trader/kr/hard_exit_logical_initial_fixture.py "$RUNNER_TEMP/da/trader/kr/hard_exit_logical_initial_fixture.py"
+          test "$(git hash-object validation/test_da_kr_hard_request_readback_0102.py)" = e8223d83cad2740d40acc1367a668f3085e3fb40
+          cp validation/test_da_kr_hard_request_readback_0102.py "$RUNNER_TEMP/da/tests/kr/test_da_kr_hard_request_readback_0102.py"
+          cd "$RUNNER_TEMP/da"
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 pytest
+          mkdir -p "$RUNNER_TEMP/font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: Actual original transport/pager/runner source controls only
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/da"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" PYTHONPATH="$PWD:$PWD/tests/kr" SOURCE_ROOT="$PWD" GITHUB_ACTIONS=true KIS_ENV=practice STRATEGY_ENV=practice ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 LIVE_TRADING_ENABLED=0 KIS_HTTP_BLOCK=1 PYTHON_DOTENV_DISABLED=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 KR_HARD_SOURCE_LOAD="${{ matrix.load }}" KR_HARD_SOURCE_MODE=clean DA_HARD_RESIDUAL_LOAD="${{ matrix.load }}" DA_HARD_LOGICAL_FIXTURE=1 DA_HARD_INITIAL_CASE="${{ matrix.case }}" python - <<'PY' | tee "$RUNNER_TEMP/da-source.log"
+          import os,sys,hashlib,importlib,requests,pytest
+          from pathlib import Path
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          requests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError("no real HTTP"))
+          for path,blob in [
+              ("trader/kr/hard_exit_balance_source.py","f50897632e93e3835b3b1b4aa7ee7076d1b72704"),
+              ("trader/kis_wrapper.py","aaf478c783e1831cd0bd535308075830a3d5ccef"),
+              ("trader/pb1_runner.py","bae22fa66be7073828428bc132a32be3d0b8e6d2"),
+              ("trader/account_state.py","a0e471975294e1638ce0b41633e0e1019f995afb"),
+              ("trader/execution_state.py","6964ee93d5ecee5b27ddd12c31ce309dd397feaf"),
+              ("trader/trade_plan.py","2aade2a65dd3d840971a2e0e31de2a15c84c03d3"),
+              ("trader/pb1_engine.py","fee878c4333fa162957da17343cb6cde6bfc9a7c"),
+              ("trader/reconcile_kis.py","b43816a03812e76fc25d9e3e4b5ec2109c8c3958"),
+              ("trader/execution_claims.py","d412ba1dfa03431028a083b3e293e39b2f2cb13a"),
+              ("trader/kr/hard_exit_logical_initial_fixture.py","9fa162857b8f9c6e6f429226733c578ad3629505"),
+              ("trader/kr/paper_stop36_policy.py","3d39710867235ff51a806d7d78c338e0ac044c77"),
+              ("trader/kr/paper_final_stop_key.py","f957a8d34c7eeac55eb09a7a8e311ac2cf11bded"),
+              ("trader/kr/pb1_stability.py","09865d6a002e7a6c6565f7a5c2850b1ac295061f"),
+              ("trader/db/schema.py","08387225f10ce49d543b48c66ffa171ec2264d4b"),
+              ("trader/db/repos.py","4194fc7b59eba19894773162fafbbb13c371c3e7"),
+          ]:
+              mod=importlib.import_module(path[:-3].replace("/", "."));p=Path(mod.__file__).resolve()
+              assert p==Path(os.environ["SOURCE_ROOT"])/path
+              b=p.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()==blob
+          class Exact:
+              passed=0
+              def pytest_runtest_logreport(self,report):
+                  if report.when=="call" and report.passed:self.passed+=1
+          p=Exact();code=pytest.main(["-s","-q","--import-mode=importlib","tests/kr/test_da_kr_hard_request_readback_0102.py"],plugins=[p])
+          assert code==0 and p.passed==1
+          PY
+          test "$(grep -c 'DA_HARD_REQUEST_READBACK_RESULT {' "$RUNNER_TEMP/da-source.log")" = 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: da-kr-source-${{ matrix.case }}-${{ matrix.load }}
+          path: ${{ runner.temp }}/da-source.log
