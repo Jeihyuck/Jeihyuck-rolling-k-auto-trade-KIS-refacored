@@ -1,0 +1,8669 @@
+[
+  {
+    "active_candidates": 8,
+    "actual_orders": 0,
+    "coherent_link_rehash_denied": false,
+    "default_downgrade_denied": false,
+    "fake_buy": 0,
+    "historical_ack_after_correction": false,
+    "holds": 5,
+    "lower_mode_deny": true,
+    "marker_begin_ms": [
+      [
+        "initial",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        41.98124900000266
+      ],
+      [
+        "initial",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        46.59272499999645
+      ],
+      [
+        "initial",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        17.086769000002278
+      ],
+      [
+        "initial",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        5.306301999993934
+      ],
+      [
+        "initial",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        18.437445999992974
+      ],
+      [
+        "initial",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        5.710786999998163
+      ],
+      [
+        "initial",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        17.704083999987574
+      ],
+      [
+        "initial",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        6.397437999993372
+      ],
+      [
+        "coherent",
+        "005930",
+        "MINUTE_SOURCE_MARKER_UNPROVEN",
+        5.100163999998131
+      ],
+      [
+        "coherent",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        4.697848000006388
+      ],
+      [
+        "coherent",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        6.493934000005197
+      ],
+      [
+        "coherent",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        4.676884000005543
+      ],
+      [
+        "coherent",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        8.501276000004054
+      ],
+      [
+        "coherent",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        17.842513000005056
+      ],
+      [
+        "coherent",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        10.306161999992014
+      ],
+      [
+        "coherent",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        7.152738000002046
+      ]
+    ],
+    "marker_complete_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        7.918474000007336
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        20.849975000004406
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        8.16478499999107
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        20.5917489999905
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        9.139475000011998
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        19.821221000000833
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        7.988089000008358
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        6.435827000004224
+      ],
+      [
+        "coherent",
+        "005931",
+        true,
+        8.11127600000816
+      ],
+      [
+        "coherent",
+        "005932",
+        true,
+        9.967310000007501
+      ],
+      [
+        "coherent",
+        "005933",
+        true,
+        4.710954999993078
+      ],
+      [
+        "coherent",
+        "005934",
+        true,
+        13.372994999997445
+      ],
+      [
+        "coherent",
+        "005935",
+        true,
+        6.6254390000040075
+      ],
+      [
+        "coherent",
+        "005936",
+        true,
+        7.933568999987983
+      ],
+      [
+        "coherent",
+        "005937",
+        true,
+        8.010479999995823
+      ]
+    ],
+    "marker_reading_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        30.9067940000034
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        126.40363200000593
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        27.1164569999911
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        37.920284999998444
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        27.30888900001105
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        37.89249300000108
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        26.753847000009046
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        23.241009000003032
+      ],
+      [
+        "coherent",
+        "005931",
+        true,
+        23.139549999996234
+      ],
+      [
+        "coherent",
+        "005932",
+        true,
+        25.995962999999733
+      ],
+      [
+        "coherent",
+        "005933",
+        true,
+        16.314702999991937
+      ],
+      [
+        "coherent",
+        "005934",
+        true,
+        25.839560999997957
+      ],
+      [
+        "coherent",
+        "005935",
+        true,
+        23.23596200000111
+      ],
+      [
+        "coherent",
+        "005936",
+        true,
+        23.49642000000074
+      ],
+      [
+        "coherent",
+        "005937",
+        true,
+        26.91357400000527
+      ]
+    ],
+    "mode": "precommit",
+    "phase_wall_ms": 506.3990369999942,
+    "postwriter_rollback": false,
+    "pre_reserve_link_rehash_denied": false,
+    "quote_wall_age_ms": null,
+    "restart_denied": true,
+    "sibling_gross": 940,
+    "sibling_ms": 175.39006699999504,
+    "sibling_sell": 1,
+    "source_auth": false,
+    "source_busy_no_get": false,
+    "source_http": 23,
+    "source_ms": [
+      13.408386999998356,
+      95.42042800001127,
+      8.081211999993343,
+      7.62500899999452,
+      7.638272999997753,
+      7.208535000003735,
+      8.075304000001893,
+      7.979152000004319,
+      4.300712000002704,
+      5.866867000008824,
+      4.2582160000108615,
+      5.035543000005305,
+      5.6765220000016825,
+      6.7238230000015164,
+      5.763383000001454
+    ],
+    "source_state": "CURRENT",
+    "stale_ticket_denied": true,
+    "target_after": {
+      "attempt": null,
+      "journal": null,
+      "reserved": null
+    },
+    "target_before": {
+      "attempt": null,
+      "journal": null,
+      "reserved": null
+    },
+    "target_gross": null,
+    "target_http": 2,
+    "unknown_no_get": true,
+    "name": "actual-selected-source-marker (5, precommit)",
+    "job": 164877254434
+  },
+  {
+    "active_candidates": 8,
+    "actual_orders": 0,
+    "coherent_link_rehash_denied": false,
+    "default_downgrade_denied": false,
+    "fake_buy": 0,
+    "historical_ack_after_correction": false,
+    "holds": 10,
+    "lower_mode_deny": true,
+    "marker_begin_ms": [
+      [
+        "initial",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        35.99508899999648
+      ],
+      [
+        "initial",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        37.863836999989076
+      ],
+      [
+        "initial",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        9.214411000002087
+      ],
+      [
+        "initial",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        5.9441469999939045
+      ],
+      [
+        "initial",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        19.390446000002726
+      ],
+      [
+        "initial",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        5.134547999986694
+      ],
+      [
+        "initial",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        19.043838000001756
+      ],
+      [
+        "initial",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        6.0594219999927645
+      ],
+      [
+        "correction",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        5.436561999999867
+      ],
+      [
+        "correction",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        4.549780999994368
+      ],
+      [
+        "correction",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        4.850911999994878
+      ],
+      [
+        "correction",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        5.135933000005366
+      ],
+      [
+        "correction",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        4.3188510000078395
+      ],
+      [
+        "correction",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        4.585636000001614
+      ],
+      [
+        "correction",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        6.208911000001649
+      ],
+      [
+        "correction",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        4.008975000004966
+      ]
+    ],
+    "marker_complete_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        8.155508000001532
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        8.31049899998959
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        8.685775999992984
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        18.74297700000227
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        7.750423000004503
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        19.666366000009816
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        8.212581000009322
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        7.390289999989363
+      ],
+      [
+        "correction",
+        "005931",
+        true,
+        4.2936440000005405
+      ],
+      [
+        "correction",
+        "005932",
+        true,
+        4.354406999993898
+      ],
+      [
+        "correction",
+        "005933",
+        true,
+        5.509129999992979
+      ],
+      [
+        "correction",
+        "005934",
+        true,
+        5.409623999995006
+      ],
+      [
+        "correction",
+        "005935",
+        true,
+        4.8150350000071285
+      ],
+      [
+        "correction",
+        "005936",
+        true,
+        5.020939999994312
+      ],
+      [
+        "correction",
+        "005937",
+        true,
+        5.083636000009051
+      ]
+    ],
+    "marker_reading_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        35.96932900001093
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        126.13755900000001
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        38.941346999990856
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        37.13400900001318
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        26.759025000004044
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        37.46435500001155
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        26.29336500000079
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        22.504123999993908
+      ],
+      [
+        "correction",
+        "005931",
+        true,
+        15.449356000004855
+      ],
+      [
+        "correction",
+        "005932",
+        true,
+        15.953995999993253
+      ],
+      [
+        "correction",
+        "005933",
+        true,
+        17.364874999998392
+      ],
+      [
+        "correction",
+        "005934",
+        true,
+        18.209566999999538
+      ],
+      [
+        "correction",
+        "005935",
+        true,
+        18.367722000007802
+      ],
+      [
+        "correction",
+        "005936",
+        true,
+        17.904438999991612
+      ],
+      [
+        "correction",
+        "005937",
+        true,
+        17.68959500000733
+      ]
+    ],
+    "mode": "reserve",
+    "phase_wall_ms": 638.769031999999,
+    "postwriter_rollback": false,
+    "pre_reserve_link_rehash_denied": false,
+    "quote_wall_age_ms": 176.5245919999927,
+    "restart_denied": true,
+    "sibling_gross": 940,
+    "sibling_ms": 136.04177500000958,
+    "sibling_sell": 1,
+    "source_auth": false,
+    "source_busy_no_get": false,
+    "source_http": 24,
+    "source_ms": [
+      17.495010999994065,
+      98.24322800000118,
+      19.76103399999829,
+      7.715468000000669,
+      7.825732000000585,
+      7.918114999995396,
+      7.860747999998807,
+      6.064541000000645
+    ],
+    "source_state": "BLOCKED",
+    "stale_ticket_denied": true,
+    "target_after": {
+      "attempt": null,
+      "journal": null,
+      "reserved": null
+    },
+    "target_before": {
+      "attempt": null,
+      "journal": null,
+      "reserved": null
+    },
+    "target_gross": null,
+    "target_http": 3,
+    "unknown_no_get": false,
+    "name": "actual-selected-source-marker (10, reserve)",
+    "job": 164877254472
+  },
+  {
+    "active_candidates": 8,
+    "actual_orders": 0,
+    "coherent_link_rehash_denied": true,
+    "default_downgrade_denied": true,
+    "fake_buy": 0,
+    "historical_ack_after_correction": false,
+    "holds": 5,
+    "lower_mode_deny": true,
+    "marker_begin_ms": [
+      [
+        "initial",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        18.20529299999407
+      ],
+      [
+        "initial",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        30.555993999996645
+      ],
+      [
+        "initial",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        3.15892700001541
+      ],
+      [
+        "initial",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        2.7863079999974616
+      ],
+      [
+        "initial",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        2.6959140000144544
+      ],
+      [
+        "initial",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        3.188816000033512
+      ],
+      [
+        "initial",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        2.882041000020763
+      ],
+      [
+        "initial",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        3.0764589999989767
+      ],
+      [
+        "correction",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        2.8891709999925297
+      ],
+      [
+        "correction",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        2.5105380000240984
+      ],
+      [
+        "correction",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        2.8403629999615987
+      ],
+      [
+        "correction",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        3.146077999986119
+      ],
+      [
+        "correction",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        2.625684999998157
+      ],
+      [
+        "correction",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        2.562145000013061
+      ],
+      [
+        "correction",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        2.9133369999954084
+      ],
+      [
+        "correction",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        2.5359260000072936
+      ]
+    ],
+    "marker_complete_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        5.63560000000507
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        4.1118659999597185
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        4.18425399999478
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        3.9222859999767934
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        3.4471799999664654
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        3.823859000021912
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        3.875325000024077
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        3.7361330000180715
+      ],
+      [
+        "correction",
+        "005931",
+        true,
+        2.957106999986081
+      ],
+      [
+        "correction",
+        "005932",
+        true,
+        2.7339810000057696
+      ],
+      [
+        "correction",
+        "005933",
+        true,
+        2.55218000000923
+      ],
+      [
+        "correction",
+        "005934",
+        true,
+        2.6569460000018807
+      ],
+      [
+        "correction",
+        "005935",
+        true,
+        2.921517999993739
+      ],
+      [
+        "correction",
+        "005936",
+        true,
+        2.6476419999994505
+      ],
+      [
+        "correction",
+        "005937",
+        true,
+        3.1311600000094586
+      ]
+    ],
+    "marker_reading_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        20.08820300000025
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        52.24408300000505
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        11.714707000010094
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        10.793789999979708
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        10.29369799999813
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        11.189682999997785
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        10.779979000005824
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        10.476903999972365
+      ],
+      [
+        "correction",
+        "005931",
+        true,
+        7.933606999984022
+      ],
+      [
+        "correction",
+        "005932",
+        true,
+        7.43070600003648
+      ],
+      [
+        "correction",
+        "005933",
+        true,
+        7.3764489999916805
+      ],
+      [
+        "correction",
+        "005934",
+        true,
+        7.454746000007617
+      ],
+      [
+        "correction",
+        "005935",
+        true,
+        7.6698749999764
+      ],
+      [
+        "correction",
+        "005936",
+        true,
+        7.806227999992643
+      ],
+      [
+        "correction",
+        "005937",
+        true,
+        7.978688999969563
+      ]
+    ],
+    "mode": "arm",
+    "phase_wall_ms": 576.172210999971,
+    "postwriter_rollback": false,
+    "pre_reserve_link_rehash_denied": false,
+    "quote_wall_age_ms": 435.70068000002493,
+    "restart_denied": true,
+    "sibling_gross": 940,
+    "sibling_ms": 111.938140999996,
+    "sibling_sell": 1,
+    "source_auth": false,
+    "source_busy_no_get": false,
+    "source_http": 24,
+    "source_ms": [
+      8.207850000019334,
+      44.5682399999896,
+      3.871209000010367,
+      3.285588999972333,
+      3.2357560000377816,
+      3.739628999994693,
+      3.3176169999933336,
+      3.181334999965202
+    ],
+    "source_state": "BLOCKED",
+    "stale_ticket_denied": true,
+    "target_after": {
+      "attempt": [
+        "CREATED",
+        null
+      ],
+      "journal": null,
+      "reserved": [
+        2,
+        0,
+        false
+      ]
+    },
+    "target_before": {
+      "attempt": [
+        "CREATED",
+        null
+      ],
+      "journal": null,
+      "reserved": [
+        2,
+        0,
+        false
+      ]
+    },
+    "target_gross": null,
+    "target_http": 3,
+    "unknown_no_get": false,
+    "name": "actual-selected-source-marker (5, arm)",
+    "job": 164877254613
+  },
+  {
+    "active_candidates": 8,
+    "actual_orders": 0,
+    "coherent_link_rehash_denied": false,
+    "default_downgrade_denied": false,
+    "fake_buy": 0,
+    "historical_ack_after_correction": false,
+    "holds": 10,
+    "lower_mode_deny": true,
+    "marker_begin_ms": [
+      [
+        "initial",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        35.657243000002836
+      ],
+      [
+        "initial",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        39.03488800000332
+      ],
+      [
+        "initial",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        9.710169000001656
+      ],
+      [
+        "initial",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        5.372090999998136
+      ],
+      [
+        "initial",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        4.6190399999943565
+      ],
+      [
+        "initial",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        5.1333749999997735
+      ],
+      [
+        "initial",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        15.503092000002994
+      ],
+      [
+        "initial",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        6.066997999994328
+      ],
+      [
+        "correction",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        5.721936000000483
+      ],
+      [
+        "correction",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        4.60344100000043
+      ],
+      [
+        "correction",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        4.298946000005799
+      ],
+      [
+        "correction",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        4.284709999993197
+      ],
+      [
+        "correction",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        4.5153140000024905
+      ],
+      [
+        "correction",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        6.328029000002289
+      ],
+      [
+        "correction",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        4.9389839999918195
+      ],
+      [
+        "correction",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        14.124287000001345
+      ]
+    ],
+    "marker_complete_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        8.64919900000416
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        6.392382000001362
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        6.627848999997354
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        6.209694999995463
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        5.83635099999924
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        6.286461000001964
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        6.161104999989675
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        5.816714000005163
+      ],
+      [
+        "correction",
+        "005931",
+        true,
+        4.5890780000092946
+      ],
+      [
+        "correction",
+        "005932",
+        true,
+        4.293125999993208
+      ],
+      [
+        "correction",
+        "005933",
+        true,
+        5.599115000009647
+      ],
+      [
+        "correction",
+        "005934",
+        true,
+        5.325763999991295
+      ],
+      [
+        "correction",
+        "005935",
+        true,
+        5.864598999991699
+      ],
+      [
+        "correction",
+        "005936",
+        true,
+        5.764339999998924
+      ],
+      [
+        "correction",
+        "005937",
+        true,
+        6.3015389999918625
+      ]
+    ],
+    "marker_reading_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        29.03700900000672
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        75.4647239999997
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        19.508153999993283
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        19.74007500000141
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        19.256931000001032
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        20.39594500000419
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        20.47925099999759
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        19.636259000009204
+      ],
+      [
+        "correction",
+        "005931",
+        true,
+        13.586836000001767
+      ],
+      [
+        "correction",
+        "005932",
+        true,
+        14.422429999996211
+      ],
+      [
+        "correction",
+        "005933",
+        true,
+        15.53430000001299
+      ],
+      [
+        "correction",
+        "005934",
+        true,
+        14.133029999996438
+      ],
+      [
+        "correction",
+        "005935",
+        true,
+        14.815983999994842
+      ],
+      [
+        "correction",
+        "005936",
+        true,
+        17.37716600000283
+      ],
+      [
+        "correction",
+        "005937",
+        true,
+        15.513686999995002
+      ]
+    ],
+    "mode": "final",
+    "phase_wall_ms": 763.1177579999928,
+    "postwriter_rollback": false,
+    "pre_reserve_link_rehash_denied": false,
+    "quote_wall_age_ms": 530.3767799999974,
+    "restart_denied": true,
+    "sibling_gross": 940,
+    "sibling_ms": 163.77222200000574,
+    "sibling_sell": 1,
+    "source_auth": false,
+    "source_busy_no_get": false,
+    "source_http": 24,
+    "source_ms": [
+      11.075576999999726,
+      61.36823599999275,
+      6.256743000008669,
+      5.855095000001143,
+      6.417709999993804,
+      6.450997999991159,
+      7.059217000005447,
+      5.604607999998734
+    ],
+    "source_state": "BLOCKED",
+    "stale_ticket_denied": true,
+    "target_after": {
+      "attempt": [
+        "UNRESOLVED",
+        null
+      ],
+      "journal": "POSSIBLE_SEND",
+      "reserved": [
+        2,
+        0,
+        false
+      ]
+    },
+    "target_before": {
+      "attempt": [
+        "UNRESOLVED",
+        null
+      ],
+      "journal": "POSSIBLE_SEND",
+      "reserved": [
+        2,
+        0,
+        false
+      ]
+    },
+    "target_gross": null,
+    "target_http": 3,
+    "unknown_no_get": false,
+    "name": "actual-selected-source-marker (10, final)",
+    "job": 164877254681
+  },
+  {
+    "active_candidates": 8,
+    "actual_orders": 0,
+    "coherent_link_rehash_denied": false,
+    "default_downgrade_denied": false,
+    "fake_buy": 1,
+    "historical_ack_after_correction": false,
+    "holds": 5,
+    "lower_mode_deny": true,
+    "marker_begin_ms": [
+      [
+        "initial",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        40.22677000000385
+      ],
+      [
+        "initial",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        45.01392199999543
+      ],
+      [
+        "initial",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        8.289218000001597
+      ],
+      [
+        "initial",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        8.381212999992727
+      ],
+      [
+        "initial",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        7.349664000003031
+      ],
+      [
+        "initial",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        8.27688700000806
+      ],
+      [
+        "initial",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        7.63603000000046
+      ],
+      [
+        "initial",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        6.384115999992446
+      ],
+      [
+        "coherent",
+        "005930",
+        "MINUTE_SOURCE_MARKER_BUSY",
+        4.406070000001705
+      ],
+      [
+        "coherent",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        6.425109999995016
+      ],
+      [
+        "coherent",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        6.020415999998363
+      ],
+      [
+        "coherent",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        5.605256000009717
+      ],
+      [
+        "coherent",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        6.519238999999288
+      ],
+      [
+        "coherent",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        4.950387999997474
+      ],
+      [
+        "coherent",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        7.879080999998678
+      ],
+      [
+        "coherent",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        8.416838000002258
+      ],
+      [
+        "coherent",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        5.649171999991154
+      ],
+      [
+        "coherent",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        17.684782999992876
+      ],
+      [
+        "coherent",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        6.081541000000357
+      ],
+      [
+        "coherent",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        16.003367999999796
+      ],
+      [
+        "coherent",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        6.461932999997089
+      ],
+      [
+        "coherent",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        8.757797000001233
+      ],
+      [
+        "coherent",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        4.20787000000189
+      ],
+      [
+        "coherent",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        4.9627739999920095
+      ]
+    ],
+    "marker_complete_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        8.443475999996508
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        8.062366000004317
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        11.333428000000367
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        11.104480000000194
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        13.066469999998276
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        9.982116000003316
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        9.756514999992305
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        6.248841000001448
+      ],
+      [
+        "coherent",
+        "005931",
+        true,
+        4.776775999999927
+      ],
+      [
+        "coherent",
+        "005932",
+        true,
+        7.880401999997844
+      ],
+      [
+        "coherent",
+        "005933",
+        true,
+        4.626184000002809
+      ],
+      [
+        "coherent",
+        "005934",
+        true,
+        5.007875000003992
+      ],
+      [
+        "coherent",
+        "005935",
+        true,
+        8.00715399999774
+      ],
+      [
+        "coherent",
+        "005936",
+        true,
+        5.3880749999990485
+      ],
+      [
+        "coherent",
+        "005937",
+        true,
+        11.093169999995212
+      ],
+      [
+        "coherent",
+        "005930",
+        true,
+        12.883993000002647
+      ],
+      [
+        "coherent",
+        "005931",
+        true,
+        6.070884999999748
+      ],
+      [
+        "coherent",
+        "005932",
+        true,
+        13.651217000003157
+      ],
+      [
+        "coherent",
+        "005933",
+        true,
+        12.004942000004348
+      ],
+      [
+        "coherent",
+        "005934",
+        true,
+        10.647394000002919
+      ],
+      [
+        "coherent",
+        "005935",
+        true,
+        5.505829000000517
+      ],
+      [
+        "coherent",
+        "005936",
+        true,
+        5.294831000000499
+      ],
+      [
+        "coherent",
+        "005937",
+        true,
+        4.744428999998718
+      ]
+    ],
+    "marker_reading_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        34.128565000003164
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        139.07566700000018
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        41.42226300000118
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        39.97733100000289
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        41.916881999995326
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        40.69470400000341
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        43.487431999992054
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        21.993006000002424
+      ],
+      [
+        "coherent",
+        "005931",
+        true,
+        16.846111999996083
+      ],
+      [
+        "coherent",
+        "005932",
+        true,
+        21.247871999989343
+      ],
+      [
+        "coherent",
+        "005933",
+        true,
+        16.14187199999151
+      ],
+      [
+        "coherent",
+        "005934",
+        true,
+        17.442404999997052
+      ],
+      [
+        "coherent",
+        "005935",
+        true,
+        25.069322000007332
+      ],
+      [
+        "coherent",
+        "005936",
+        true,
+        15.915120999991927
+      ],
+      [
+        "coherent",
+        "005937",
+        true,
+        22.369169000000966
+      ],
+      [
+        "coherent",
+        "005930",
+        true,
+        24.991122000002974
+      ],
+      [
+        "coherent",
+        "005931",
+        true,
+        18.771415000003344
+      ],
+      [
+        "coherent",
+        "005932",
+        true,
+        28.599042999999824
+      ],
+      [
+        "coherent",
+        "005933",
+        true,
+        23.93825700001173
+      ],
+      [
+        "coherent",
+        "005934",
+        true,
+        23.43152900000689
+      ],
+      [
+        "coherent",
+        "005935",
+        true,
+        17.344367000006855
+      ],
+      [
+        "coherent",
+        "005936",
+        true,
+        15.544218000002274
+      ],
+      [
+        "coherent",
+        "005937",
+        true,
+        16.265360000005558
+      ]
+    ],
+    "mode": "final_busy",
+    "phase_wall_ms": 1326.529788000002,
+    "postwriter_rollback": false,
+    "pre_reserve_link_rehash_denied": false,
+    "quote_wall_age_ms": null,
+    "restart_denied": true,
+    "sibling_gross": 940,
+    "sibling_ms": 180.4742019999992,
+    "sibling_sell": 1,
+    "source_auth": false,
+    "source_busy_no_get": true,
+    "source_http": 31,
+    "source_ms": [
+      16.042658000003485,
+      111.79519799999582,
+      16.8112470000068,
+      9.9409890000004,
+      19.287595999998075,
+      11.079059000010716,
+      16.248902999990378,
+      7.5510319999949616,
+      5.278470999996898,
+      5.425386999988291,
+      3.735426999995184,
+      4.616772999995078,
+      7.838597000002778,
+      4.311436999998364,
+      3.875629999996022,
+      4.805722000000401,
+      5.011657999986596,
+      6.934664999988627,
+      4.429002999998488,
+      5.455447999992202,
+      5.130331999993132,
+      3.9442059999998946,
+      3.986957999998708
+    ],
+    "source_state": "CURRENT",
+    "stale_ticket_denied": true,
+    "target_after": {
+      "attempt": [
+        "UNRESOLVED",
+        null
+      ],
+      "journal": "FAKE_ACK_LOST",
+      "reserved": [
+        2,
+        0,
+        false
+      ]
+    },
+    "target_before": {
+      "attempt": [
+        "UNRESOLVED",
+        null
+      ],
+      "journal": "POSSIBLE_SEND",
+      "reserved": [
+        2,
+        0,
+        false
+      ]
+    },
+    "target_gross": 49,
+    "target_http": 3,
+    "unknown_no_get": false,
+    "name": "actual-selected-source-marker (5, final_busy)",
+    "job": 164877254692
+  },
+  {
+    "active_candidates": 8,
+    "actual_orders": 0,
+    "coherent_link_rehash_denied": false,
+    "default_downgrade_denied": false,
+    "fake_buy": 0,
+    "historical_ack_after_correction": false,
+    "holds": 5,
+    "lower_mode_deny": true,
+    "marker_begin_ms": [
+      [
+        "initial",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        34.95328399998243
+      ],
+      [
+        "initial",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        32.39248699998143
+      ],
+      [
+        "initial",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        8.475357999998323
+      ],
+      [
+        "initial",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        5.47334499998442
+      ],
+      [
+        "initial",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        18.523940000022776
+      ],
+      [
+        "initial",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        5.77541999996356
+      ],
+      [
+        "initial",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        9.52416100000164
+      ],
+      [
+        "initial",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        5.2382669999815334
+      ],
+      [
+        "coherent",
+        "005930",
+        "MINUTE_SOURCE_MARKER_BUSY",
+        3.84550999996236
+      ],
+      [
+        "paused",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        5.205454999952508
+      ],
+      [
+        "paused",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        5.154250000032334
+      ],
+      [
+        "paused",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        4.3085930000188455
+      ],
+      [
+        "paused",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        4.493026999966787
+      ],
+      [
+        "paused",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        4.4466109999916625
+      ],
+      [
+        "paused",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        4.2099690000441115
+      ],
+      [
+        "paused",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        4.757079000000886
+      ],
+      [
+        "paused",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        4.891139999983807
+      ]
+    ],
+    "marker_complete_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        7.882797999968716
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        11.429049000014402
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        9.427708000032453
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        19.77067600000737
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        9.546005000004243
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        15.32255299997587
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        9.231013000032817
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        6.660389999979088
+      ],
+      [
+        "paused",
+        "005931",
+        true,
+        4.474594999976489
+      ],
+      [
+        "paused",
+        "005932",
+        true,
+        4.286842999988494
+      ],
+      [
+        "paused",
+        "005933",
+        true,
+        4.657317999999577
+      ],
+      [
+        "paused",
+        "005934",
+        true,
+        5.184211000027972
+      ],
+      [
+        "paused",
+        "005935",
+        true,
+        4.365007999979298
+      ],
+      [
+        "paused",
+        "005936",
+        true,
+        4.746532000012849
+      ],
+      [
+        "paused",
+        "005937",
+        true,
+        4.342742000005728
+      ],
+      [
+        "paused",
+        "005930",
+        true,
+        5.448551000029056
+      ]
+    ],
+    "marker_reading_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        32.20031000000745
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        134.50508900001523
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        40.1703590000011
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        37.33421200001885
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        27.442012999983945
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        36.070354000003135
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        37.38616200001843
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        22.84426099998882
+      ],
+      [
+        "paused",
+        "005931",
+        true,
+        15.893134999998892
+      ],
+      [
+        "paused",
+        "005932",
+        true,
+        15.898814999957267
+      ],
+      [
+        "paused",
+        "005933",
+        true,
+        17.256656000029125
+      ],
+      [
+        "paused",
+        "005934",
+        true,
+        16.98892000001706
+      ],
+      [
+        "paused",
+        "005935",
+        true,
+        16.680168999982925
+      ],
+      [
+        "paused",
+        "005936",
+        true,
+        17.391287999998895
+      ],
+      [
+        "paused",
+        "005937",
+        true,
+        17.50586899999007
+      ],
+      [
+        "paused",
+        "005930",
+        true,
+        193.9326280000273
+      ]
+    ],
+    "mode": "controls",
+    "phase_wall_ms": 692.1245429999772,
+    "postwriter_rollback": false,
+    "pre_reserve_link_rehash_denied": false,
+    "quote_wall_age_ms": null,
+    "restart_denied": true,
+    "sibling_gross": 940,
+    "sibling_ms": 126.55317799999466,
+    "sibling_sell": 1,
+    "source_auth": false,
+    "source_busy_no_get": true,
+    "source_http": 24,
+    "source_ms": [
+      12.549675999991905,
+      108.6194239999827,
+      19.18272800003251,
+      7.087602000012794,
+      7.086640000011357,
+      8.26217900004167,
+      16.45638599995891,
+      7.058155000038369
+    ],
+    "source_state": "CURRENT",
+    "stale_ticket_denied": true,
+    "target_after": {
+      "attempt": null,
+      "journal": null,
+      "reserved": null
+    },
+    "target_before": {
+      "attempt": null,
+      "journal": null,
+      "reserved": null
+    },
+    "target_gross": null,
+    "target_http": 3,
+    "unknown_no_get": false,
+    "name": "actual-selected-source-marker (5, controls)",
+    "job": 164877254703
+  },
+  {
+    "active_candidates": 8,
+    "actual_orders": 0,
+    "coherent_link_rehash_denied": false,
+    "default_downgrade_denied": false,
+    "fake_buy": 0,
+    "historical_ack_after_correction": false,
+    "holds": 5,
+    "lower_mode_deny": true,
+    "marker_begin_ms": [
+      [
+        "initial",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        42.80662899998333
+      ],
+      [
+        "initial",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        47.83606900002724
+      ],
+      [
+        "initial",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        5.519867000032264
+      ],
+      [
+        "initial",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        5.580642999973406
+      ],
+      [
+        "initial",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        6.196235000004435
+      ],
+      [
+        "initial",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        5.515782000031777
+      ],
+      [
+        "initial",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        5.611479000037889
+      ],
+      [
+        "initial",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        5.566193999982261
+      ],
+      [
+        "correction",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        6.222592000028726
+      ],
+      [
+        "correction",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        4.533785999967677
+      ],
+      [
+        "correction",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        4.325524999956087
+      ],
+      [
+        "correction",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        4.326206000030197
+      ],
+      [
+        "correction",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        4.493529999990642
+      ],
+      [
+        "correction",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        4.225947999998425
+      ],
+      [
+        "correction",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        6.350205999979153
+      ],
+      [
+        "correction",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        4.20528999995895
+      ]
+    ],
+    "marker_complete_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        8.111672000040926
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        6.747390999976233
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        6.896942000025774
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        6.282062000025235
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        7.019237000008616
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        6.124794999948335
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        6.310804999998254
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        6.198496000024534
+      ],
+      [
+        "correction",
+        "005931",
+        true,
+        4.6227110000245375
+      ],
+      [
+        "correction",
+        "005932",
+        true,
+        4.598905000023024
+      ],
+      [
+        "correction",
+        "005933",
+        true,
+        7.013339000025098
+      ],
+      [
+        "correction",
+        "005934",
+        true,
+        5.663067999989835
+      ],
+      [
+        "correction",
+        "005935",
+        true,
+        4.911029000027156
+      ],
+      [
+        "correction",
+        "005936",
+        true,
+        5.438435000030495
+      ],
+      [
+        "correction",
+        "005937",
+        true,
+        6.211379999967903
+      ]
+    ],
+    "marker_reading_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        32.53684000003432
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        61.55630399996426
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        22.22113499999523
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        23.17307100003063
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        23.34515199999032
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        22.26088799994841
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        22.413728999993054
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        22.498843000050783
+      ],
+      [
+        "correction",
+        "005931",
+        true,
+        16.353517000027296
+      ],
+      [
+        "correction",
+        "005932",
+        true,
+        16.542509000032624
+      ],
+      [
+        "correction",
+        "005933",
+        true,
+        19.410289999996166
+      ],
+      [
+        "correction",
+        "005934",
+        true,
+        17.846170000041184
+      ],
+      [
+        "correction",
+        "005935",
+        true,
+        17.004223000014917
+      ],
+      [
+        "correction",
+        "005936",
+        true,
+        17.00481400001763
+      ],
+      [
+        "correction",
+        "005937",
+        true,
+        18.401164000010795
+      ]
+    ],
+    "mode": "reserve",
+    "phase_wall_ms": 653.9636100000052,
+    "postwriter_rollback": false,
+    "pre_reserve_link_rehash_denied": false,
+    "quote_wall_age_ms": 178.79338500000586,
+    "restart_denied": true,
+    "sibling_gross": 940,
+    "sibling_ms": 168.6069549999729,
+    "sibling_sell": 1,
+    "source_auth": false,
+    "source_busy_no_get": false,
+    "source_http": 24,
+    "source_ms": [
+      12.753357000008236,
+      45.64417399996046,
+      6.529794000016409,
+      6.937149000009413,
+      6.547432999980174,
+      6.958314999963022,
+      6.4537190000351075,
+      7.047381999996105
+    ],
+    "source_state": "BLOCKED",
+    "stale_ticket_denied": true,
+    "target_after": {
+      "attempt": null,
+      "journal": null,
+      "reserved": null
+    },
+    "target_before": {
+      "attempt": null,
+      "journal": null,
+      "reserved": null
+    },
+    "target_gross": null,
+    "target_http": 3,
+    "unknown_no_get": false,
+    "name": "actual-selected-source-marker (5, reserve)",
+    "job": 164877254738
+  },
+  {
+    "active_candidates": 8,
+    "actual_orders": 0,
+    "coherent_link_rehash_denied": false,
+    "default_downgrade_denied": false,
+    "fake_buy": 1,
+    "historical_ack_after_correction": true,
+    "holds": 5,
+    "lower_mode_deny": true,
+    "marker_begin_ms": [
+      [
+        "initial",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        30.210501999988537
+      ],
+      [
+        "initial",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        38.27688700005183
+      ],
+      [
+        "initial",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        13.9604640000357
+      ],
+      [
+        "initial",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        5.283117999965725
+      ],
+      [
+        "initial",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        17.991974999972626
+      ],
+      [
+        "initial",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        4.9273429999630025
+      ],
+      [
+        "initial",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        18.83241499996302
+      ],
+      [
+        "initial",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        5.401269999993019
+      ],
+      [
+        "coherent",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        4.881754999985333
+      ],
+      [
+        "coherent",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        4.215253000040775
+      ],
+      [
+        "coherent",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        4.167375000008633
+      ],
+      [
+        "coherent",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        4.377794999982143
+      ],
+      [
+        "coherent",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        4.864009000016267
+      ],
+      [
+        "coherent",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        4.925092999997105
+      ],
+      [
+        "coherent",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        4.486270000029435
+      ],
+      [
+        "coherent",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        5.906761000005645
+      ],
+      [
+        "correction",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        6.084044999965954
+      ],
+      [
+        "correction",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        9.765479000009236
+      ],
+      [
+        "correction",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        8.851690000028611
+      ],
+      [
+        "correction",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        4.357589999983702
+      ],
+      [
+        "correction",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        4.138262999958897
+      ],
+      [
+        "correction",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        5.190830999993068
+      ],
+      [
+        "correction",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        4.031290000000354
+      ],
+      [
+        "correction",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        6.086742000036338
+      ]
+    ],
+    "marker_complete_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        7.712602999959017
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        15.787339000041811
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        9.029447999978402
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        18.88124799995694
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        9.147519999999076
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        19.446866000009777
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        7.951267000009921
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        6.788374999985081
+      ],
+      [
+        "coherent",
+        "005930",
+        true,
+        4.623912999988988
+      ],
+      [
+        "coherent",
+        "005931",
+        true,
+        4.362958000001527
+      ],
+      [
+        "coherent",
+        "005932",
+        true,
+        4.429830999981732
+      ],
+      [
+        "coherent",
+        "005933",
+        true,
+        4.836631999978636
+      ],
+      [
+        "coherent",
+        "005934",
+        true,
+        5.070640999974785
+      ],
+      [
+        "coherent",
+        "005935",
+        true,
+        5.186298000012357
+      ],
+      [
+        "coherent",
+        "005936",
+        true,
+        7.47386800003369
+      ],
+      [
+        "coherent",
+        "005937",
+        true,
+        5.335896999952183
+      ],
+      [
+        "correction",
+        "005931",
+        true,
+        9.289202999980262
+      ],
+      [
+        "correction",
+        "005932",
+        true,
+        6.322930000010274
+      ],
+      [
+        "correction",
+        "005933",
+        true,
+        5.724819000022308
+      ],
+      [
+        "correction",
+        "005934",
+        true,
+        15.339099000016176
+      ],
+      [
+        "correction",
+        "005935",
+        true,
+        6.73588799998015
+      ],
+      [
+        "correction",
+        "005936",
+        true,
+        4.43713899994691
+      ],
+      [
+        "correction",
+        "005937",
+        true,
+        7.107259000008526
+      ]
+    ],
+    "marker_reading_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        33.26053499995396
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        137.23070100002133
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        36.3736939999626
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        37.901175000001786
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        26.29212100003997
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        37.44056900001169
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        26.21856400003253
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        22.06834099996513
+      ],
+      [
+        "coherent",
+        "005930",
+        true,
+        18.122237999989466
+      ],
+      [
+        "coherent",
+        "005931",
+        true,
+        15.237227000000075
+      ],
+      [
+        "coherent",
+        "005932",
+        true,
+        15.964115999963724
+      ],
+      [
+        "coherent",
+        "005933",
+        true,
+        16.932500999985223
+      ],
+      [
+        "coherent",
+        "005934",
+        true,
+        17.248173999973915
+      ],
+      [
+        "coherent",
+        "005935",
+        true,
+        17.780026000025373
+      ],
+      [
+        "coherent",
+        "005936",
+        true,
+        19.721769000000222
+      ],
+      [
+        "coherent",
+        "005937",
+        true,
+        17.412909999961812
+      ],
+      [
+        "correction",
+        "005931",
+        true,
+        23.20227600000635
+      ],
+      [
+        "correction",
+        "005932",
+        true,
+        21.506686999998692
+      ],
+      [
+        "correction",
+        "005933",
+        true,
+        16.95545000001175
+      ],
+      [
+        "correction",
+        "005934",
+        true,
+        27.085816000010254
+      ],
+      [
+        "correction",
+        "005935",
+        true,
+        19.11358699999255
+      ],
+      [
+        "correction",
+        "005936",
+        true,
+        15.861308999944868
+      ],
+      [
+        "correction",
+        "005937",
+        true,
+        19.050934000006237
+      ]
+    ],
+    "mode": "positive",
+    "phase_wall_ms": 1109.453669000004,
+    "postwriter_rollback": false,
+    "pre_reserve_link_rehash_denied": true,
+    "quote_wall_age_ms": null,
+    "restart_denied": true,
+    "sibling_gross": 940,
+    "sibling_ms": 125.25296899997329,
+    "sibling_sell": 1,
+    "source_auth": false,
+    "source_busy_no_get": false,
+    "source_http": 32,
+    "source_ms": [
+      15.489890000026207,
+      109.53739000001406,
+      16.481547000012142,
+      9.352575000036722,
+      7.1387400000162415,
+      7.122224999989157,
+      7.500729000014417,
+      6.482395999967139,
+      5.033725000032518,
+      3.69760099999894,
+      3.7451900000178284,
+      3.900247999979456,
+      4.321151999988615,
+      4.656549999992876,
+      3.675060000034591,
+      3.9738240000133374
+    ],
+    "source_state": "BLOCKED",
+    "stale_ticket_denied": true,
+    "target_after": {
+      "attempt": [
+        "UNRESOLVED",
+        null
+      ],
+      "journal": "FAKE_ACK_LOST",
+      "reserved": [
+        2,
+        0,
+        false
+      ]
+    },
+    "target_before": {
+      "attempt": null,
+      "journal": null,
+      "reserved": null
+    },
+    "target_gross": 49,
+    "target_http": 4,
+    "unknown_no_get": false,
+    "name": "actual-selected-source-marker (5, positive)",
+    "job": 164877254742
+  },
+  {
+    "active_candidates": 8,
+    "actual_orders": 0,
+    "coherent_link_rehash_denied": false,
+    "default_downgrade_denied": false,
+    "fake_buy": 0,
+    "historical_ack_after_correction": false,
+    "holds": 5,
+    "lower_mode_deny": true,
+    "marker_begin_ms": [
+      [
+        "initial",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        36.98875499999588
+      ],
+      [
+        "initial",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        39.871190999988926
+      ],
+      [
+        "initial",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        5.654063999998016
+      ],
+      [
+        "initial",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        5.29311200000393
+      ],
+      [
+        "initial",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        6.3022030000041696
+      ],
+      [
+        "initial",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        5.098051999993913
+      ],
+      [
+        "initial",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        5.383152000007385
+      ],
+      [
+        "initial",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        5.398114000001897
+      ],
+      [
+        "coherent",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        6.726773000011121
+      ],
+      [
+        "coherent",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        5.716274999997495
+      ],
+      [
+        "coherent",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        8.897073999989402
+      ],
+      [
+        "coherent",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        12.356627000002618
+      ],
+      [
+        "coherent",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        13.425281000010614
+      ],
+      [
+        "coherent",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        7.114885000007121
+      ],
+      [
+        "coherent",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        7.383191999991823
+      ],
+      [
+        "coherent",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        14.32934800000396
+      ]
+    ],
+    "marker_complete_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        7.897326000005478
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        7.1032479999928455
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        6.8614199999927905
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        6.078662999996709
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        6.081413999993401
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        6.091763000000583
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        6.9020679999880485
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        6.367134000001329
+      ],
+      [
+        "coherent",
+        "005931",
+        true,
+        4.646737000001622
+      ],
+      [
+        "coherent",
+        "005932",
+        true,
+        4.851944000009212
+      ],
+      [
+        "coherent",
+        "005933",
+        true,
+        8.643195999994191
+      ],
+      [
+        "coherent",
+        "005930",
+        false,
+        188.86171700000887
+      ],
+      [
+        "coherent",
+        "005934",
+        true,
+        7.6673860000084915
+      ],
+      [
+        "coherent",
+        "005935",
+        true,
+        4.673037999992857
+      ],
+      [
+        "coherent",
+        "005936",
+        true,
+        12.494372999995562
+      ],
+      [
+        "coherent",
+        "005937",
+        true,
+        6.333164000011493
+      ]
+    ],
+    "marker_reading_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        27.780501000009394
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        69.69178500000339
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        19.052231000003417
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        18.919736999990278
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        19.52365399999678
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        19.710036000006426
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        19.975965999989853
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        20.49053400000389
+      ],
+      [
+        "coherent",
+        "005931",
+        true,
+        14.670261000006235
+      ],
+      [
+        "coherent",
+        "005932",
+        true,
+        14.026140000012788
+      ],
+      [
+        "coherent",
+        "005933",
+        true,
+        20.093893999998613
+      ],
+      [
+        "coherent",
+        "005930",
+        false,
+        199.45659399999727
+      ],
+      [
+        "coherent",
+        "005934",
+        true,
+        17.39664299999788
+      ],
+      [
+        "coherent",
+        "005935",
+        true,
+        14.356265999992956
+      ],
+      [
+        "coherent",
+        "005936",
+        true,
+        23.934768000003714
+      ],
+      [
+        "coherent",
+        "005937",
+        true,
+        16.227150000005963
+      ]
+    ],
+    "mode": "complete_unknown",
+    "phase_wall_ms": 500.09235599999613,
+    "postwriter_rollback": false,
+    "pre_reserve_link_rehash_denied": false,
+    "quote_wall_age_ms": null,
+    "restart_denied": true,
+    "sibling_gross": 940,
+    "sibling_ms": 134.30396200000416,
+    "sibling_sell": 1,
+    "source_auth": false,
+    "source_busy_no_get": false,
+    "source_http": 24,
+    "source_ms": [
+      11.386721000008038,
+      55.79443599999934,
+      5.591370999994183,
+      5.791450999993231,
+      6.257775000008792,
+      5.635386999998104,
+      5.649176000005696,
+      6.849818999995705,
+      3.7342189999947095,
+      4.184387999998762,
+      3.6478579999936755,
+      5.115639000010219,
+      3.7016269999980977,
+      3.996954999990976,
+      4.960279000002288,
+      3.753926000001684
+    ],
+    "source_state": "UNPROVEN",
+    "stale_ticket_denied": true,
+    "target_after": {
+      "attempt": null,
+      "journal": null,
+      "reserved": null
+    },
+    "target_before": {
+      "attempt": null,
+      "journal": null,
+      "reserved": null
+    },
+    "target_gross": null,
+    "target_http": 3,
+    "unknown_no_get": false,
+    "name": "actual-selected-source-marker (5, complete_unknown)",
+    "job": 164877254750
+  },
+  {
+    "active_candidates": 8,
+    "actual_orders": 0,
+    "coherent_link_rehash_denied": false,
+    "default_downgrade_denied": false,
+    "fake_buy": 0,
+    "historical_ack_after_correction": false,
+    "holds": 5,
+    "lower_mode_deny": true,
+    "marker_begin_ms": [
+      [
+        "initial",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        18.251185000053738
+      ],
+      [
+        "initial",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        48.707598999953916
+      ],
+      [
+        "initial",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        5.376760999979524
+      ],
+      [
+        "initial",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        4.8854799999844545
+      ],
+      [
+        "initial",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        5.765229999951771
+      ],
+      [
+        "initial",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        5.151553000018794
+      ],
+      [
+        "initial",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        4.906590000018696
+      ],
+      [
+        "initial",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        5.064401000026919
+      ],
+      [
+        "old_replay",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        4.910031999997955
+      ],
+      [
+        "old_replay",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        4.490832999977101
+      ],
+      [
+        "old_replay",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        5.018479999989722
+      ],
+      [
+        "old_replay",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        4.484104000027855
+      ],
+      [
+        "old_replay",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        14.602750999983982
+      ],
+      [
+        "old_replay",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        45.802441999967414
+      ],
+      [
+        "old_replay",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        45.54238600002236
+      ],
+      [
+        "old_replay",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        42.99652200000992
+      ]
+    ],
+    "marker_complete_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        12.719375000017408
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        8.256660000029115
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        6.1363070000197695
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        6.603707000010672
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        6.428648999985853
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        6.611646000010296
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        6.128778999993756
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        6.1471330000131275
+      ],
+      [
+        "old_replay",
+        "005931",
+        true,
+        7.0498790000215195
+      ],
+      [
+        "old_replay",
+        "005932",
+        true,
+        5.484631999991052
+      ],
+      [
+        "old_replay",
+        "005933",
+        true,
+        11.864005999996152
+      ],
+      [
+        "old_replay",
+        "005934",
+        true,
+        47.491201000013916
+      ],
+      [
+        "old_replay",
+        "005935",
+        true,
+        30.47021899999436
+      ],
+      [
+        "old_replay",
+        "005936",
+        true,
+        31.570049000038125
+      ],
+      [
+        "old_replay",
+        "005937",
+        true,
+        23.161090000030526
+      ]
+    ],
+    "marker_reading_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        43.00276899999744
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        54.6661910000239
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        20.911578000038844
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        21.733686999994006
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        22.297390000005635
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        22.45169299999361
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        21.882699999991928
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        20.73583899999676
+      ],
+      [
+        "old_replay",
+        "005931",
+        true,
+        24.14635000002363
+      ],
+      [
+        "old_replay",
+        "005932",
+        true,
+        18.92405400002417
+      ],
+      [
+        "old_replay",
+        "005933",
+        true,
+        24.810451999996985
+      ],
+      [
+        "old_replay",
+        "005934",
+        true,
+        62.60009200002514
+      ],
+      [
+        "old_replay",
+        "005935",
+        true,
+        45.50235800002156
+      ],
+      [
+        "old_replay",
+        "005936",
+        true,
+        46.10917200000131
+      ],
+      [
+        "old_replay",
+        "005937",
+        true,
+        48.466522000012446
+      ]
+    ],
+    "mode": "old_replay",
+    "phase_wall_ms": 696.3711779999926,
+    "postwriter_rollback": false,
+    "pre_reserve_link_rehash_denied": false,
+    "quote_wall_age_ms": null,
+    "restart_denied": true,
+    "sibling_gross": 940,
+    "sibling_ms": 250.68495399995072,
+    "sibling_sell": 1,
+    "source_auth": false,
+    "source_busy_no_get": false,
+    "source_http": 23,
+    "source_ms": [
+      14.55535399998098,
+      38.07287500001166,
+      6.598160000010012,
+      6.427273000042533,
+      7.154482999965239,
+      6.373011999983191,
+      6.469842000001336,
+      6.366681000031349
+    ],
+    "source_state": "UNPROVEN",
+    "stale_ticket_denied": true,
+    "target_after": {
+      "attempt": null,
+      "journal": null,
+      "reserved": null
+    },
+    "target_before": {
+      "attempt": null,
+      "journal": null,
+      "reserved": null
+    },
+    "target_gross": null,
+    "target_http": 2,
+    "unknown_no_get": false,
+    "name": "actual-selected-source-marker (5, old_replay)",
+    "job": 164877254754
+  },
+  {
+    "active_candidates": 8,
+    "actual_orders": 0,
+    "coherent_link_rehash_denied": false,
+    "default_downgrade_denied": false,
+    "fake_buy": 0,
+    "historical_ack_after_correction": false,
+    "holds": 5,
+    "lower_mode_deny": true,
+    "marker_begin_ms": [
+      [
+        "initial",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        18.705988999997203
+      ],
+      [
+        "initial",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        25.980821999993964
+      ],
+      [
+        "initial",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        4.094135000002552
+      ],
+      [
+        "initial",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        4.674554000004605
+      ],
+      [
+        "initial",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        4.0764099999961445
+      ],
+      [
+        "initial",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        3.6394570000055637
+      ],
+      [
+        "initial",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        3.291496999992205
+      ],
+      [
+        "initial",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        3.6152519999888
+      ],
+      [
+        "omitted_page",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        4.941518000009637
+      ],
+      [
+        "omitted_page",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        5.918715000007069
+      ],
+      [
+        "omitted_page",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        3.587382999995725
+      ],
+      [
+        "omitted_page",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        8.995306000002756
+      ],
+      [
+        "omitted_page",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        3.263724999996498
+      ],
+      [
+        "omitted_page",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        3.946256999995512
+      ],
+      [
+        "omitted_page",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        4.20910399999741
+      ],
+      [
+        "omitted_page",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        7.454135999992673
+      ]
+    ],
+    "marker_complete_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        5.7939729999958445
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        5.0180449999999155
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        4.123914000004447
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        5.280967999993891
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        3.942133999998987
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        4.273076000004039
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        3.956531000000041
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        4.065899000011086
+      ],
+      [
+        "omitted_page",
+        "005931",
+        true,
+        4.372588999999039
+      ],
+      [
+        "omitted_page",
+        "005932",
+        true,
+        5.175633999996876
+      ],
+      [
+        "omitted_page",
+        "005933",
+        true,
+        3.350689000001239
+      ],
+      [
+        "omitted_page",
+        "005934",
+        true,
+        3.8164780000045084
+      ],
+      [
+        "omitted_page",
+        "005935",
+        true,
+        6.6503890000007
+      ],
+      [
+        "omitted_page",
+        "005936",
+        true,
+        7.526823000006289
+      ],
+      [
+        "omitted_page",
+        "005937",
+        true,
+        6.071063000007371
+      ]
+    ],
+    "marker_reading_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        21.17334800000492
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        52.67531200000519
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        14.054759000003969
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        15.069697999990694
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        12.614315999996961
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        13.67433699999765
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        13.262186000005727
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        12.854459000010365
+      ],
+      [
+        "omitted_page",
+        "005931",
+        true,
+        12.116823999988924
+      ],
+      [
+        "omitted_page",
+        "005932",
+        true,
+        12.28193400000066
+      ],
+      [
+        "omitted_page",
+        "005933",
+        true,
+        11.697014000006334
+      ],
+      [
+        "omitted_page",
+        "005934",
+        true,
+        10.284702000006973
+      ],
+      [
+        "omitted_page",
+        "005935",
+        true,
+        13.107236999999827
+      ],
+      [
+        "omitted_page",
+        "005936",
+        true,
+        15.816234000013196
+      ],
+      [
+        "omitted_page",
+        "005937",
+        true,
+        13.091713000008554
+      ]
+    ],
+    "mode": "omitted_page",
+    "phase_wall_ms": 436.95294399999796,
+    "postwriter_rollback": false,
+    "pre_reserve_link_rehash_denied": false,
+    "quote_wall_age_ms": null,
+    "restart_denied": true,
+    "sibling_gross": 940,
+    "sibling_ms": 159.029732999997,
+    "sibling_sell": 1,
+    "source_auth": false,
+    "source_busy_no_get": false,
+    "source_http": 25,
+    "source_ms": [
+      9.475929999993582,
+      41.83165700000302,
+      4.793483999989689,
+      4.534739999996873,
+      3.8350060000027497,
+      4.490067999995517,
+      3.9701079999900912,
+      3.709215000000654
+    ],
+    "source_state": "BLOCKED",
+    "stale_ticket_denied": true,
+    "target_after": {
+      "attempt": null,
+      "journal": null,
+      "reserved": null
+    },
+    "target_before": {
+      "attempt": null,
+      "journal": null,
+      "reserved": null
+    },
+    "target_gross": null,
+    "target_http": 4,
+    "unknown_no_get": false,
+    "name": "actual-selected-source-marker (5, omitted_page)",
+    "job": 164877254444
+  },
+  {
+    "active_candidates": 8,
+    "actual_orders": 0,
+    "coherent_link_rehash_denied": false,
+    "default_downgrade_denied": false,
+    "fake_buy": 0,
+    "historical_ack_after_correction": false,
+    "holds": 15,
+    "lower_mode_deny": true,
+    "marker_begin_ms": [
+      [
+        "initial",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        23.644650999983696
+      ],
+      [
+        "initial",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        27.86627400001862
+      ],
+      [
+        "initial",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        4.552160000002914
+      ],
+      [
+        "initial",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        4.203854999957457
+      ],
+      [
+        "initial",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        4.437733999964166
+      ],
+      [
+        "initial",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        3.474102000041057
+      ],
+      [
+        "initial",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        3.946057000007386
+      ],
+      [
+        "initial",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        3.336016999980984
+      ],
+      [
+        "correction",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        3.819883000005575
+      ],
+      [
+        "correction",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        3.262264999989384
+      ],
+      [
+        "correction",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        3.911869999967621
+      ],
+      [
+        "correction",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        4.3702799999891795
+      ],
+      [
+        "correction",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        3.2643749999579086
+      ],
+      [
+        "correction",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        4.7766000000137865
+      ],
+      [
+        "correction",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        5.5096259999913855
+      ],
+      [
+        "correction",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        4.64231099999779
+      ]
+    ],
+    "marker_complete_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        5.137566999962928
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        3.7764419999462007
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        3.9409240000054524
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        4.19704700004786
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        3.9376310000420744
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        3.714075999994293
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        4.9873149999939415
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        4.628692000039791
+      ],
+      [
+        "correction",
+        "005931",
+        true,
+        3.5160589999918557
+      ],
+      [
+        "correction",
+        "005932",
+        true,
+        3.3940760000064074
+      ],
+      [
+        "correction",
+        "005933",
+        true,
+        3.0660150000016984
+      ],
+      [
+        "correction",
+        "005934",
+        true,
+        5.052207000005637
+      ],
+      [
+        "correction",
+        "005935",
+        true,
+        4.936251000003722
+      ],
+      [
+        "correction",
+        "005936",
+        true,
+        3.1400309999867204
+      ],
+      [
+        "correction",
+        "005937",
+        true,
+        3.3474859999955697
+      ]
+    ],
+    "marker_reading_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        16.391194999982872
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        53.55114899998625
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        13.231511000014962
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        13.129769000045144
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        12.878394000040316
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        13.51833599994734
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        14.872547999971175
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        13.724732000014228
+      ],
+      [
+        "correction",
+        "005931",
+        true,
+        10.768562999999176
+      ],
+      [
+        "correction",
+        "005932",
+        true,
+        10.305598999991616
+      ],
+      [
+        "correction",
+        "005933",
+        true,
+        9.6949020000352
+      ],
+      [
+        "correction",
+        "005934",
+        true,
+        11.82344300002569
+      ],
+      [
+        "correction",
+        "005935",
+        true,
+        14.028932999963217
+      ],
+      [
+        "correction",
+        "005936",
+        true,
+        11.430171000029077
+      ],
+      [
+        "correction",
+        "005937",
+        true,
+        11.598110000022643
+      ]
+    ],
+    "mode": "reserve",
+    "phase_wall_ms": 639.7279830000002,
+    "postwriter_rollback": false,
+    "pre_reserve_link_rehash_denied": false,
+    "quote_wall_age_ms": 175.81661399998438,
+    "restart_denied": true,
+    "sibling_gross": 940,
+    "sibling_ms": 145.45750600001384,
+    "sibling_sell": 1,
+    "source_auth": false,
+    "source_busy_no_get": false,
+    "source_http": 24,
+    "source_ms": [
+      5.563987000016368,
+      45.060594999995374,
+      4.15990999999849,
+      4.0476640000406405,
+      3.978799000037725,
+      4.496931999995013,
+      4.221142999995209,
+      4.059700000027533
+    ],
+    "source_state": "BLOCKED",
+    "stale_ticket_denied": true,
+    "target_after": {
+      "attempt": null,
+      "journal": null,
+      "reserved": null
+    },
+    "target_before": {
+      "attempt": null,
+      "journal": null,
+      "reserved": null
+    },
+    "target_gross": null,
+    "target_http": 3,
+    "unknown_no_get": false,
+    "name": "actual-selected-source-marker (15, reserve)",
+    "job": 164877254655
+  },
+  {
+    "active_candidates": 8,
+    "actual_orders": 0,
+    "coherent_link_rehash_denied": false,
+    "default_downgrade_denied": false,
+    "fake_buy": 0,
+    "historical_ack_after_correction": false,
+    "holds": 5,
+    "lower_mode_deny": true,
+    "marker_begin_ms": [
+      [
+        "initial",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        28.666926999989073
+      ],
+      [
+        "initial",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        23.674451000005092
+      ],
+      [
+        "initial",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        4.290429999997514
+      ],
+      [
+        "initial",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        5.606611999994016
+      ],
+      [
+        "initial",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        4.799060999999938
+      ],
+      [
+        "initial",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        5.307100999999648
+      ],
+      [
+        "initial",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        4.825509999989208
+      ],
+      [
+        "initial",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        52.966200000000185
+      ],
+      [
+        "coherent",
+        "005930",
+        "MINUTE_SOURCE_MARKER_UNPROVEN",
+        4.753374000003419
+      ],
+      [
+        "coherent",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        4.030137000000877
+      ],
+      [
+        "coherent",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        4.249740999995311
+      ],
+      [
+        "coherent",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        7.9488889999908
+      ],
+      [
+        "coherent",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        10.315228999999704
+      ],
+      [
+        "coherent",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        13.588159000008204
+      ],
+      [
+        "coherent",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        5.527434999990533
+      ],
+      [
+        "coherent",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        22.89742400000705
+      ]
+    ],
+    "marker_complete_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        8.255770999994638
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        5.576306999998337
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        5.106183999998848
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        6.233177000012802
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        5.871161999991159
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        6.0499070000048505
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        6.280357000008507
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        6.563013000004503
+      ],
+      [
+        "coherent",
+        "005931",
+        true,
+        4.538787000001321
+      ],
+      [
+        "coherent",
+        "005932",
+        true,
+        8.995882999997207
+      ],
+      [
+        "coherent",
+        "005933",
+        true,
+        4.369998000001374
+      ],
+      [
+        "coherent",
+        "005934",
+        true,
+        15.773873999989974
+      ],
+      [
+        "coherent",
+        "005935",
+        true,
+        10.874164000000519
+      ],
+      [
+        "coherent",
+        "005936",
+        true,
+        24.345590999999445
+      ],
+      [
+        "coherent",
+        "005937",
+        true,
+        5.607072999993079
+      ]
+    ],
+    "marker_reading_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        24.83083699999611
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        82.90996000000916
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        16.49704100000804
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        17.736660000011284
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        17.176942999995504
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        16.92565300000126
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        16.865274000011254
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        18.453906999994274
+      ],
+      [
+        "coherent",
+        "005931",
+        true,
+        11.923563000010517
+      ],
+      [
+        "coherent",
+        "005932",
+        true,
+        16.462980000000016
+      ],
+      [
+        "coherent",
+        "005933",
+        true,
+        12.727198000007434
+      ],
+      [
+        "coherent",
+        "005934",
+        true,
+        29.8155520000023
+      ],
+      [
+        "coherent",
+        "005935",
+        true,
+        19.71384599998771
+      ],
+      [
+        "coherent",
+        "005936",
+        true,
+        35.24487200000692
+      ],
+      [
+        "coherent",
+        "005937",
+        true,
+        19.784400999995455
+      ]
+    ],
+    "mode": "unknown",
+    "phase_wall_ms": 431.4057600000041,
+    "postwriter_rollback": false,
+    "pre_reserve_link_rehash_denied": false,
+    "quote_wall_age_ms": null,
+    "restart_denied": true,
+    "sibling_gross": 940,
+    "sibling_ms": 211.3496779999906,
+    "sibling_sell": 1,
+    "source_auth": false,
+    "source_busy_no_get": false,
+    "source_http": 23,
+    "source_ms": [
+      9.56672499999911,
+      71.5929229999972,
+      5.034518000002208,
+      5.643005999999673,
+      5.220523000005528,
+      4.888472999994065,
+      4.869765000009352,
+      6.083376000006524,
+      2.9944580000034193,
+      3.1092469999975947,
+      3.1131629999947563,
+      9.168708000004244,
+      4.030536999991341,
+      5.213300999997728,
+      9.536080000003722
+    ],
+    "source_state": "READING",
+    "stale_ticket_denied": true,
+    "target_after": {
+      "attempt": null,
+      "journal": null,
+      "reserved": null
+    },
+    "target_before": {
+      "attempt": null,
+      "journal": null,
+      "reserved": null
+    },
+    "target_gross": null,
+    "target_http": 2,
+    "unknown_no_get": true,
+    "name": "actual-selected-source-marker (5, unknown)",
+    "job": 164877254711
+  },
+  {
+    "active_candidates": 8,
+    "actual_orders": 0,
+    "coherent_link_rehash_denied": true,
+    "default_downgrade_denied": true,
+    "fake_buy": 0,
+    "historical_ack_after_correction": false,
+    "holds": 10,
+    "lower_mode_deny": true,
+    "marker_begin_ms": [
+      [
+        "initial",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        35.773851000001855
+      ],
+      [
+        "initial",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        36.56607099999576
+      ],
+      [
+        "initial",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        5.978959999993094
+      ],
+      [
+        "initial",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        4.843205000000239
+      ],
+      [
+        "initial",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        5.534850000003644
+      ],
+      [
+        "initial",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        5.133670999995843
+      ],
+      [
+        "initial",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        4.468099000007442
+      ],
+      [
+        "initial",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        5.344849000010754
+      ],
+      [
+        "correction",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        4.041196000002856
+      ],
+      [
+        "correction",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        3.6940500000071097
+      ],
+      [
+        "correction",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        4.248582000002443
+      ],
+      [
+        "correction",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        4.027715999995962
+      ],
+      [
+        "correction",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        5.754717999991499
+      ],
+      [
+        "correction",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        16.56504399998937
+      ],
+      [
+        "correction",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        4.326328999994189
+      ],
+      [
+        "correction",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        4.3923559999967665
+      ]
+    ],
+    "marker_complete_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        7.955691999995906
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        6.575785999999084
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        5.244630999996502
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        5.225242000008734
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        5.153825000007828
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        5.649751999996511
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        6.0171169999989615
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        5.758993000000601
+      ],
+      [
+        "correction",
+        "005931",
+        true,
+        3.7180449999993925
+      ],
+      [
+        "correction",
+        "005932",
+        true,
+        4.584510999990243
+      ],
+      [
+        "correction",
+        "005933",
+        true,
+        4.490746999991302
+      ],
+      [
+        "correction",
+        "005934",
+        true,
+        4.412424999998166
+      ],
+      [
+        "correction",
+        "005935",
+        true,
+        3.952944000005232
+      ],
+      [
+        "correction",
+        "005936",
+        true,
+        5.488241999998422
+      ],
+      [
+        "correction",
+        "005937",
+        true,
+        5.080147000001034
+      ]
+    ],
+    "marker_reading_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        22.386639999993463
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        66.38492700000143
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        17.085375999997154
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        15.709964999999215
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        17.071345000005067
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        16.122156999998083
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        16.576059999991344
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        16.56417299999191
+      ],
+      [
+        "correction",
+        "005931",
+        true,
+        11.100506999994764
+      ],
+      [
+        "correction",
+        "005932",
+        true,
+        11.957568999989121
+      ],
+      [
+        "correction",
+        "005933",
+        true,
+        13.039262999996026
+      ],
+      [
+        "correction",
+        "005934",
+        true,
+        11.747967000005133
+      ],
+      [
+        "correction",
+        "005935",
+        true,
+        11.665290000010486
+      ],
+      [
+        "correction",
+        "005936",
+        true,
+        13.070158999994419
+      ],
+      [
+        "correction",
+        "005937",
+        true,
+        15.308090000004881
+      ]
+    ],
+    "mode": "arm",
+    "phase_wall_ms": 736.9042729999933,
+    "postwriter_rollback": false,
+    "pre_reserve_link_rehash_denied": false,
+    "quote_wall_age_ms": 452.0353620000037,
+    "restart_denied": true,
+    "sibling_gross": 940,
+    "sibling_ms": 105.822972999988,
+    "sibling_sell": 1,
+    "source_auth": false,
+    "source_busy_no_get": false,
+    "source_http": 24,
+    "source_ms": [
+      8.517194999996036,
+      54.23973999999987,
+      5.605400000007421,
+      5.035179000003609,
+      5.021380000002296,
+      5.064482999998177,
+      4.916102999999339,
+      5.132318999997665
+    ],
+    "source_state": "BLOCKED",
+    "stale_ticket_denied": true,
+    "target_after": {
+      "attempt": [
+        "CREATED",
+        null
+      ],
+      "journal": null,
+      "reserved": [
+        2,
+        0,
+        false
+      ]
+    },
+    "target_before": {
+      "attempt": [
+        "CREATED",
+        null
+      ],
+      "journal": null,
+      "reserved": [
+        2,
+        0,
+        false
+      ]
+    },
+    "target_gross": null,
+    "target_http": 3,
+    "unknown_no_get": false,
+    "name": "actual-selected-source-marker (10, arm)",
+    "job": 164877254762
+  },
+  {
+    "active_candidates": 8,
+    "actual_orders": 0,
+    "coherent_link_rehash_denied": true,
+    "default_downgrade_denied": true,
+    "fake_buy": 0,
+    "historical_ack_after_correction": false,
+    "holds": 15,
+    "lower_mode_deny": true,
+    "marker_begin_ms": [
+      [
+        "initial",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        27.18640000000505
+      ],
+      [
+        "initial",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        29.85456000000397
+      ],
+      [
+        "initial",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        3.788093999986586
+      ],
+      [
+        "initial",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        4.927997999999434
+      ],
+      [
+        "initial",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        4.7907770000108485
+      ],
+      [
+        "initial",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        3.9025720000012143
+      ],
+      [
+        "initial",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        3.6845810000016854
+      ],
+      [
+        "initial",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        4.235496999996258
+      ],
+      [
+        "correction",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        9.226330999993593
+      ],
+      [
+        "correction",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        90.04340100000263
+      ],
+      [
+        "correction",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        42.924469999988446
+      ],
+      [
+        "correction",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        3.766768000005527
+      ],
+      [
+        "correction",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        12.899079999996843
+      ],
+      [
+        "correction",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        90.82006200000592
+      ],
+      [
+        "correction",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        91.5344620000127
+      ],
+      [
+        "correction",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        10.226009999996677
+      ]
+    ],
+    "marker_complete_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        7.503240999994887
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        4.89405900000861
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        4.551885000012135
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        5.110786000003031
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        5.013629000004016
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        5.179566999998997
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        10.981048999994414
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        5.279803999997057
+      ],
+      [
+        "correction",
+        "005931",
+        true,
+        9.409083999997847
+      ],
+      [
+        "correction",
+        "005932",
+        true,
+        3.9842609999993783
+      ],
+      [
+        "correction",
+        "005933",
+        true,
+        18.120394000007423
+      ],
+      [
+        "correction",
+        "005934",
+        true,
+        7.03060099999675
+      ],
+      [
+        "correction",
+        "005935",
+        true,
+        10.77048899999511
+      ],
+      [
+        "correction",
+        "005936",
+        true,
+        5.143164000003253
+      ],
+      [
+        "correction",
+        "005937",
+        true,
+        4.197364999996012
+      ]
+    ],
+    "marker_reading_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        27.233138999989137
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        66.70398100000341
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        15.033085000013102
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        15.701470999999856
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        15.452539999998294
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        15.15840300000093
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        21.200222999993912
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        15.985507999999982
+      ],
+      [
+        "correction",
+        "005931",
+        true,
+        17.367172999996683
+      ],
+      [
+        "correction",
+        "005932",
+        true,
+        17.340033000010635
+      ],
+      [
+        "correction",
+        "005933",
+        true,
+        27.634607999999616
+      ],
+      [
+        "correction",
+        "005934",
+        true,
+        17.6575689999936
+      ],
+      [
+        "correction",
+        "005935",
+        true,
+        18.55538299999182
+      ],
+      [
+        "correction",
+        "005936",
+        true,
+        18.25332899998955
+      ],
+      [
+        "correction",
+        "005937",
+        true,
+        11.505298000002995
+      ]
+    ],
+    "mode": "arm",
+    "phase_wall_ms": 891.174527000004,
+    "postwriter_rollback": false,
+    "pre_reserve_link_rehash_denied": false,
+    "quote_wall_age_ms": 656.2840059999928,
+    "restart_denied": true,
+    "sibling_gross": 940,
+    "sibling_ms": 107.9482700000085,
+    "sibling_sell": 1,
+    "source_auth": false,
+    "source_busy_no_get": false,
+    "source_http": 24,
+    "source_ms": [
+      13.663989000008314,
+      56.49748000000443,
+      4.651901999991992,
+      4.937101000010102,
+      4.987104000008458,
+      4.759118999999146,
+      4.684676000010768,
+      5.43409099999792
+    ],
+    "source_state": "BLOCKED",
+    "stale_ticket_denied": true,
+    "target_after": {
+      "attempt": [
+        "CREATED",
+        null
+      ],
+      "journal": null,
+      "reserved": [
+        2,
+        0,
+        false
+      ]
+    },
+    "target_before": {
+      "attempt": [
+        "CREATED",
+        null
+      ],
+      "journal": null,
+      "reserved": [
+        2,
+        0,
+        false
+      ]
+    },
+    "target_gross": null,
+    "target_http": 3,
+    "unknown_no_get": false,
+    "name": "actual-selected-source-marker (15, arm)",
+    "job": 164877254649
+  },
+  {
+    "active_candidates": 8,
+    "actual_orders": 0,
+    "coherent_link_rehash_denied": false,
+    "default_downgrade_denied": false,
+    "fake_buy": 1,
+    "historical_ack_after_correction": true,
+    "holds": 10,
+    "lower_mode_deny": true,
+    "marker_begin_ms": [
+      [
+        "initial",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        27.230521999996427
+      ],
+      [
+        "initial",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        25.431776000004902
+      ],
+      [
+        "initial",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        6.603441999999404
+      ],
+      [
+        "initial",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        6.133316000003219
+      ],
+      [
+        "initial",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        9.783169999991514
+      ],
+      [
+        "initial",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        6.862095000002455
+      ],
+      [
+        "initial",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        5.765676999999414
+      ],
+      [
+        "initial",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        5.395724999999629
+      ],
+      [
+        "coherent",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        6.360185000005458
+      ],
+      [
+        "coherent",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        4.112149000008003
+      ],
+      [
+        "coherent",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        4.886325000001079
+      ],
+      [
+        "coherent",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        3.747293999992962
+      ],
+      [
+        "coherent",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        4.056344999995076
+      ],
+      [
+        "coherent",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        3.6978010000012773
+      ],
+      [
+        "coherent",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        4.363574999999287
+      ],
+      [
+        "coherent",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        3.6168489999965914
+      ],
+      [
+        "correction",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        4.5196280000112665
+      ],
+      [
+        "correction",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        3.809517000007645
+      ],
+      [
+        "correction",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        6.84608000000253
+      ],
+      [
+        "correction",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        5.331124000008458
+      ],
+      [
+        "correction",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        5.254144000005567
+      ],
+      [
+        "correction",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        4.721279000008849
+      ],
+      [
+        "correction",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        5.128120000009062
+      ],
+      [
+        "correction",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        5.467902000006575
+      ]
+    ],
+    "marker_complete_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        8.676483000002122
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        8.194489000004523
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        9.390933999995354
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        17.543875000001208
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        12.03114099999425
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        8.209515999993755
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        8.71999800000367
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        5.570695999992381
+      ],
+      [
+        "coherent",
+        "005930",
+        true,
+        5.609193999987383
+      ],
+      [
+        "coherent",
+        "005931",
+        true,
+        4.650423000001069
+      ],
+      [
+        "coherent",
+        "005932",
+        true,
+        4.382191000004809
+      ],
+      [
+        "coherent",
+        "005933",
+        true,
+        4.928527999993548
+      ],
+      [
+        "coherent",
+        "005934",
+        true,
+        4.975568000006092
+      ],
+      [
+        "coherent",
+        "005935",
+        true,
+        5.1288859999942815
+      ],
+      [
+        "coherent",
+        "005936",
+        true,
+        4.47378899998796
+      ],
+      [
+        "coherent",
+        "005937",
+        true,
+        5.3299970000040275
+      ],
+      [
+        "correction",
+        "005931",
+        true,
+        7.034391999994227
+      ],
+      [
+        "correction",
+        "005932",
+        true,
+        7.059398999999189
+      ],
+      [
+        "correction",
+        "005933",
+        true,
+        12.025828000005845
+      ],
+      [
+        "correction",
+        "005934",
+        true,
+        4.229394000006437
+      ],
+      [
+        "correction",
+        "005935",
+        true,
+        5.968350000003397
+      ],
+      [
+        "correction",
+        "005936",
+        true,
+        10.342289999996979
+      ],
+      [
+        "correction",
+        "005937",
+        true,
+        7.798281000006568
+      ]
+    ],
+    "marker_reading_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        27.883957000000237
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        26.20793100000185
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        128.77586499999438
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        33.83225199999629
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        28.8572959999982
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        27.142224999991527
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        27.228078000007372
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        16.137374999999565
+      ],
+      [
+        "coherent",
+        "005930",
+        true,
+        13.251001999989853
+      ],
+      [
+        "coherent",
+        "005931",
+        true,
+        11.68629599999349
+      ],
+      [
+        "coherent",
+        "005932",
+        true,
+        12.070299000001228
+      ],
+      [
+        "coherent",
+        "005933",
+        true,
+        11.721778999998378
+      ],
+      [
+        "coherent",
+        "005934",
+        true,
+        11.777703000007023
+      ],
+      [
+        "coherent",
+        "005935",
+        true,
+        12.190172999993365
+      ],
+      [
+        "coherent",
+        "005936",
+        true,
+        12.265039999988403
+      ],
+      [
+        "coherent",
+        "005937",
+        true,
+        13.6374440000111
+      ],
+      [
+        "correction",
+        "005931",
+        true,
+        14.163253999996073
+      ],
+      [
+        "correction",
+        "005932",
+        true,
+        14.435289999994438
+      ],
+      [
+        "correction",
+        "005933",
+        true,
+        19.159286999993697
+      ],
+      [
+        "correction",
+        "005934",
+        true,
+        12.01340400000106
+      ],
+      [
+        "correction",
+        "005935",
+        true,
+        13.074457999991296
+      ],
+      [
+        "correction",
+        "005936",
+        true,
+        17.697029999993674
+      ],
+      [
+        "correction",
+        "005937",
+        true,
+        14.898141000003307
+      ]
+    ],
+    "mode": "positive",
+    "phase_wall_ms": 1000.1056939999984,
+    "postwriter_rollback": false,
+    "pre_reserve_link_rehash_denied": true,
+    "quote_wall_age_ms": null,
+    "restart_denied": true,
+    "sibling_gross": 940,
+    "sibling_ms": 128.6613850000009,
+    "sibling_sell": 1,
+    "source_auth": false,
+    "source_busy_no_get": false,
+    "source_http": 32,
+    "source_ms": [
+      12.881871000004708,
+      7.383187000002067,
+      113.41661100000522,
+      8.144298000004824,
+      11.16695599999673,
+      8.29738200000918,
+      12.693803999994202,
+      5.525589000001219,
+      3.7792720000027202,
+      3.08768899999734,
+      3.9177290000083076,
+      3.0056570000027705,
+      2.980730000004428,
+      3.2358770000087134,
+      3.859852999994473,
+      4.314034999993055
+    ],
+    "source_state": "BLOCKED",
+    "stale_ticket_denied": true,
+    "target_after": {
+      "attempt": [
+        "UNRESOLVED",
+        null
+      ],
+      "journal": "FAKE_ACK_LOST",
+      "reserved": [
+        2,
+        0,
+        false
+      ]
+    },
+    "target_before": {
+      "attempt": null,
+      "journal": null,
+      "reserved": null
+    },
+    "target_gross": 49,
+    "target_http": 4,
+    "unknown_no_get": false,
+    "name": "actual-selected-source-marker (10, positive)",
+    "job": 164877254708
+  },
+  {
+    "active_candidates": 8,
+    "actual_orders": 0,
+    "coherent_link_rehash_denied": false,
+    "default_downgrade_denied": false,
+    "fake_buy": 1,
+    "historical_ack_after_correction": true,
+    "holds": 15,
+    "lower_mode_deny": true,
+    "marker_begin_ms": [
+      [
+        "initial",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        38.6259900000141
+      ],
+      [
+        "initial",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        48.24545600001784
+      ],
+      [
+        "initial",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        5.3970310000295285
+      ],
+      [
+        "initial",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        5.485297999996419
+      ],
+      [
+        "initial",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        5.347567000001163
+      ],
+      [
+        "initial",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        5.526787000007971
+      ],
+      [
+        "initial",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        4.9545640000019375
+      ],
+      [
+        "initial",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        5.220285000007152
+      ],
+      [
+        "coherent",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        6.7527429999927335
+      ],
+      [
+        "coherent",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        15.570835000005445
+      ],
+      [
+        "coherent",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        4.940899000018817
+      ],
+      [
+        "coherent",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        10.979230999964784
+      ],
+      [
+        "coherent",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        4.204944999969484
+      ],
+      [
+        "coherent",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        10.859931000027245
+      ],
+      [
+        "coherent",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        6.072181999968507
+      ],
+      [
+        "coherent",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        12.413966999986314
+      ],
+      [
+        "correction",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        4.717550999998821
+      ],
+      [
+        "correction",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        5.811520000008841
+      ],
+      [
+        "correction",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        5.6197299999780626
+      ],
+      [
+        "correction",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        5.572365999967133
+      ],
+      [
+        "correction",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        7.066275999989102
+      ],
+      [
+        "correction",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        8.556256000019857
+      ],
+      [
+        "correction",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        6.345174000045972
+      ],
+      [
+        "correction",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        7.1739080000270405
+      ]
+    ],
+    "marker_complete_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        7.58228400002281
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        6.074361999992561
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        5.821951000029912
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        7.497174999969047
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        5.960098999992169
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        6.428981999988537
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        6.355805999987751
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        6.697540999994089
+      ],
+      [
+        "coherent",
+        "005930",
+        true,
+        12.129313999992064
+      ],
+      [
+        "coherent",
+        "005931",
+        true,
+        6.2995559999876605
+      ],
+      [
+        "coherent",
+        "005932",
+        true,
+        11.721713999975236
+      ],
+      [
+        "coherent",
+        "005933",
+        true,
+        4.428742999948554
+      ],
+      [
+        "coherent",
+        "005934",
+        true,
+        14.705285000047752
+      ],
+      [
+        "coherent",
+        "005935",
+        true,
+        4.701484000008804
+      ],
+      [
+        "coherent",
+        "005936",
+        true,
+        10.66402700001845
+      ],
+      [
+        "coherent",
+        "005937",
+        true,
+        5.7316249999530555
+      ],
+      [
+        "correction",
+        "005931",
+        true,
+        5.455916000016714
+      ],
+      [
+        "correction",
+        "005932",
+        true,
+        11.575450000009369
+      ],
+      [
+        "correction",
+        "005933",
+        true,
+        5.075853000050756
+      ],
+      [
+        "correction",
+        "005934",
+        true,
+        12.669939000033992
+      ],
+      [
+        "correction",
+        "005935",
+        true,
+        5.344471999990219
+      ],
+      [
+        "correction",
+        "005936",
+        true,
+        6.844871999987845
+      ],
+      [
+        "correction",
+        "005937",
+        true,
+        14.131179999992582
+      ]
+    ],
+    "marker_reading_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        25.011382000002413
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        64.91183200000705
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        17.31047399999852
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        18.940340999961336
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        18.050103999996736
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        17.59928100000252
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        17.071655999984614
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        17.103894000001674
+      ],
+      [
+        "coherent",
+        "005930",
+        true,
+        23.863342999959514
+      ],
+      [
+        "coherent",
+        "005931",
+        true,
+        13.986907000003157
+      ],
+      [
+        "coherent",
+        "005932",
+        true,
+        20.888224999964677
+      ],
+      [
+        "coherent",
+        "005933",
+        true,
+        13.017247999982828
+      ],
+      [
+        "coherent",
+        "005934",
+        true,
+        22.848810000027697
+      ],
+      [
+        "coherent",
+        "005935",
+        true,
+        14.471904000004088
+      ],
+      [
+        "coherent",
+        "005936",
+        true,
+        19.44606400002158
+      ],
+      [
+        "coherent",
+        "005937",
+        true,
+        13.452456999971218
+      ],
+      [
+        "correction",
+        "005931",
+        true,
+        13.157838999973137
+      ],
+      [
+        "correction",
+        "005932",
+        true,
+        20.48757700003989
+      ],
+      [
+        "correction",
+        "005933",
+        true,
+        19.82219400002805
+      ],
+      [
+        "correction",
+        "005934",
+        true,
+        22.49199700003146
+      ],
+      [
+        "correction",
+        "005935",
+        true,
+        22.196000999997523
+      ],
+      [
+        "correction",
+        "005936",
+        true,
+        21.470012000008865
+      ],
+      [
+        "correction",
+        "005937",
+        true,
+        23.479203999954734
+      ]
+    ],
+    "mode": "positive",
+    "phase_wall_ms": 970.1463690000196,
+    "postwriter_rollback": false,
+    "pre_reserve_link_rehash_denied": true,
+    "quote_wall_age_ms": null,
+    "restart_denied": true,
+    "sibling_gross": 940,
+    "sibling_ms": 112.49523499998304,
+    "sibling_sell": 1,
+    "source_auth": false,
+    "source_busy_no_get": false,
+    "source_http": 32,
+    "source_ms": [
+      10.806420999983857,
+      53.27803400001585,
+      5.468984000003729,
+      5.677353000010044,
+      6.027275999997528,
+      5.477638000002116,
+      4.997209000009661,
+      5.101986999989094,
+      4.5129989999850295,
+      3.6384560000328747,
+      5.0117409999757,
+      3.7107100000071114,
+      4.121034999968742,
+      5.0881949999848075,
+      3.7846379999564306,
+      3.8326650000044538
+    ],
+    "source_state": "BLOCKED",
+    "stale_ticket_denied": true,
+    "target_after": {
+      "attempt": [
+        "UNRESOLVED",
+        null
+      ],
+      "journal": "FAKE_ACK_LOST",
+      "reserved": [
+        2,
+        0,
+        false
+      ]
+    },
+    "target_before": {
+      "attempt": null,
+      "journal": null,
+      "reserved": null
+    },
+    "target_gross": 49,
+    "target_http": 4,
+    "unknown_no_get": false,
+    "name": "actual-selected-source-marker (15, positive)",
+    "job": 164877254724
+  },
+  {
+    "active_candidates": 8,
+    "actual_orders": 0,
+    "coherent_link_rehash_denied": false,
+    "default_downgrade_denied": false,
+    "fake_buy": 0,
+    "historical_ack_after_correction": false,
+    "holds": 5,
+    "lower_mode_deny": true,
+    "marker_begin_ms": [
+      [
+        "initial",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        26.223373000007655
+      ],
+      [
+        "initial",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        32.329904000008014
+      ],
+      [
+        "initial",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        3.519513999989954
+      ],
+      [
+        "initial",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        3.125448000005804
+      ],
+      [
+        "initial",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        3.2005810000015344
+      ],
+      [
+        "initial",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        2.9453439999969078
+      ],
+      [
+        "initial",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        2.9703430000012077
+      ],
+      [
+        "initial",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        5.240556000003949
+      ],
+      [
+        "correction",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        2.9792159999999512
+      ],
+      [
+        "correction",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        2.5145739999885564
+      ],
+      [
+        "correction",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        2.5075230000055626
+      ],
+      [
+        "correction",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        3.1319579999973257
+      ],
+      [
+        "correction",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        2.6082050000013624
+      ],
+      [
+        "correction",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        2.8183980000022757
+      ],
+      [
+        "correction",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        3.503719000008232
+      ],
+      [
+        "correction",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        2.562827000005541
+      ]
+    ],
+    "marker_complete_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        10.445770000004018
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        4.2704199999974435
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        3.812105999998039
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        4.243238000000815
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        3.325990999996975
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        3.9086820000022726
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        3.531490999989728
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        3.3925010000075417
+      ],
+      [
+        "correction",
+        "005931",
+        true,
+        2.6440789999924164
+      ],
+      [
+        "correction",
+        "005932",
+        true,
+        2.7440509999934193
+      ],
+      [
+        "correction",
+        "005933",
+        true,
+        2.8585430000021006
+      ],
+      [
+        "correction",
+        "005934",
+        true,
+        3.7917960000015682
+      ],
+      [
+        "correction",
+        "005935",
+        true,
+        2.672912999997834
+      ],
+      [
+        "correction",
+        "005936",
+        true,
+        2.4595300000100906
+      ],
+      [
+        "correction",
+        "005937",
+        true,
+        2.4591650000047593
+      ]
+    ],
+    "marker_reading_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        21.378675999997654
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        56.80177399999309
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        11.504059000003508
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        11.470138000007069
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        10.29675399999519
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        11.238027000004536
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        11.167790999991212
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        10.774647000005189
+      ],
+      [
+        "correction",
+        "005931",
+        true,
+        7.561256000002459
+      ],
+      [
+        "correction",
+        "005932",
+        true,
+        7.726040999997963
+      ],
+      [
+        "correction",
+        "005933",
+        true,
+        8.097536999997601
+      ],
+      [
+        "correction",
+        "005934",
+        true,
+        8.854807999995273
+      ],
+      [
+        "correction",
+        "005935",
+        true,
+        8.126595999996766
+      ],
+      [
+        "correction",
+        "005936",
+        true,
+        7.754779999999073
+      ],
+      [
+        "correction",
+        "005937",
+        true,
+        7.588632999997458
+      ]
+    ],
+    "mode": "final",
+    "phase_wall_ms": 493.99680700000204,
+    "postwriter_rollback": false,
+    "pre_reserve_link_rehash_denied": false,
+    "quote_wall_age_ms": 392.816971000002,
+    "restart_denied": true,
+    "sibling_gross": 940,
+    "sibling_ms": 73.02322900000036,
+    "sibling_sell": 1,
+    "source_auth": false,
+    "source_busy_no_get": false,
+    "source_http": 24,
+    "source_ms": [
+      6.464648000005013,
+      48.62717900000746,
+      3.5570999999947617,
+      3.4296369999964327,
+      3.229564999998047,
+      3.641867999988335,
+      3.938277000003154,
+      3.5507909999950016
+    ],
+    "source_state": "BLOCKED",
+    "stale_ticket_denied": true,
+    "target_after": {
+      "attempt": [
+        "UNRESOLVED",
+        null
+      ],
+      "journal": "POSSIBLE_SEND",
+      "reserved": [
+        2,
+        0,
+        false
+      ]
+    },
+    "target_before": {
+      "attempt": [
+        "UNRESOLVED",
+        null
+      ],
+      "journal": "POSSIBLE_SEND",
+      "reserved": [
+        2,
+        0,
+        false
+      ]
+    },
+    "target_gross": null,
+    "target_http": 3,
+    "unknown_no_get": false,
+    "name": "actual-selected-source-marker (5, final)",
+    "job": 164877254733
+  },
+  {
+    "active_candidates": 8,
+    "actual_orders": 0,
+    "coherent_link_rehash_denied": false,
+    "default_downgrade_denied": false,
+    "fake_buy": 0,
+    "historical_ack_after_correction": false,
+    "holds": 5,
+    "lower_mode_deny": true,
+    "marker_begin_ms": [
+      [
+        "initial",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        38.08929499999181
+      ],
+      [
+        "initial",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        45.980800999998905
+      ],
+      [
+        "initial",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        17.575170999990064
+      ],
+      [
+        "initial",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        6.153136000008885
+      ],
+      [
+        "initial",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        20.888032000002
+      ],
+      [
+        "initial",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        7.076999999995337
+      ],
+      [
+        "initial",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        22.759649000008153
+      ],
+      [
+        "initial",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        6.141605999999911
+      ]
+    ],
+    "marker_complete_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        8.925282999996398
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        20.835857999998098
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        9.849471000009657
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        20.289026000000376
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        9.685317999995391
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        19.630816000002937
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        9.007736999990357
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        6.080600999993635
+      ]
+    ],
+    "marker_reading_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        31.285754000009547
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        134.88424100000884
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        33.152373000007174
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        38.62102099999731
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        27.000154999996084
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        41.35844400001076
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        26.347688999990737
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        21.32128099999875
+      ]
+    ],
+    "mode": "lower_existing",
+    "phase_wall_ms": 344.4897549999979,
+    "postwriter_rollback": false,
+    "pre_reserve_link_rehash_denied": false,
+    "quote_wall_age_ms": null,
+    "restart_denied": true,
+    "sibling_gross": 940,
+    "sibling_ms": 123.65488700000071,
+    "sibling_sell": 1,
+    "source_auth": false,
+    "source_busy_no_get": false,
+    "source_http": 16,
+    "source_ms": [
+      12.901576000004411,
+      103.32169199999441,
+      13.053475999996067,
+      7.8338340000101425,
+      7.307062999998948,
+      10.157864999996491,
+      7.761083999994867,
+      6.518986000003224
+    ],
+    "source_state": "CURRENT",
+    "stale_ticket_denied": true,
+    "target_after": {
+      "attempt": [
+        "CREATED",
+        null
+      ],
+      "journal": null,
+      "reserved": [
+        2,
+        0,
+        false
+      ]
+    },
+    "target_before": {
+      "attempt": [
+        "CREATED",
+        null
+      ],
+      "journal": null,
+      "reserved": [
+        2,
+        0,
+        false
+      ]
+    },
+    "target_gross": null,
+    "target_http": 2,
+    "unknown_no_get": false,
+    "name": "actual-selected-source-marker (5, lower_existing)",
+    "job": 164877254763
+  },
+  {
+    "active_candidates": 8,
+    "actual_orders": 0,
+    "coherent_link_rehash_denied": false,
+    "default_downgrade_denied": false,
+    "fake_buy": 0,
+    "historical_ack_after_correction": false,
+    "holds": 15,
+    "lower_mode_deny": true,
+    "marker_begin_ms": [
+      [
+        "initial",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        34.440603000007286
+      ],
+      [
+        "initial",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        38.58983000003491
+      ],
+      [
+        "initial",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        17.900091999990764
+      ],
+      [
+        "initial",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        5.790170999944166
+      ],
+      [
+        "initial",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        16.01327499997751
+      ],
+      [
+        "initial",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        6.167813999979899
+      ],
+      [
+        "initial",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        14.313370999957442
+      ],
+      [
+        "initial",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        5.498345999967569
+      ],
+      [
+        "correction",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        4.820852000023024
+      ],
+      [
+        "correction",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        4.449039000007815
+      ],
+      [
+        "correction",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        5.150457000013375
+      ],
+      [
+        "correction",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        4.558114000019486
+      ],
+      [
+        "correction",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        4.725414000006367
+      ],
+      [
+        "correction",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        4.258225000000948
+      ],
+      [
+        "correction",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        5.902987000013127
+      ],
+      [
+        "correction",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        6.023158000004969
+      ]
+    ],
+    "marker_complete_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        8.150452999984736
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        11.033161999989716
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        6.868552000014461
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        23.684579000018857
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        7.7732899999887195
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        21.315426000001025
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        7.080406999989464
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        6.758316999992076
+      ],
+      [
+        "correction",
+        "005931",
+        true,
+        5.327720000025238
+      ],
+      [
+        "correction",
+        "005932",
+        true,
+        4.42830800000138
+      ],
+      [
+        "correction",
+        "005933",
+        true,
+        5.736393000006501
+      ],
+      [
+        "correction",
+        "005934",
+        true,
+        5.088208000017858
+      ],
+      [
+        "correction",
+        "005935",
+        true,
+        4.865134999988641
+      ],
+      [
+        "correction",
+        "005936",
+        true,
+        4.703915000050074
+      ],
+      [
+        "correction",
+        "005937",
+        true,
+        4.729422000025352
+      ]
+    ],
+    "marker_reading_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        32.57041299997354
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        122.97080699994467
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        27.706258000023354
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        41.25513300004968
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        29.046269999980723
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        38.09250000000475
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        29.607051000027695
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        23.446104000015566
+      ],
+      [
+        "correction",
+        "005931",
+        true,
+        17.109866999987844
+      ],
+      [
+        "correction",
+        "005932",
+        true,
+        16.91534000002548
+      ],
+      [
+        "correction",
+        "005933",
+        true,
+        18.11741799997435
+      ],
+      [
+        "correction",
+        "005934",
+        true,
+        20.816233000005013
+      ],
+      [
+        "correction",
+        "005935",
+        true,
+        18.036080000001675
+      ],
+      [
+        "correction",
+        "005936",
+        true,
+        17.981431000009707
+      ],
+      [
+        "correction",
+        "005937",
+        true,
+        18.172210000045652
+      ]
+    ],
+    "mode": "final",
+    "phase_wall_ms": 776.386685000034,
+    "postwriter_rollback": false,
+    "pre_reserve_link_rehash_denied": false,
+    "quote_wall_age_ms": 512.0542169999567,
+    "restart_denied": true,
+    "sibling_gross": 940,
+    "sibling_ms": 137.3871529999633,
+    "sibling_sell": 1,
+    "source_auth": false,
+    "source_busy_no_get": false,
+    "source_http": 24,
+    "source_ms": [
+      11.010730999998941,
+      101.16189699999723,
+      9.875629000021036,
+      7.8361469999777,
+      8.554183000001103,
+      6.917653000016344,
+      10.250785999971868,
+      6.540771999993922
+    ],
+    "source_state": "BLOCKED",
+    "stale_ticket_denied": true,
+    "target_after": {
+      "attempt": [
+        "UNRESOLVED",
+        null
+      ],
+      "journal": "POSSIBLE_SEND",
+      "reserved": [
+        2,
+        0,
+        false
+      ]
+    },
+    "target_before": {
+      "attempt": [
+        "UNRESOLVED",
+        null
+      ],
+      "journal": "POSSIBLE_SEND",
+      "reserved": [
+        2,
+        0,
+        false
+      ]
+    },
+    "target_gross": null,
+    "target_http": 3,
+    "unknown_no_get": false,
+    "name": "actual-selected-source-marker (15, final)",
+    "job": 164877254809
+  },
+  {
+    "active_candidates": 8,
+    "actual_orders": 0,
+    "coherent_link_rehash_denied": false,
+    "default_downgrade_denied": false,
+    "fake_buy": 0,
+    "historical_ack_after_correction": false,
+    "holds": 15,
+    "lower_mode_deny": true,
+    "marker_begin_ms": [
+      [
+        "initial",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        29.55331599999056
+      ],
+      [
+        "initial",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        45.8565520000036
+      ],
+      [
+        "initial",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        5.383210999994503
+      ],
+      [
+        "initial",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        5.22871199999031
+      ],
+      [
+        "initial",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        6.241106000004493
+      ],
+      [
+        "initial",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        5.137132999990968
+      ],
+      [
+        "initial",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        6.078314999996337
+      ],
+      [
+        "initial",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        4.78031200000828
+      ],
+      [
+        "coherent",
+        "005930",
+        "MINUTE_SOURCE_MARKER_BUSY",
+        3.5423040000068795
+      ],
+      [
+        "coherent",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        5.962230999998042
+      ],
+      [
+        "paused",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        4.510377999991988
+      ],
+      [
+        "paused",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        4.120049000007953
+      ],
+      [
+        "paused",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        5.189775999994595
+      ],
+      [
+        "paused",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        4.795647000008785
+      ],
+      [
+        "paused",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        4.614980999988916
+      ],
+      [
+        "paused",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        4.222751000000358
+      ],
+      [
+        "paused",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        3.997060999992641
+      ],
+      [
+        "paused",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        4.2707699999908755
+      ]
+    ],
+    "marker_complete_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        7.84406200000376
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        7.366572999998766
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        5.721873999988247
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        6.595938000003798
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        5.808672999989994
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        6.198858999994172
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        6.257048000009036
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        6.440799999992919
+      ],
+      [
+        "coherent",
+        "005931",
+        true,
+        4.467617000003088
+      ],
+      [
+        "paused",
+        "005932",
+        true,
+        4.279486999990922
+      ],
+      [
+        "paused",
+        "005933",
+        true,
+        4.715570999991314
+      ],
+      [
+        "paused",
+        "005934",
+        true,
+        4.494316000005938
+      ],
+      [
+        "paused",
+        "005935",
+        true,
+        4.986762999990901
+      ],
+      [
+        "paused",
+        "005936",
+        true,
+        5.236629999998854
+      ],
+      [
+        "paused",
+        "005937",
+        true,
+        4.426691000006144
+      ],
+      [
+        "paused",
+        "005931",
+        true,
+        4.735933999995723
+      ],
+      [
+        "paused",
+        "005930",
+        true,
+        4.778296999987219
+      ]
+    ],
+    "marker_reading_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        36.47272400000645
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        67.61798499999827
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        21.01180699999361
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        21.508601000007843
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        20.938920999995503
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        23.103507000001855
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        21.855126000005498
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        23.049547999988818
+      ],
+      [
+        "coherent",
+        "005931",
+        true,
+        16.01345800000331
+      ],
+      [
+        "paused",
+        "005932",
+        true,
+        15.87710500000128
+      ],
+      [
+        "paused",
+        "005933",
+        true,
+        15.93329399999277
+      ],
+      [
+        "paused",
+        "005934",
+        true,
+        15.780977000005691
+      ],
+      [
+        "paused",
+        "005935",
+        true,
+        17.283964999990076
+      ],
+      [
+        "paused",
+        "005936",
+        true,
+        17.725926000011327
+      ],
+      [
+        "paused",
+        "005937",
+        true,
+        16.65726599999573
+      ],
+      [
+        "paused",
+        "005931",
+        true,
+        22.419717000005335
+      ],
+      [
+        "paused",
+        "005930",
+        true,
+        189.35037800000032
+      ]
+    ],
+    "mode": "controls",
+    "phase_wall_ms": 760.9864709999954,
+    "postwriter_rollback": false,
+    "pre_reserve_link_rehash_denied": false,
+    "quote_wall_age_ms": null,
+    "restart_denied": true,
+    "sibling_gross": 940,
+    "sibling_ms": 126.71152199999369,
+    "sibling_sell": 1,
+    "source_auth": false,
+    "source_busy_no_get": true,
+    "source_http": 25,
+    "source_ms": [
+      15.178165000008903,
+      51.032211999995525,
+      6.790856000009171,
+      6.36883600000715,
+      6.63122699999974,
+      7.471127999991722,
+      5.839891000007924,
+      6.592042000008291,
+      4.131348000001367
+    ],
+    "source_state": "CURRENT",
+    "stale_ticket_denied": true,
+    "target_after": {
+      "attempt": null,
+      "journal": null,
+      "reserved": null
+    },
+    "target_before": {
+      "attempt": null,
+      "journal": null,
+      "reserved": null
+    },
+    "target_gross": null,
+    "target_http": 3,
+    "unknown_no_get": false,
+    "name": "actual-selected-source-marker (15, controls)",
+    "job": 164877254825
+  },
+  {
+    "active_candidates": 8,
+    "actual_orders": 0,
+    "coherent_link_rehash_denied": false,
+    "default_downgrade_denied": false,
+    "fake_buy": 0,
+    "historical_ack_after_correction": false,
+    "holds": 5,
+    "lower_mode_deny": true,
+    "marker_begin_ms": [
+      [
+        "initial",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        9.651081000001227
+      ],
+      [
+        "initial",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        16.80480599999612
+      ],
+      [
+        "initial",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        3.1405419999970263
+      ],
+      [
+        "initial",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        3.8551799999879677
+      ],
+      [
+        "initial",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        7.914799000005246
+      ],
+      [
+        "initial",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        3.4764779999960638
+      ],
+      [
+        "initial",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        3.2015169999937143
+      ],
+      [
+        "initial",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        3.094883000002824
+      ],
+      [
+        "empty",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        3.434560000002307
+      ],
+      [
+        "empty",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        3.1635120000004235
+      ],
+      [
+        "empty",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        3.1108259999967913
+      ],
+      [
+        "empty",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        8.33481399999414
+      ],
+      [
+        "empty",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        4.8347860000035325
+      ],
+      [
+        "empty",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        3.5676669999986643
+      ],
+      [
+        "empty",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        2.54268899999488
+      ],
+      [
+        "empty",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        4.900675000001797
+      ]
+    ],
+    "marker_complete_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        5.2441039999990835
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        4.3015450000041255
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        4.601531000005821
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        4.308965000006992
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        4.122441000006916
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        4.355395000004592
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        4.212360000011017
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        3.7913339999988693
+      ],
+      [
+        "empty",
+        "005931",
+        true,
+        5.515944999999078
+      ],
+      [
+        "empty",
+        "005932",
+        true,
+        3.582461999997122
+      ],
+      [
+        "empty",
+        "005933",
+        true,
+        11.398269000011396
+      ],
+      [
+        "empty",
+        "005934",
+        true,
+        5.180456999994476
+      ],
+      [
+        "empty",
+        "005935",
+        true,
+        3.536577999994961
+      ],
+      [
+        "empty",
+        "005936",
+        true,
+        2.8251560000001064
+      ],
+      [
+        "empty",
+        "005937",
+        true,
+        3.066172999993455
+      ]
+    ],
+    "marker_reading_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        17.867395999999758
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        62.58950499999116
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        12.620126000001619
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        11.775428000007082
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        11.704738000005932
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        12.759954000003404
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        11.811368000010702
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        11.471679999999651
+      ],
+      [
+        "empty",
+        "005931",
+        true,
+        11.094511000010243
+      ],
+      [
+        "empty",
+        "005932",
+        true,
+        9.173613000001524
+      ],
+      [
+        "empty",
+        "005933",
+        true,
+        18.647963000006484
+      ],
+      [
+        "empty",
+        "005934",
+        true,
+        12.382959999996501
+      ],
+      [
+        "empty",
+        "005935",
+        true,
+        9.422043000000713
+      ],
+      [
+        "empty",
+        "005936",
+        true,
+        7.907387999992466
+      ],
+      [
+        "empty",
+        "005937",
+        true,
+        9.2484719999959
+      ]
+    ],
+    "mode": "empty",
+    "phase_wall_ms": 351.61763400000723,
+    "postwriter_rollback": false,
+    "pre_reserve_link_rehash_denied": false,
+    "quote_wall_age_ms": null,
+    "restart_denied": true,
+    "sibling_gross": 940,
+    "sibling_ms": 114.21712300000308,
+    "sibling_sell": 1,
+    "source_auth": false,
+    "source_busy_no_get": false,
+    "source_http": 23,
+    "source_ms": [
+      7.9011220000069216,
+      54.44088099999078,
+      3.7769719999971585,
+      3.6694799999992256,
+      3.7864570000039066,
+      3.746616000000813,
+      3.6659700000001294,
+      3.7958919999994123
+    ],
+    "source_state": "UNPROVEN",
+    "stale_ticket_denied": true,
+    "target_after": {
+      "attempt": null,
+      "journal": null,
+      "reserved": null
+    },
+    "target_before": {
+      "attempt": null,
+      "journal": null,
+      "reserved": null
+    },
+    "target_gross": null,
+    "target_http": 2,
+    "unknown_no_get": false,
+    "name": "actual-selected-source-marker (5, empty)",
+    "job": 164877254890
+  },
+  {
+    "active_candidates": 8,
+    "actual_orders": 0,
+    "coherent_link_rehash_denied": false,
+    "default_downgrade_denied": false,
+    "fake_buy": 0,
+    "historical_ack_after_correction": false,
+    "holds": 10,
+    "lower_mode_deny": true,
+    "marker_begin_ms": [
+      [
+        "initial",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        29.792363000012756
+      ],
+      [
+        "initial",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        74.31819700002507
+      ],
+      [
+        "initial",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        16.2339359999919
+      ],
+      [
+        "initial",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        5.524279000042043
+      ],
+      [
+        "initial",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        19.75005899998905
+      ],
+      [
+        "initial",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        5.226133000007849
+      ],
+      [
+        "initial",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        18.16003100003627
+      ],
+      [
+        "initial",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        5.016851999982919
+      ],
+      [
+        "coherent",
+        "005930",
+        "MINUTE_SOURCE_MARKER_BUSY",
+        3.5750289999896268
+      ],
+      [
+        "paused",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        4.725492999966718
+      ],
+      [
+        "paused",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        4.226836999976058
+      ],
+      [
+        "paused",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        4.4375939999667935
+      ],
+      [
+        "paused",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        4.240810999988298
+      ],
+      [
+        "paused",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        4.789121999976942
+      ],
+      [
+        "paused",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        4.200910000008662
+      ],
+      [
+        "paused",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        4.145085000004656
+      ],
+      [
+        "paused",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        4.185722000045189
+      ]
+    ],
+    "marker_complete_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        15.443734000029963
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        23.338061000004018
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        10.229630999958772
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        27.054000000021006
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        6.999214000018128
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        23.329696000018885
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        7.831399999986388
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        6.156433000001016
+      ],
+      [
+        "paused",
+        "005931",
+        true,
+        4.3074889999843435
+      ],
+      [
+        "paused",
+        "005932",
+        true,
+        4.571999000006599
+      ],
+      [
+        "paused",
+        "005933",
+        true,
+        4.271331999973427
+      ],
+      [
+        "paused",
+        "005934",
+        true,
+        4.263428000001568
+      ],
+      [
+        "paused",
+        "005935",
+        true,
+        4.402036000044518
+      ],
+      [
+        "paused",
+        "005936",
+        true,
+        4.365039000049364
+      ],
+      [
+        "paused",
+        "005937",
+        true,
+        4.437873999961539
+      ],
+      [
+        "paused",
+        "005930",
+        true,
+        5.630508000024292
+      ]
+    ],
+    "marker_reading_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        49.995833000025414
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        109.45629700000836
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        29.94605800000727
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        47.85363899998174
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        33.03972899999508
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        43.788478999999825
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        31.435158999954638
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        24.898271999973076
+      ],
+      [
+        "paused",
+        "005931",
+        true,
+        15.880229000003965
+      ],
+      [
+        "paused",
+        "005932",
+        true,
+        18.165445000022373
+      ],
+      [
+        "paused",
+        "005933",
+        true,
+        15.624199999990651
+      ],
+      [
+        "paused",
+        "005934",
+        true,
+        16.30980599998111
+      ],
+      [
+        "paused",
+        "005935",
+        true,
+        18.260490000045593
+      ],
+      [
+        "paused",
+        "005936",
+        true,
+        15.845144000024902
+      ],
+      [
+        "paused",
+        "005937",
+        true,
+        15.928409999958149
+      ],
+      [
+        "paused",
+        "005930",
+        true,
+        210.14192199999115
+      ]
+    ],
+    "mode": "controls",
+    "phase_wall_ms": 718.4568170000034,
+    "postwriter_rollback": false,
+    "pre_reserve_link_rehash_denied": false,
+    "quote_wall_age_ms": null,
+    "restart_denied": true,
+    "sibling_gross": 940,
+    "sibling_ms": 130.4310489999807,
+    "sibling_sell": 1,
+    "source_auth": false,
+    "source_busy_no_get": true,
+    "source_http": 24,
+    "source_ms": [
+      14.139037999996162,
+      75.70450399998663,
+      8.900210000035713,
+      8.145369999965624,
+      9.332873000005293,
+      8.898716999965472,
+      11.379949999991368,
+      7.419686999980968
+    ],
+    "source_state": "CURRENT",
+    "stale_ticket_denied": true,
+    "target_after": {
+      "attempt": null,
+      "journal": null,
+      "reserved": null
+    },
+    "target_before": {
+      "attempt": null,
+      "journal": null,
+      "reserved": null
+    },
+    "target_gross": null,
+    "target_http": 3,
+    "unknown_no_get": false,
+    "name": "actual-selected-source-marker (10, controls)",
+    "job": 164877254966
+  },
+  {
+    "active_candidates": 8,
+    "actual_orders": 0,
+    "coherent_link_rehash_denied": false,
+    "default_downgrade_denied": false,
+    "fake_buy": 0,
+    "historical_ack_after_correction": false,
+    "holds": 5,
+    "lower_mode_deny": true,
+    "marker_begin_ms": [
+      [
+        "initial",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        25.583037999979297
+      ],
+      [
+        "initial",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        30.24815200001285
+      ],
+      [
+        "initial",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        8.816650999960984
+      ],
+      [
+        "initial",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        6.040331000008337
+      ],
+      [
+        "initial",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        5.864718999987417
+      ],
+      [
+        "initial",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        5.404053999995995
+      ],
+      [
+        "initial",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        15.125679999982822
+      ],
+      [
+        "initial",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        5.135457999983828
+      ],
+      [
+        "correction",
+        "005930",
+        "MINUTE_SOURCE_READING",
+        5.642801999954372
+      ],
+      [
+        "correction",
+        "005931",
+        "MINUTE_SOURCE_READING",
+        4.323803000033877
+      ],
+      [
+        "correction",
+        "005932",
+        "MINUTE_SOURCE_READING",
+        4.762827000035941
+      ],
+      [
+        "correction",
+        "005933",
+        "MINUTE_SOURCE_READING",
+        5.155541999954494
+      ],
+      [
+        "correction",
+        "005934",
+        "MINUTE_SOURCE_READING",
+        5.283012000006693
+      ],
+      [
+        "correction",
+        "005935",
+        "MINUTE_SOURCE_READING",
+        4.228318999992098
+      ],
+      [
+        "correction",
+        "005936",
+        "MINUTE_SOURCE_READING",
+        5.472128999997494
+      ],
+      [
+        "correction",
+        "005937",
+        "MINUTE_SOURCE_READING",
+        4.424732000018139
+      ]
+    ],
+    "marker_complete_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        7.92378699998153
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        7.3317249999718115
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        5.759038999997301
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        20.567557999982
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        8.464362999973218
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        19.639187999985097
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        6.492973999968399
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        5.906312000035996
+      ],
+      [
+        "correction",
+        "005931",
+        true,
+        4.695850000018709
+      ],
+      [
+        "correction",
+        "005932",
+        true,
+        4.493803000002572
+      ],
+      [
+        "correction",
+        "005933",
+        true,
+        5.861444000004212
+      ],
+      [
+        "correction",
+        "005934",
+        true,
+        6.917439000005743
+      ],
+      [
+        "correction",
+        "005935",
+        true,
+        5.4866860000402085
+      ],
+      [
+        "correction",
+        "005936",
+        true,
+        5.951623000044037
+      ],
+      [
+        "correction",
+        "005937",
+        true,
+        5.564751999997952
+      ]
+    ],
+    "marker_reading_ms": [
+      [
+        "initial",
+        "005930",
+        true,
+        36.27214699997694
+      ],
+      [
+        "initial",
+        "005931",
+        true,
+        120.11561799999981
+      ],
+      [
+        "initial",
+        "005932",
+        true,
+        24.892432000001463
+      ],
+      [
+        "initial",
+        "005933",
+        true,
+        36.70580400000745
+      ],
+      [
+        "initial",
+        "005934",
+        true,
+        27.967871999976524
+      ],
+      [
+        "initial",
+        "005935",
+        true,
+        36.323718000005556
+      ],
+      [
+        "initial",
+        "005936",
+        true,
+        26.02666100000306
+      ],
+      [
+        "initial",
+        "005937",
+        true,
+        22.7096120000283
+      ],
+      [
+        "correction",
+        "005931",
+        true,
+        16.039061000014954
+      ],
+      [
+        "correction",
+        "005932",
+        true,
+        15.921771999956036
+      ],
+      [
+        "correction",
+        "005933",
+        true,
+        18.091726000022845
+      ],
+      [
+        "correction",
+        "005934",
+        true,
+        20.774267999968288
+      ],
+      [
+        "correction",
+        "005935",
+        true,
+        17.33781400002954
+      ],
+      [
+        "correction",
+        "005936",
+        true,
+        18.166637000035735
+      ],
+      [
+        "correction",
+        "005937",
+        true,
+        18.158532999962063
+      ]
+    ],
+    "mode": "reserve_post",
+    "phase_wall_ms": 631.5178799999899,
+    "postwriter_rollback": true,
+    "pre_reserve_link_rehash_denied": false,
+    "quote_wall_age_ms": 360.21988899994994,
+    "restart_denied": true,
+    "sibling_gross": 940,
+    "sibling_ms": 105.74560200001315,
+    "sibling_sell": 1,
+    "source_auth": false,
+    "source_busy_no_get": false,
+    "source_http": 24,
+    "source_ms": [
+      18.75523600000406,
+      101.70236599998361,
+      9.557512000014867,
+      6.94263099995851,
+      8.771674999991319,
+      7.408218000023226,
+      8.059082999977818,
+      7.261411999991196
+    ],
+    "source_state": "BLOCKED",
+    "stale_ticket_denied": true,
+    "target_after": {
+      "attempt": null,
+      "journal": null,
+      "reserved": null
+    },
+    "target_before": {
+      "attempt": null,
+      "journal": null,
+      "reserved": null
+    },
+    "target_gross": null,
+    "target_http": 3,
+    "unknown_no_get": false,
+    "name": "actual-selected-source-marker (5, reserve_post)",
+    "job": 164877254705
+  }
+]
