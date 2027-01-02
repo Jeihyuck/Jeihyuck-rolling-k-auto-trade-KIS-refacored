@@ -46,12 +46,12 @@ class KRActualThirdFinal(KRActualSecondPartialCancel):
         return ack,book
 
 
-    def fixture_third(self):
+    def fixture_third(self,mark=26):
         # Execute the exact preceding independently green native fixture
         # verbatim; keep every original source and terminal economic row.
         super().test_actual_second_partial_cancel_base0_rollback_base2_orderless_only()
         second=self.retry;e=self.executor
-        claim,hp,snapshot=self.current_price(26,27,12359,2)
+        claim,hp,snapshot=self.current_price(mark,mark+1,12359,2)
         self.third=KRThirdFinalFixture(second)
         cap=second.partial_cap;source=second.cancel2
         parent=cap.book.rows[-1]|{"rmn_qty":"0","cncl_cfrm_qty":"2","cnc_cfrm_qty":"2","cncl_yn":"Y"}
@@ -142,6 +142,7 @@ class KRActualThirdFinal(KRActualSecondPartialCancel):
                 custody_snapshot_id=snapshot,verified_fresh_quote=True))
             permit=m.preio.arm_selected(THIRD_SPEC.attempt,snapshot);self.assertIsNotNone(permit)
             self.third_state(a_state="UNCERTAIN",total=None,remaining=None,active=THIRD_SPEC.attempt,t_state="UNRESOLVED",fill=None,auth=False)
+            self.assertEqual("FIXTURE_DEDICATED_DISPATCH_ONLY",m.preio.dispatch_fake(permit,self.transport,verified_fresh_quote=True))
             self.assertEqual("FAKE_ACK_OBSERVED",m.preio.dispatch_selected(permit,self.transport))
             self.assertEqual("PERMIT_INVALID_OR_SPENT",m.preio.dispatch_selected(permit,self.transport))
             ack,book=self.third_sources(m,2,26);m.acks[THIRD_SPEC.stage]=ack;m.books[THIRD_SPEC.stage]=book
@@ -250,3 +251,40 @@ class KRActualThirdFinal(KRActualSecondPartialCancel):
             remaining=0,fresh_holding=0,actual_candidate_fake_posts=3,third_native_default0_rollback=True,
             verified_base3=True,atomic_finalizer_rollback=True,duplicate_pending_denied=True,old_chain_required=True,
             fourth_attempts=0,stage_authorized=False,real_order_authorized=False),sort_keys=True))
+
+    def test_actual_third_last_native_account_sql_quote_ttl_fence(self):
+        claim,hp,snapshot,cutoff,reader=self.fixture_third();m=self.third
+        with m.installed():
+            self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",m.reserve(claim,hp,snapshot).status)
+            permit=m.preio.arm_selected(THIRD_SPEC.attempt,snapshot);self.assertIsNotNone(permit)
+            seen=[]
+            def late(conn,cursor,statement,parameters,context,executemany):
+                if statement.lstrip().upper().startswith("SELECT") and "cc_v4_iso_balance_poll" in statement.lower():
+                    seen.append(1)
+                    if len(seen)==3:self.now+=timedelta(seconds=6)
+            sa.event.listen(self.engine,"before_cursor_execute",late)
+            try:denied=m.preio.dispatch_selected(permit,self.transport)
+            finally:sa.event.remove(self.engine,"before_cursor_execute",late)
+            self.assertEqual((3,"FIXTURE_FINAL_NATIVE_QUOTE_FENCED"),(len(seen),denied))
+            self.assertEqual("PERMIT_INVALID_OR_SPENT",m.preio.dispatch_selected(permit,self.transport))
+            self.third_state(a_state="UNCERTAIN",total=None,remaining=None,active=THIRD_SPEC.attempt,t_state="UNRESOLVED",fill=None,auth=False)
+            with self.engine.connect() as c:
+                self.assertEqual("POSSIBLE_SEND",one(c,self.g.dispatch_journal,attempt_id=THIRD_SPEC.attempt)["status"])
+            self.assertEqual(0,self.count(self.g.local_no_send))
+        self.assertEqual(["a","stop",ATTEMPT,SPEC.attempt],self.transport.requests)
+
+    def test_actual_third_original_hard_priority_preserved(self):
+        claim,hp,snapshot,cutoff,reader=self.fixture_third(mark=22);m=self.third;e=self.executor
+        with m.installed():
+            result=m.reserve(claim,hp,snapshot)
+            self.assertTrue(result.status.startswith("FIXTURE_RETRY_NATIVE_PRIORITY_OR_THRESHOLD:"))
+            self.assertEqual((0,4),(self.count(m.bindings),self.count(self.g.attempts)))
+            native=e.native_args(claim,hp,self.position(2),"native-hard-after-two-cancels",False)
+            hard=self.rt.reserve_pb1_protection(claim,attempt_id="native-hard-after-two-cancels",client_order_key="key-native-hard-after-two-cancels",
+                writer_term=1,custody_snapshot_id=snapshot,verified_fresh_custody=True,**native)
+            self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",2),(hard.status,hard.qty))
+            self.assertNotEqual(e.identity,hard.identity)
+            with self.engine.connect() as c:p=one(c,self.rt._sell.outcomes,attempt_id="native-hard-after-two-cancels")["native_kr_proof"]
+            self.assertEqual("KR_PB1_NATIVE_PROTECTION_V2",p["kind"]);self.assertIn("HARD",p["reason"])
+        self.assertEqual(["a","stop",ATTEMPT,SPEC.attempt],self.transport.requests)
+        self.assertEqual(0,self.count(m.bindings))
