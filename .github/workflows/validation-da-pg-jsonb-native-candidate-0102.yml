@@ -1,0 +1,198 @@
+name: Validation-only DA native PG JSONB compiler compatibility 2.0.44/46 candidate
+on:
+  push:
+    branches: ["validation-da-pg-jsonb-native-candidate-0102"]
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - load: 5
+            version: 2.0.44
+          - load: 10
+            version: 2.0.44
+          - load: 15
+            version: 2.0.44
+          - load: 5
+            version: 2.0.46
+          - load: 10
+            version: 2.0.46
+          - load: 15
+            version: 2.0.46
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: da_hard_logical_isolated
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: fixture-only
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact DA source and private synthetic local native-book fixture
+        run: |
+          set -euo pipefail
+          test -z "$(git diff --name-only 206e2604104f1d5dd9d1e824fb200cf9ad9238f2 HEAD -- trader tests migrations scripts)"
+          git diff --exit-code HEAD^ HEAD -- trader tests migrations scripts
+          git worktree add --detach "$RUNNER_TEMP/da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/pb1_engine.py")" = fee878c4333fa162957da17343cb6cde6bfc9a7c
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/reconcile_kis.py")" = b43816a03812e76fc25d9e3e4b5ec2109c8c3958
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/execution_claims.py")" = 169e0a28f98cd4044376d0cdf0ae99f3bdb68d36
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/kr/paper_stop36_policy.py")" = 3d39710867235ff51a806d7d78c338e0ac044c77
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/kr/paper_final_stop_key.py")" = f957a8d34c7eeac55eb09a7a8e311ac2cf11bded
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/kr/pb1_stability.py")" = 09865d6a002e7a6c6565f7a5c2850b1ac295061f
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/db/schema.py")" = 08387225f10ce49d543b48c66ffa171ec2264d4b
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/db/repos.py")" = 4194fc7b59eba19894773162fafbbb13c371c3e7
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/kr/test_pr144_pb1_ambiguous_order_paths.py")" = d0ae97f8da868799d02e9da843048939716b9275
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/kr/test_kr257_paper_stop36_e2e.py")" = 5551ab99ec78024ace69daa691170d1d4e5f4f1f
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/kr/test_kr_v4_exact_sell_amount_a2.py")" = 61556c8a201e2140cdd13682741aace760e67c23
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/kr/execution_claim_fixtures.py")" = d1ebf5cd73071b24248f8cd9d8ba6d1449f62e8d
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/trade_plan.py")" = 2aade2a65dd3d840971a2e0e31de2a15c84c03d3
+          git -C "$RUNNER_TEMP/da" diff --exit-code HEAD -- trader tests migrations scripts
+          test "$(git hash-object validation/test_da_original_pg_native_compiler_0102.py)" = 64c0fab53f13e9c021e4144e6ec16f85cd347c1d
+          git show beb67c6fe731bd85c22548da0e1b35d1362a3968:validation/da_pg_jsonb_compat_candidate/trader/db/repos.py > "$RUNNER_TEMP/da/trader/db/repos.py"
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/db/repos.py")" = d3443ecc5f7dccb3016d4fcf679311154ac7c75b
+          test "$(git -C "$RUNNER_TEMP/da" diff --name-only HEAD -- trader tests migrations scripts)" = trader/db/repos.py
+          cp validation/test_da_pg_jsonb_native_candidate_0102.py "$RUNNER_TEMP/da/tests/kr/"
+          cd "$RUNNER_TEMP/da"
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==${{ matrix.version }} pytest psycopg2-binary
+          mkdir -p "$RUNNER_TEMP/font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: Actual original PB1 hard exit and original native reconciliation
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/da"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" PYTHONPATH="$PWD" SOURCE_ROOT="$PWD" GITHUB_ACTIONS=true KIS_ENV=practice STRATEGY_ENV=practice ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 LIVE_TRADING_ENABLED=0 KIS_HTTP_BLOCK=1 PYTHON_DOTENV_DISABLED=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 DA_HARD_RESIDUAL_LOAD="${{ matrix.load }}" DA_PG_SA_VERSION="${{ matrix.version }}" DA_HARD_LOGICAL_PRIVATE_PG=1 python - <<'PY' | tee "$RUNNER_TEMP/da-hard.log"
+          import os,sys,hashlib,importlib,requests,pytest
+          from pathlib import Path
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          requests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError("no real HTTP"))
+          for path,blob in [
+              ("trader/trade_plan.py","2aade2a65dd3d840971a2e0e31de2a15c84c03d3"),
+              ("trader/pb1_engine.py","fee878c4333fa162957da17343cb6cde6bfc9a7c"),
+              ("trader/reconcile_kis.py","b43816a03812e76fc25d9e3e4b5ec2109c8c3958"),
+              ("trader/execution_claims.py","169e0a28f98cd4044376d0cdf0ae99f3bdb68d36"),
+              ("trader/kr/paper_stop36_policy.py","3d39710867235ff51a806d7d78c338e0ac044c77"),
+              ("trader/kr/paper_final_stop_key.py","f957a8d34c7eeac55eb09a7a8e311ac2cf11bded"),
+              ("trader/kr/pb1_stability.py","09865d6a002e7a6c6565f7a5c2850b1ac295061f"),
+              ("trader/db/schema.py","08387225f10ce49d543b48c66ffa171ec2264d4b"),
+              ("trader/db/repos.py","d3443ecc5f7dccb3016d4fcf679311154ac7c75b"),
+          ]:
+              mod=importlib.import_module(path[:-3].replace("/", "."));p=Path(mod.__file__).resolve()
+              assert p==Path(os.environ["SOURCE_ROOT"])/path
+              b=p.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()==blob
+          class Exact:
+              passed=0
+              def pytest_runtest_logreport(self,report):
+                  if report.when=="call" and report.passed:self.passed+=1
+          p=Exact();code=pytest.main(["-s","-q","--import-mode=importlib","tests/kr/test_da_pg_jsonb_native_candidate_0102.py"],plugins=[p])
+          assert code==0 and p.passed==1
+          PY
+          test "$(grep -c 'DA_PG_COMPILER {' "$RUNNER_TEMP/da-hard.log")" = 1
+          test "$(grep -c 'DA_PG_COMPILER_CONFLICT {' "$RUNNER_TEMP/da-hard.log")" = 4
+          test "$(grep -c 'DA_PG_DIRECT_CONFLICT {' "$RUNNER_TEMP/da-hard.log")" = 2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: da-pg-native-compat-${{ matrix.version }}-${{ matrix.load }}
+          path: ${{ runner.temp }}/da-hard.log
+  stock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ["2.0.44","2.0.46"]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: kr_ci
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: fixture-only
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact detached candidate and unmodified original stock fixtures
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/stock" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          git show beb67c6fe731bd85c22548da0e1b35d1362a3968:validation/da_pg_jsonb_compat_candidate/trader/db/repos.py > "$RUNNER_TEMP/stock/trader/db/repos.py"
+          test "$(git hash-object "$RUNNER_TEMP/stock/trader/db/repos.py")" = d3443ecc5f7dccb3016d4fcf679311154ac7c75b
+          test "$(git -C "$RUNNER_TEMP/stock" diff --name-only HEAD -- trader tests migrations scripts)" = trader/db/repos.py
+          test "$(git hash-object "$RUNNER_TEMP/stock/tests/kr/test_kr_v4_exact_sell_amount_a2.py")" = 61556c8a201e2140cdd13682741aace760e67c23
+          test "$(git hash-object "$RUNNER_TEMP/stock/tests/kr/test_kr_stale_native_sell_cumulative_20261229.py")" = 3dcfd51eb5306f23c44c1269157921d287523536
+          test "$(git hash-object "$RUNNER_TEMP/stock/tests/kr/test_kr_v4_native_reconcile_perf_regression.py")" = bb45596c38bdedc001461644331ff224a1207c86
+          test "$(git hash-object "$RUNNER_TEMP/stock/tests/kr/test_pr359_sell_crash_repro.py")" = 89955ab12a766683f5f3ca9120638a1d9dbb4ef1
+          cd "$RUNNER_TEMP/stock"
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==${{ matrix.version }} pytest psycopg2-binary
+          mkdir -p "$RUNNER_TEMP/font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: Original native sell amount, stale cumulative, rollback and SQLite regression
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/stock"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" PYTHONPATH="$PWD" SOURCE_ROOT="$PWD" GITHUB_ACTIONS=true KIS_ENV=practice STRATEGY_ENV=practice ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 LIVE_TRADING_ENABLED=0 KIS_HTTP_BLOCK=1 PYTHON_DOTENV_DISABLED=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PBCORE_TEST_POSTGRES_URL="postgresql+psycopg2://postgres:fixture-only@127.0.0.1:5432/kr_ci" DA_PG_SA_VERSION="${{ matrix.version }}" python - <<'PY' | tee "$RUNNER_TEMP/stock.log"
+          import os,sys,hashlib,ipaddress,importlib,requests,pytest,sqlalchemy as sa
+          from pathlib import Path
+          assert sa.__version__==os.environ["DA_PG_SA_VERSION"]
+          assert os.environ["PBCORE_TEST_POSTGRES_URL"]=="postgresql+psycopg2://postgres:fixture-only@127.0.0.1:5432/kr_ci"
+          e=sa.create_engine(os.environ["PBCORE_TEST_POSTGRES_URL"])
+          with e.connect() as c:
+              c.exec_driver_sql("SET TRANSACTION READ ONLY")
+              r=c.exec_driver_sql("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port(),current_setting('server_version_num'),to_regclass('public.orders')").one()
+              assert r[0]=="kr_ci" and r[1]=="postgres" and r[3]==5432 and ipaddress.ip_interface(r[2]).ip.is_private and 160000<=int(r[4])<170000 and r[5] is None
+          e.dispose()
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          requests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError("no real HTTP"))
+          for path,blob in [("trader/db/repos.py","d3443ecc5f7dccb3016d4fcf679311154ac7c75b"),("trader/reconcile_kis.py","b43816a03812e76fc25d9e3e4b5ec2109c8c3958")]:
+              mod=importlib.import_module(path[:-3].replace("/", "."));p=Path(mod.__file__).resolve()
+              assert p==Path(os.environ["SOURCE_ROOT"])/path
+              b=p.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+bytes([0])+b).hexdigest()==blob
+          raise SystemExit(pytest.main(["-q","-s","--import-mode=importlib","--junitxml="+os.environ["TMPDIR"]+"/stock.xml",
+              "tests/kr/test_kr_v4_exact_sell_amount_a2.py",
+              "tests/kr/test_kr_stale_native_sell_cumulative_20261229.py",
+              "tests/kr/test_kr_v4_native_reconcile_perf_regression.py",
+              "tests/kr/test_pr359_sell_crash_repro.py"]))
+          PY
+          python - <<'PY'
+          import os,xml.etree.ElementTree as ET
+          r=ET.parse(os.environ["RUNNER_TEMP"]+"/stock.xml")
+          t=r.findall(".//testcase")
+          assert t and not r.findall(".//failure") and not r.findall(".//error") and not r.findall(".//skipped")
+          print("DA_PG_COMPILER_STOCK_CASES",len(t))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: da-pg-native-compat-stock-${{ matrix.version }}
+          path: |
+            ${{ runner.temp }}/stock.log
+            ${{ runner.temp }}/stock.xml
