@@ -37,18 +37,19 @@ jobs:
       - name: Exact source and dependency isolation
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 7f1129500016c0be894740d77e18e11c2699bf9a
+          test "$(git rev-parse HEAD^)" = d06f3638aeb5cec5bfc036b792c1b494dd6a4186
           git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests migrations scripts
           test "$(git hash-object trader/compact_core_v4/us_session_runtime.py)" = c24857f22415ee11fbaafdec79bb002fabdb6dd5
           test "$(git hash-object trader/us/entry_exit_contract.py)" = d84e58e89c664e0176ad42c8dfa7757e8afb7fd7
           test "$(git hash-object trader/us/market_state_overlay.py)" = 89ce9b24c99506b95db712e4c04f785a87968694
           test "$(git rev-parse 206e2604104f1d5dd9d1e824fb200cf9ad9238f2:trader/us/market_state_overlay.py)" = 89ce9b24c99506b95db712e4c04f785a87968694
-          test "$(git hash-object validation/test_us_standard_tp1_generic_baseline_0102.py)" = 03d8bf74a3f5eb615a8cd4893b184e9a0349e2be
+          test "$(git hash-object validation/test_us_standard_tp1_generic_baseline_0102.py)" = 81c75ad3d1a3a5295897f2f217c542e3ccb41a57
           test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = ef880405bdcae2e2d039238459074cd029978af9
           test "$(git hash-object trader/compact_core_v4/decision_reservation_handoff.py)" = d3eec09a685d3b22bf03e6dd334fb5f1c48b9b59
           test "$(git hash-object trader/compact_core_v4/preio_fence.py)" = c3e823a3049132eea54d71b46b63138cefff76b1
           test "$(git hash-object trader/compact_core_v4/us_runner_stage_ledger.py)" = bb697c795685f8227babb028feb65e1f9a4d0b29
           test "$(git hash-object tests/compact_core_v4_db/test_us_runner_quote_refresh.py)" = 6a3b76ac8a9947379ddebfbb75a231db1ef1d1e5
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_lifecycle.py)" = a61a5f48010c98e1485a021ae50fd119c27a7543
           python -m pip install -r requirements.txt
           python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1
           mkdir -p "$RUNNER_TEMP/font"
@@ -84,9 +85,9 @@ jobs:
               actual=Path(mod.__file__).resolve();assert actual==Path(os.environ["SOURCE_ROOT"])/path
               b=actual.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()==blob
           from test_us_standard_tp1_generic_baseline_0102 import GenericUSStandardTP1Gap
-          suite=unittest.TestSuite([GenericUSStandardTP1Gap("test_old_generic_tp1_accepts_without_actual_tp1_signal")])
+          suite=unittest.TestSuite([GenericUSStandardTP1Gap("test_original_true_native_above_threshold_positive_control"),GenericUSStandardTP1Gap("test_old_generic_tp1_accepts_without_actual_tp1_signal")])
           result=unittest.TextTestRunner(verbosity=2).run(suite)
-          assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          assert result.testsRun==2 and not result.skipped and result.wasSuccessful()
           PY
       - uses: actions/upload-artifact@v4
         if: always()
