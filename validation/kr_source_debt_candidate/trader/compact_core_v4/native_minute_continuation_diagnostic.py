@@ -34,7 +34,7 @@ class _ReadingNotice:
 
 class _Invocation:
     def __init__(self,owner,claim):
-        self.owner=owner;self.claim=claim;self.thread=current_thread();self.notice=None
+        self.owner=owner;self.claim=claim;self.thread=current_thread();self.notice=None;self.started=monotonic()
         self.waited=False;self.ready=False;self.cash_checked=False;self.result="NO_NOTICE"
 
 class _ActiveReadingContinuation:
@@ -75,7 +75,7 @@ class _ActiveReadingContinuation:
         slot=getattr(self._tls,"slot",None);d=self.debt
         if slot is None or slot.notice is not None or slot.claim is not claim or not self._active(slot):return
         cutoff=min(quote.event.source_at,quote.event.observed_at)+max_age
-        remaining=(cutoff-now).total_seconds();mono_cutoff=monotonic()+min(1.0,max(0.,remaining))
+        remaining=(cutoff-now).total_seconds();mono_cutoff=slot.started+min(1.0,max(0.,remaining))
         if not 0<remaining<=max_age.total_seconds():return
         symbol=claim.item.event.symbol;digest=encode(claim.item)[1]
         if not d.source._valid_entry(symbol,claim.identity,digest):return
@@ -158,6 +158,21 @@ class _ActiveReadingContinuation:
             if present(tab,*physical(tab)) or present(tab,tab.c.attempt_id==attempt):return False
             if "client_key" in tab.c and present(tab,tab.c.client_key==client):return False
         if present(g.dispatch_journal,sa.or_(g.dispatch_journal.c.attempt_id==attempt,g.dispatch_journal.c.action_key==identity.action_key)):return False
+        # Exact native inner journal scope can survive a missing/wrong outer
+        # physical linkage. Unknown possible-send rows remain conservative
+        # fixture-only debt; do not infer a safe absence from outer IDs.
+        for outer,action,state,body in c.execute(sa.select(g.dispatch_journal.c.attempt_id,g.dispatch_journal.c.action_key,
+                g.dispatch_journal.c.status,g.dispatch_journal.c.kr_native_intent)):
+            if body is None:
+                if state in ("POSSIBLE_SEND","FAKE_ACK_LOST"):return False
+                continue
+            if type(body) is not dict or not all(type(body.get(k)) is str and body[k] for k in
+                    ("market","account_scope","symbol","client_key","position_cycle_id","attempt_id","action_key","side")):return False
+            if body["market"]!="KR" or body["account_scope"]!=identity.account_id:continue
+            if body["side"] not in ("BUY","SELL") or (body["attempt_id"],body["action_key"])!=(outer,action):return False
+            if body["side"]=="BUY" and not _hex(body.get("event_id")):return False
+            if (body["symbol"]==symbol or body["client_key"]==client or body["position_cycle_id"]==identity.lifecycle_id
+                    or body.get("event_id")==n.claim.identity):return False
         if present(g.cancel_proofs,g.cancel_proofs.c.attempt_id==attempt):return False
         for tab in (d.rt._buy.outcomes,d.rt._sell.outcomes):
             e=d.rt._inbox.events

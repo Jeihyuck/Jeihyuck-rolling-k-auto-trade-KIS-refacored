@@ -54,7 +54,7 @@ class ActiveReadingObservation(DurableSourceDebt):
         with patch.object(KRRuntimeBuy,"make_ws",unique_make_ws):super().setUp()
         self.cont=_ActiveReadingContinuation(self.debt);self.veto=Event();self.first=None;self.second=None
         self.ready=False;self.wait_ms=None;self.notice_cutoff=None;self.entry_calls=0
-        self.orphan=None;self.initial_claim=None
+        self.orphan=None;self.journal_orphan=None;self.initial_claim=None
     def read(self,scope,symbol,after):
         if self.phase=="paused" and symbol==TARGET and MODE=="correction":
             ticket=self.debt.ticket(symbol);self.assertIsNotNone(ticket);self.actual_tickets[symbol]=ticket
@@ -79,11 +79,16 @@ class ActiveReadingObservation(DurableSourceDebt):
                 self.assertFalse(self.cont.wait_once(slot,self.first))
                 # Same active trusted callback, actual fresh native quote and
                 # original evaluator; no source.evaluate/driver re-entry.
-                self.fresh_candidate_quote()
+                fresh=self.strict_new_quote()
                 args=h.buy_args|{"gate":h.w.gate}
                 if MODE=="policy_changed":args=args|{"policy_witness":"fixture-distinct-current-policy"}
-                self.second=self.rt.reserve_verified_entry(claim,**args)
-                if MODE in ("anchor","policy_changed"):
+                orig=self.rt._buy._reserve_kr_native_advisory;seen=[]
+                def exact_native(*a,**kw):
+                    seen.append(kw["quote"]);return orig(*a,**kw)
+                with patch.object(self.rt._buy,"_reserve_kr_native_advisory",side_effect=exact_native):
+                    self.second=self.rt.reserve_verified_entry(claim,**args)
+                self.assertEqual([fresh],seen)
+                if MODE in ("anchor","policy_changed","journal_orphan"):
                     self.assertEqual("KR_NATIVE_SOURCE_DEBT_UNPROVEN",self.second.status);return
                 self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.second.status)
                 with h.engine.connect() as c:
@@ -95,6 +100,14 @@ class ActiveReadingObservation(DurableSourceDebt):
                 self.assertEqual("FAKE_ACK_LOST",self.dispatch_result)
         except BaseException as exc:self.entry_error=repr(exc);raise
         finally:self.finished.set()
+    def strict_new_quote(self):
+        h=self.h;gate=h.w.gate
+        def read():return gate.read(self.scope,TARGET,now=h.t.now,max_source_age=timedelta(seconds=3),max_observed_age=timedelta(seconds=3),require_two_sided=True)
+        prior=read();self.assertIsNotNone(prior);h.push(TARGET,25,bid=24,ask=25,vwap=19)
+        def newer():
+            q=read();return q if q is not None and q.event.sequence>prior.event.sequence and q.event.observed_at==h.t.now else None
+        self.until(lambda:newer() is not None,seconds=1)
+        q=newer();self.assertIsNotNone(q);return q
     def assert_original_claim(self):
         rows=self.live_entry_rows();r=[r for r in rows if r["symbol"]==TARGET][0];claim=self.target_claim
         self.assertEqual((claim.identity,claim.token,claim.term,encode(claim.item)[1],"CLAIMED"),(r["identity"],r["token"],r["term"],r["digest"],r["state"]))
@@ -118,6 +131,22 @@ class ActiveReadingObservation(DurableSourceDebt):
                 fresh_validation=False,allow_partial_retry=False,_conn=c)
             self.assertTrue(result.acquired)
         self.orphan=other
+    def insert_exact_native_journal_orphan(self):
+        # Deliberate disposable orphan possible-send record, not actual send,
+        # outer attempt/action differ from proposed current but inner original
+        # freeze binds exact physical target/lifecycle/source event.
+        from trader.compact_core_v4.kr_ack_evidence import freeze_buy_intent
+        h=self.h;g=h.g;claim=self.target_claim;ident=replace(h.buy_ident,action="BUY_ENTRY:OTHER")
+        attempt="foreign-outer-orphan";client="foreign-client-orphan"
+        proof=h.buy_args["kr_order_witness"].freeze(identity=ident,symbol=TARGET,attempt_id=attempt,client_key=client,
+            requested_qty=1,price_micros=25_000_000,evidence="1"*64,event_id=claim.identity,event_digest=encode(claim.item)[1],
+            cash_snapshot_id="cash",custody_snapshot_id="snap",quote_deadline=self.h.t.now+timedelta(seconds=2))
+        intent=freeze_buy_intent(proof,identity=ident,symbol=TARGET,attempt_id=attempt,client_key=client,requested_qty=1,submitted_at=self.h.t.now)
+        with h.engine.begin() as c:
+            self.assertEqual(1,g._locked(c,g.writer,dict(market="KR",account=h.account),"term")["term"])
+            c.execute(g.dispatch_journal.insert().values(attempt_id=attempt,token_digest="2"*64,action_key=ident.action_key,
+                writer_term=1,snapshot_id="snap",status="POSSIBLE_SEND",kr_native_intent=intent))
+        self.journal_orphan=(attempt,intent)
     def settle_positive(self,s,selected):
         h=self.h;buy=self.settle_buy();client=h.ack(selected.identity,s,selected.attempt_id,"0000000411");sell=[]
         for qty,amount in ((4,376),(10,940)):
@@ -130,7 +159,7 @@ class ActiveReadingObservation(DurableSourceDebt):
             c.execute(sa.select(applications.c.side,applications.c.applied_qty,applications.c.applied_notional)).all())
         return buy,sell
     def test_active_same_callback(self):
-        self.assertIn(MODE,("coherent","correction","unknown","timeout","anchor","policy_changed"))
+        self.assertIn(MODE,("coherent","correction","unknown","timeout","anchor","policy_changed","journal_orphan"))
         self.exact_unique_target();self.assertTrue(self.driver.start());self.assertTrue(self.enter.wait(15))
         self.until(lambda:all(self.source.health()[s]["offered"]==1 and not self.source.health()[s]["active"] for s in NAMES),seconds=20)
         claim=self.target_claim;witness=self.debt.snapshot_claim(claim);self.assertIsNotNone(witness)
@@ -147,6 +176,7 @@ class ActiveReadingObservation(DurableSourceDebt):
             # Healthy protection independent of active entry wait and paused fake source.
             s,selected,sibling_ms=self.hard_sibling()
             if MODE=="anchor":self.insert_actual_orphan()
+            if MODE=="journal_orphan":self.insert_exact_native_journal_orphan()
             if MODE=="timeout":
                 self.assertTrue(self.finished.wait(15),self.entry_error);self.assertFalse(self.ready)
                 self.assertEqual("WAIT_EXPIRED",self.resume_status);self.assert_original_claim()
@@ -157,7 +187,7 @@ class ActiveReadingObservation(DurableSourceDebt):
         self.until(lambda:self.marker()["state"]==expected and not self.source.health()[TARGET]["active"],seconds=15)
         self.until(lambda:all(self.marker(s)["state"]=="CURRENT" and self.source.health()[s]["calls"]==2 and not self.source.health()[s]["active"] for s in NAMES[1:]),seconds=15)
         self.assertEqual(1,self.entry_calls)
-        self.assertEqual(MODE in ("coherent","anchor","policy_changed"),self.ready)
+        self.assertEqual(MODE in ("coherent","anchor","policy_changed","journal_orphan"),self.ready)
         positive=MODE=="coherent"
         if positive:
             self.assertEqual(["a"],self.h.buy_fake.requests)
@@ -171,6 +201,10 @@ class ActiveReadingObservation(DurableSourceDebt):
             self.assertEqual([],self.h.buy_fake.requests);self.assert_original_claim()
             if self.orphan is not None:
                 with self.h.engine.connect() as c:self.assertEqual("CREATED",c.execute(sa.select(self.h.g.attempts.c.attempt_state).where(self.h.g.attempts.c.attempt_id=="same-target-orphan")).scalar_one())
+            if self.journal_orphan is not None:
+                with self.h.engine.connect() as c:
+                    row=c.execute(sa.select(self.h.g.dispatch_journal).where(self.h.g.dispatch_journal.c.attempt_id==self.journal_orphan[0])).mappings().one()
+                    self.assertEqual(("POSSIBLE_SEND",self.journal_orphan[1]),(row["status"],row["kr_native_intent"]))
             buy=();sell=self.settle_sibling(s,selected)
         self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
         for d in buy:self.assertEqual("APPLIED",self.rt.receipts.drain_buy(d))
@@ -181,4 +215,4 @@ class ActiveReadingObservation(DurableSourceDebt):
             first=self.first.status,ready=self.ready,resume_status=self.resume_status,wait_ms=self.wait_ms,callback_invocations=self.entry_calls,
             second=None if self.second is None else self.second.status,source_state=self.marker()["state"],target_fake=1 if positive else 0,
             target_gross=49 if positive else None,sibling_fake=1,sibling_gross=940,sibling_ms=sibling_ms,source_http=len(self.http_calls),
-            original_quote_cap_unchanged=positive,orphan_retained=MODE=="anchor",production_continuation=False,actual_orders=0,source_auth=False)))
+            original_quote_cap_unchanged=positive,orphan_retained=MODE in ("anchor","journal_orphan"),production_continuation=False,actual_orders=0,source_auth=False)))
