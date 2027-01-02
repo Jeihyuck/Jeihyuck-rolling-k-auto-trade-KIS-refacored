@@ -363,11 +363,13 @@ class SelectedResidual(SelectedInitial):
                 client_order_key=plan.client,status="CREATED",request_json=request,**_entry_meta_columns(None,json_field="entry_meta_json"))
             inserted=c.execute(sa.insert(s.orders).values(**vals).returning(s.orders.c.order_id)).scalar_one()
             need(str(inserted)==str(oid),"SECOND_INTENT_INSERT")
+            created_at=c.execute(sa.select(s.orders.c.created_at).where(idcol(s.orders.c.order_id,oid))).scalar_one()
+            need(_aware(created_at)<=datetime.now(timezone.utc),"SECOND_INTENT_CREATED_CLOCK")
             attempt=uuid4().hex
             body=dict(kind="VALIDATION_SECOND_ACK_ATOMIC_V1",scope=self.scope_sha,root_sha=root["body_sha"],first_order=first_body["order_id"],
                 action=plan.identity.action_key,ordinal=2,client=plan.client,order_id=str(oid),attempt=attempt,
                 prior_sha=stable,prior_read_sha=prior.proof_sha,source=asdict(plan.proof),request_sha=_digest(request),
-                target=10,physical=7,run_id=str(runtime.run_id),price=plan.price,nonce=plan.nonce)
+                target=10,physical=7,run_id=str(runtime.run_id),price=plan.price,created_at=_aware(created_at).isoformat(),nonce=plan.nonce)
             inv=_Second(self,plan,c,c.get_transaction(),attempt,str(oid),_canonical(body),stable,root["body_sha"])
             ctx=_SECOND.set(inv)
             try:
@@ -434,7 +436,7 @@ class SelectedResidual(SelectedInitial):
             and row["env"]=="practice" and row["strategy"]=="pb1_pullback_close" and row["sid"]==1 and row["mode"]==1
             and row["code"]==self.code and row["market"]=="J" and row["side"]=="SELL" and row["stage"]=="FULL_EXIT"
             and row["ord_type"]=="MARKET" and row["qty"]==7 and float(row["limit_price"])==body["price"]
-            and str(row["run_id"])==body["run_id"] and str(row["trading_epoch_id"])==self.epoch
+            and str(row["run_id"])==body["run_id"] and _aware(row["created_at"])==_aware(body["created_at"]) and str(row["trading_epoch_id"])==self.epoch
             and str(row["portfolio_epoch_id"])==self.portfolio and str(row["position_cycle_id"])==self.cycle
             and _digest(base)==body["request_sha"],"SECOND_ORIGINAL_ORDER_SCOPE")
 
@@ -571,7 +573,7 @@ class SelectedResidual(SelectedInitial):
             need(ack["status"]=="APPLIED" and ack["token"]==arm["token"] and ack["action_key"]==identity.action_key
                 and ack["order_id"]==ref.order_id and ack["client_key"]==ref.client and ack["broker_odno"]==order["kis_odno"]
                 and _receipt_ack_digest(ack)==ack["digest"]
-                and _aware(order["request_json"]["order_intent_ts"])<=_aware(arm["armed_at"])<=_aware(ack["observed_at"])<=_aware(order["submitted_at"])<=_aware(order["acked_at"])
+                and _aware(order["created_at"])<=_aware(arm["armed_at"])<=_aware(ack["observed_at"])<=_aware(order["submitted_at"])<=_aware(order["acked_at"])
                 and _canonical(json_sanitize(ack_raw))==ack["normalized_body"]
                 and all(order["response_json"].get(k)==v for k,v in ack_body.items()),"NATIVE_SECOND_ACK_LINEAGE")
             stable,_,_,_=self._stable_first(c,identity,lock_prior=True)
@@ -718,7 +720,7 @@ class SelectedResidual(SelectedInitial):
             need(arm["token"]==permit.token and arm["attempt_id"]==permit.claim.attempt_id and arm["leg_sha"]==leg["body_sha"]
                 and arm["state"]=="POSSIBLE_SEND" and row["status"]=="CREATED" and row["qty"]==7
                 and all(row[k] is None for k in ("kis_odno","broker_order_id","submitted_at","acked_at")),"SECOND_ACK_CREATED")
-            need(_aware(row["request_json"]["order_intent_ts"])<=_aware(arm["armed_at"])<=_aware(raw["observed_at"])<=datetime.now(timezone.utc),"SECOND_ACK_CHRONOLOGY")
+            need(_aware(row["created_at"])<=_aware(arm["armed_at"])<=_aware(raw["observed_at"])<=datetime.now(timezone.utc),"SECOND_ACK_CHRONOLOGY")
             root,_,_=self._root(c,permit.identity.action_key)
             prior_attempt=rowone(c,sa.select(s.execution_attempts).where(s.execution_attempts.c.attempt_id==root["attempt_id"]),"SECOND_ACK_FIRST_ATTEMPT")
             need((prior_attempt["action_key"],prior_attempt["client_order_key"],prior_attempt["attempt_no"],prior_attempt["requested_qty"],
