@@ -49,12 +49,12 @@ jobs:
           test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_owned_kr_session_driver.py")" = 57f5151047289609896d56424926cfbb6c2d447a
           test "$(git hash-object validation/test_kr_native_source_debt_baseline_0102.py)" = f29f300f7515867b053755c0ce20e22705e7aa95
           git -C "$RUNNER_TEMP/held" diff --exit-code HEAD -- trader tests migrations
-          test "$(git rev-parse HEAD^)" = bc98696210e86f59a2a4a8678f015d485465d438
+          test "$(git rev-parse HEAD^)" = 05acf9ee523c2366afc4ec4d8002b7ea8904227a
           git diff --exit-code HEAD^ HEAD -- trader tests migrations scripts
           test "$(git hash-object "$RUNNER_TEMP/held/trader/kis_wrapper.py")" = 3453cdb170ee390b9c2adc4dff08692279080d0d
           test "$(git hash-object validation/test_kr_durable_source_debt_0102.py)" = 893b2bc0325811df423bba4a06eebe4f5c5c2134
           test "$(git hash-object validation/test_kr_active_callback_continuation_0102.py)" = 14ec8a1037cbad1971ca2d21b4f1516ca8840941
-          test "$(git hash-object validation/test_kr_typed_journal_history_0102.py)" = 10c69fe88510bc9cc287cece93c13e799ebafe60
+          test "$(git hash-object validation/test_kr_typed_journal_history_0102.py)" = 01e45e299d399fc6b4b9fe9c3622cc488cf2f1f4
           test "$(git hash-object validation/test_kr_journal_predicate_sql_0102.py)" = 348cd6c54e0d477d6866c7a6922ba1e402fd9c31
           test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/reservation_gateway.py")" = 8fd402ba4c5ce3c85e9166af325950f57b8406e8
           test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/preio_fence.py")" = c3e823a3049132eea54d71b46b63138cefff76b1
