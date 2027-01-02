@@ -36,11 +36,13 @@ jobs:
         run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11
       - name: test unchanged exact approved runtime only
         run: |
-          test "$(git rev-parse HEAD^)" = 8021a910463916bd35ba6f5b033c89bb871786f6
-          test "$(git rev-parse HEAD^^)" = a59bbeeb2c5692ae72f4bca5add9496c4291d01a
-          test "$(git rev-parse HEAD^^^)" = d232515e7375610fc4e94e9bcbdd788dbb818827
-          test "$(git hash-object tests/compact_core_v4_validation/tp1_common_orderless_continuation.py)" = b12da455c55d74e0dc157ef8cea91858ba4fc4c7
-          test "$(git hash-object tests/compact_core_v4_validation/test_tp1_common_orderless_continuation.py)" = 2d16f260919a9eda77a93641581e6306cd06b375
+          test "$(git rev-parse HEAD^)" = 077ee4a3dc9fd74546821aaf033b0cf940449591
+          test "$(git rev-parse HEAD^^)" = 9618ba0353a1f76741eef0eb3157bc60aaa473c1
+          test "$(git rev-parse HEAD^^^)" = 8021a910463916bd35ba6f5b033c89bb871786f6
+          test "$(git rev-parse HEAD^^^^)" = a59bbeeb2c5692ae72f4bca5add9496c4291d01a
+          test "$(git rev-parse HEAD^^^^^)" = d232515e7375610fc4e94e9bcbdd788dbb818827
+          test "$(git hash-object tests/compact_core_v4_validation/tp1_common_orderless_continuation.py)" = 982842064182c667f9d368618ef3ec686af42889
+          test "$(git hash-object tests/compact_core_v4_validation/test_tp1_common_orderless_continuation.py)" = 65f96c5eb3d0efc8f5e40c81e6686104edf983bf
           test "$(git hash-object tests/compact_core_v4_db/test_tp1_common_original_baseline.py)" = 34b810137e311f6acd35b8eb2a55a0de40333764
           git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 -- trader/ migrations/ scripts/
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/tests/compact_core_v4_validation" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=${{ matrix.pg }} python - <<'PY'
