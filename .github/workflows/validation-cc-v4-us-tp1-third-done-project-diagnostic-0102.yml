@@ -37,12 +37,14 @@ jobs:
       - name: Exact original and validation files only; ephemeral candidate copy
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 6d82b750754e4386ec5898272d5f450d9a0946e9
-          test "$(git rev-parse HEAD^^)" = c9a870f3b083f39e24b91d43e7a6a10ccbf3e18e
-          test "$(git rev-parse HEAD^^^)" = 3f70333d9723531ec1adca92afdf955d84693cf5
-          test "$(git rev-parse HEAD^^^^)" = 9d2ce0006797be554770155d2e4cda7401f6fe47
-          test "$(git rev-parse HEAD^^^^^)" = 6af8bfcd679c6ed4383ac18010e4a53d35ef6f02
-          test "$(git rev-parse HEAD^^^^^^)" = f09d29651adea7606e2671cc718e89d317640320
+          test "$(git rev-parse HEAD^)" = 90e3cc2cfad350de980ddbd3b906c34f27faa3c9
+          test "$(git rev-parse HEAD^^)" = 22991e258037bcd6e19bbe1fdd072c9d1b9726e1
+          test "$(git rev-parse HEAD^^^)" = 6d82b750754e4386ec5898272d5f450d9a0946e9
+          test "$(git rev-parse HEAD^^^^)" = c9a870f3b083f39e24b91d43e7a6a10ccbf3e18e
+          test "$(git rev-parse HEAD^^^^^)" = 3f70333d9723531ec1adca92afdf955d84693cf5
+          test "$(git rev-parse HEAD^^^^^^)" = 9d2ce0006797be554770155d2e4cda7401f6fe47
+          test "$(git rev-parse HEAD^^^^^^^)" = 6af8bfcd679c6ed4383ac18010e4a53d35ef6f02
+          test "$(git rev-parse HEAD^^^^^^^^)" = f09d29651adea7606e2671cc718e89d317640320
           git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests migrations scripts
           test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = ef880405bdcae2e2d039238459074cd029978af9
           test "$(git hash-object trader/compact_core_v4/decision_reservation_handoff.py)" = d3eec09a685d3b22bf03e6dd334fb5f1c48b9b59
@@ -127,7 +129,7 @@ jobs:
           test "$(git hash-object validation/tp1_common_us_read_projection.py)" = c8b79cd0e8129a9d0dba7b7bf707be5ad68ba24c
           test "$(git hash-object validation/tp1_common_us_statement_template.py)" = e487db5e2b8477e326e2bee5d138eb26dff3d948
           test "$(git hash-object validation/test_us_tp1_third_common_union_0102.py)" = 8334cc2ad664ef2234e66c3b7a63ad6478fc0c94
-          test "$(git hash-object validation/us_tp1_done_project_diagnostic_0102.py)" = 2fcc1f9ffea16b517e2c4f279c54ecc1414b1b0d
+          test "$(git hash-object validation/us_tp1_done_project_diagnostic_0102.py)" = 667eedcdb72c00c528a5a980f0bf640dc4db0487
           test "$(git hash-object validation/us_tp1_done_project_diagnostic_summary.py)" = a1c2288eae745480380bfcb7b16f4d60f0e7d0f1
           test "$(git hash-object validation/us_tp1_third_common_union_summary.py)" = 9215d691c744f193a86842edf5500377b2007295
           python -m pip install -r requirements.txt
@@ -206,7 +208,7 @@ jobs:
           NativeUSOrdinal2Completion=mod.NativeUSOrdinal2Completion
           diag=importlib.import_module("us_tp1_done_project_diagnostic_0102")
           actual=Path(diag.__file__).resolve();assert actual==Path(os.environ["SOURCE_ROOT"])/"validation/us_tp1_done_project_diagnostic_0102.py"
-          b=actual.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()=="2fcc1f9ffea16b517e2c4f279c54ecc1414b1b0d"
+          b=actual.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()=="667eedcdb72c00c528a5a980f0bf640dc4db0487"
           adverse=os.environ["CC_V4_PROFILE_ADVERSE"]=="1";assert not adverse
           case=NativeUSOrdinal2Completion("test_actual_three_terminal_legs_final_remainder_one")
           case._profile_index=int(os.environ["CC_V4_PROFILE_INDEX"]);case._candidate_mutations=adverse;case._profile_common_paths=adverse;case._diagnose_done=True
