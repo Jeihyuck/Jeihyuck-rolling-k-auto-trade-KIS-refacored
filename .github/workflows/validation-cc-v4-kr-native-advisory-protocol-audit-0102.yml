@@ -1,0 +1,31 @@
+name: Read-only original native advisory mutation and driver lease protocol inventory
+on:
+  push:
+    branches: ["validation-cc-v4-kr-native-advisory-protocol-audit-0102"]
+permissions:
+  contents: read
+jobs:
+  exact-protocol-inventory:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original held source read-only advisory protocol inventory
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/held" 23f069b9394dca2d09f2a7a877154c0269263fd4
+          git -C "$RUNNER_TEMP/held" diff --exit-code HEAD -- trader tests scripts migrations
+          test "$(git hash-object validation/audit_kr_native_advisory_protocol_0102.py)" = 1d5b0c3f6038f04926232589a0353c2f9b8a5406
+          cd "$RUNNER_TEMP/held"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" python "$GITHUB_WORKSPACE/validation/audit_kr_native_advisory_protocol_0102.py" | tee "$RUNNER_TEMP/advisory-audit.log"
+          test "$(grep -c '^NATIVE_ADVISORY_PROTOCOL_AUDIT_DONE' "$RUNNER_TEMP/advisory-audit.log")" = 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kr-native-advisory-protocol-audit
+          path: ${{ runner.temp }}/advisory-audit.log
