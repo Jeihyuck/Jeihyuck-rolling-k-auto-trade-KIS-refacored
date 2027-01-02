@@ -140,7 +140,7 @@ def _calendar(scope):
     return day,datetime.combine(day,regular_close_time_for_date(day),NY)
 
 def project_original_prior(*,scope,symbol,exchange,expected_owner_digest,pages,expected_page_digests,
-                           native_history_rows,native_page_count,source_run_complete,verified_original_source,
+                           native_history_rows,native_page_count,native_required_bars,native_max_pages,source_run_complete,verified_original_source,
                            basis,expected_basis_digest,now):
     """One PREP projection, never call native history or storage here."""
     try:
@@ -148,6 +148,8 @@ def project_original_prior(*,scope,symbol,exchange,expected_owner_digest,pages,e
                 or not _digest(expected_owner_digest) or source_run_complete is not True or verified_original_source is not True
                 or not _aware(now) or type(pages) is not tuple or not 1<=len(pages)<=6
                 or type(native_page_count) is not int or native_page_count!=len(pages)
+                or type(native_required_bars) is not int or not 1<=native_required_bars<=260
+                or type(native_max_pages) is not int or not len(pages)<=native_max_pages<=6
                 or type(expected_page_digests) is not tuple or len(expected_page_digests)!=len(pages)
                 or len(set(expected_page_digests))!=len(pages) or type(native_history_rows) is not list
                 or not 1<=len(native_history_rows)<=500):return None
@@ -159,8 +161,8 @@ def project_original_prior(*,scope,symbol,exchange,expected_owner_digest,pages,e
                 or now-basis.observed_at>timedelta(hours=24) or not _digest(expected_basis_digest)
                 or basis.digest()!=expected_basis_digest):return None
         tr=get_tr_info("us_daily_price")
-        next_day=day;last_time=None;request_ids=set();found=[]
-        for p,expected in zip(pages,expected_page_digests):
+        next_day=day;last_time=None;request_ids=set();found=[];returned_projection={}
+        for ordinal,(p,expected) in enumerate(zip(pages,expected_page_digests),1):
             if (type(p) is not NativeDailyPage or p.scope!=scope or p.symbol!=symbol or p.exchange!=exchange
                     or p.owner_digest!=expected_owner_digest or not _id(p.request_id) or p.request_id in request_ids
                     or not _digest(expected) or p.digest!=expected or p.computed_digest()!=expected
@@ -182,8 +184,14 @@ def project_original_prior(*,scope,symbol,exchange,expected_owner_digest,pages,e
                 if d==day:found.append((p,row))
             # Native pages advance backwards based on returned dates. A
             # complete multi-page read cannot silently reintroduce later OHLC.
-            next_day=min(dates)-timedelta(days=1)
+            used=rows[:native_required_bars]
+            used_dates=[_row_day(r) for r in used]
+            for d,r in zip(used_dates,used):returned_projection[d]=r
+            if ordinal<len(pages) and len(returned_projection)>=native_required_bars:return None
+            next_day=min(used_dates)-timedelta(days=1)
         if len(found)!=1:return None
+        actual_projection=[returned_projection[d] for d in sorted(returned_projection)][-native_required_bars:]
+        if _body(actual_projection)!=_body(native_history_rows):return None
         p,row=found[0];h,l,c=_row_prices(row)
         # Same raw original row must survive the *actual* history return.
         returned=[r for r in native_history_rows if _row_day(r)==day]
