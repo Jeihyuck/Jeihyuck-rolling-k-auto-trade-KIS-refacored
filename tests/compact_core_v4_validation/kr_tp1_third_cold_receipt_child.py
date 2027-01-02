@@ -51,6 +51,7 @@ ACCOUNT=sha256("practice:fake:01".encode()).hexdigest()
 THIRD=THIRD_SPEC.attempt
 HINT="BOOT"
 BUY_READ_FAILURES=[]
+BUY_READ_RESULTS={}
 
 class HistoricalFixture:
     # Exact existing deterministic historical fixture policy, no live
@@ -189,12 +190,34 @@ def build(engine,mode):
         # enrollment from original complete DB/quote/preimage, never digest.
         fx.original_buy=diagnose_original_buy_read(c,runtime=rt,enrollment_table=enrollment,identity=fx.ident,symbol=fx.symbol,
             receipt_digest=p["original_buy_receipt"],verify_historical_adapter=fx.verify_buy)
-        need(fx.original_buy.status=="TYPED_TERMINAL_BUY_COMMITMENT_AUDIT_ONLY" and not fx.original_buy.order_authorized
-            and fx.original_buy.enrollment_digest==p["original_buy_enrollment"] and fx.original_buy.candidate_sha==p["candidate_contract_sha"])
+        # Native raw enrollment and the frozen target's virtual native
+        # projection use DIFFERENT digest domains. Never compare raw to
+        # virtual or allow an alias. Verify exact raw row first.
+        buy=fx.original_buy
+        BUY_READ_RESULTS.update(status=buy.status,raw_enrollment_matches_actual_row=buy.enrollment_digest==en["digest"],
+            candidate_matches_original_proof=buy.candidate_sha==p["candidate_contract_sha"],
+            receipt_matches_original_proof=buy.receipt_digest==p["original_buy_receipt"])
+        need(buy.status=="TYPED_TERMINAL_BUY_COMMITMENT_AUDIT_ONLY" and not buy.order_authorized
+            and buy.enrollment_digest==en["digest"] and buy.candidate_sha==p["candidate_contract_sha"]
+            and buy.receipt_digest==p["original_buy_receipt"])
     fx.registry=KRPriorPartialStopTargetRegistry(rt,enrollment_table=enrollment,identity=fx.ident,symbol=fx.symbol,
         receipt_digest=p["original_buy_receipt"],verify_historical_buy=fx.verify_buy,
         verify_current_target=no_current,verify_historical_target=fx.verify_historical_target,
         verify_current_prior=no_prior_current,verify_historical_prior=fx.verify_historical_prior)
+    HINT="ORIGINAL_TYPED_VIRTUAL_TARGET_ENROLLMENT_PROJECTION"
+    with engine.begin() as c:
+        target_key=dict(market=fx.ident.market,account=fx.ident.account_id,owner=fx.ident.strategy_owner,
+            cycle=fx.ident.lifecycle_id,stage="TP1")
+        projection,original=fx.registry._native_projection(c,target_key)
+        need(projection is not None)
+        projected_body=json.loads(projection["body"])
+        BUY_READ_RESULTS.update(virtual_projection_matches_original_proof=projection["digest"]==p["original_buy_enrollment"],
+            virtual_projection_embeds_exact_raw_enrollment=projected_body["typed_native_enrollment_digest"]==fx.original_buy.enrollment_digest,
+            distinct_raw_and_projection_digests=projection["digest"]!=fx.original_buy.enrollment_digest)
+        need(original==fx.original_buy and projection["digest"]==p["original_buy_enrollment"]
+            and projected_body["typed_native_enrollment_digest"]==fx.original_buy.enrollment_digest
+            and projected_body["terminal_buy_receipt_digest"]==p["original_buy_receipt"]
+            and projection["digest"]!=fx.original_buy.enrollment_digest)
     HINT="ORIGINAL_HISTORICAL_TARGET_AND_PRIOR_RAW"
     e=KRSelectiveFakeFixture(fx);need(e.identity==i)
     # Existing metadata constructors checkfirst on the scratch schema;
@@ -323,7 +346,7 @@ def run():
         except (ValueError,TypeError,AttributeError,KeyError,ArithmeticError,sa.exc.SQLAlchemyError,SettlementConflict) as exc:
             if status is not None:raise
             status="RECEIPT_ONLY_HOLD";detail=type(exc).__name__;current={}
-        print(json.dumps(dict(pid=os.getpid(),ppid=os.getppid(),status=status,detail=detail,phase_hint=HINT,buy_read_failures=BUY_READ_FAILURES,mode=mode,source_phases=terminal,
+        print(json.dumps(dict(pid=os.getpid(),ppid=os.getppid(),status=status,detail=detail,phase_hint=HINT,buy_read_failures=BUY_READ_FAILURES,buy_read_results=BUY_READ_RESULTS,mode=mode,source_phases=terminal,
             fault_after_original_finalizer=bool(fault_seen),current=current,original_native_drain_only=True,
             historical_stop_source_flags="KNOWN_SYNTHETIC_ORIGINAL_ADAPTER_CONVENTION_NOT_NEW_CAPTURE_OR_AUTH",
             first_second_raw_retention="AT_NEW_THIRD_ADMISSION_ONLY",live_roster_empty=True,
