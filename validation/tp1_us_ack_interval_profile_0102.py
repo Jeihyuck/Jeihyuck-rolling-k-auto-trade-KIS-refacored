@@ -7,7 +7,10 @@ instrumented interval is not a replacement for prior raw performance.
 from hashlib import sha256
 import re
 import sys
-from threading import Thread,Event
+import gc
+from threading import Thread,Event,get_ident
+from unittest.mock import patch
+import trader.compact_core_v4.original_ack_identity as ack_identity
 from time import perf_counter_ns,thread_time_ns
 from collections import Counter
 import sqlalchemy as sa
@@ -17,6 +20,30 @@ import psycopg2
 def profile_ack_interval(engine,call):
     if engine.dialect.name!="postgresql":raise AssertionError("local isolated PG only")
     state={"start":None,"backend":(0,None),"txn":0};events=[];queries=[];pending={};witness=[];errors=[]
+    main_ident=get_ident();gc_starts={};gc_events=[];alias_events=[]
+    original_gc_enabled=gc.isenabled();original_gc_threshold=gc.get_threshold();original_gc_callbacks=tuple(gc.callbacks)
+    native_alias=ack_identity.original_ack_filter
+    def gc_observed(phase,info):
+        if state["start"] is None:return
+        thread=get_ident();generation=info["generation"];key=(thread,generation)
+        now=perf_counter_ns();cpu=thread_time_ns()
+        if phase=="start":
+            gc_starts[key]=(now,cpu)
+        elif phase=="stop":
+            started=gc_starts.pop(key,None)
+            if started is not None:
+                t0,c0=started
+                gc_events.append(dict(generation=generation,main_thread=thread==main_ident,
+                    start_ms=(t0-state["start"])/1e6,end_ms=(now-state["start"])/1e6,
+                    wall_ms=(now-t0)/1e6,thread_cpu_ms=(cpu-c0)/1e6,
+                    collected=info.get("collected"),uncollectable=info.get("uncollectable")))
+    def alias_timed(table,key):
+        t0=perf_counter_ns();c0=thread_time_ns()
+        try:return native_alias(table,key)
+        finally:
+            t1=perf_counter_ns();c1=thread_time_ns()
+            alias_events.append(dict(start_ms=(t0-state["start"])/1e6,end_ms=(t1-state["start"])/1e6,
+                wall_ms=(t1-t0)/1e6,thread_cpu_ms=(c1-c0)/1e6))
     ready=Event();begun=Event();done=Event()
     # Probe opened outside timed call, read-only autocommit fresh snapshots.
     monitor=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
@@ -71,11 +98,16 @@ def profile_ack_interval(engine,call):
     for obj,event,fn in hooks:sa.event.listen(obj,event,fn)
     worker=Thread(target=watch,name="isolated-ack-pg-wait-diagnostic",daemon=True)
     worker.start();ready.wait()
+    gc.callbacks.append(gc_observed)
+    alias_patch=patch.object(ack_identity,"original_ack_filter",new=alias_timed)
+    alias_patch.start()
     state["start"]=perf_counter_ns();cpu=thread_time_ns();begun.set()
     try:
         result=call()
         end=perf_counter_ns();thread_cpu=thread_time_ns()-cpu
     finally:
+        alias_patch.stop()
+        gc.callbacks.remove(gc_observed)
         done.set();worker.join(timeout=3)
         if worker.is_alive():
             monitor.cancel();worker.join(timeout=3)
@@ -86,8 +118,13 @@ def profile_ack_interval(engine,call):
     if pending or not queries or kinds!=Counter({"checkout":2,"begin":2,"rollback":1,"commit_event_before_dbapi_commit":1,"checkin":2}):
         print("US_ACK_DIAGNOSTIC_TRACE_INVALID",dict(events=dict(kinds),sql_count=len(queries),pending=len(pending)),flush=True)
         raise AssertionError("unexpected exact ACK transaction trace")
+    if gc.isenabled()!=original_gc_enabled or gc.get_threshold()!=original_gc_threshold or tuple(gc.callbacks)!=original_gc_callbacks or len(alias_events)!=1:
+        raise AssertionError("diagnostic changed GC state or exact one native alias builder")
     total_cursor=sum(x["cursor_wall_ms"] for x in queries)
     return result,dict(wall_ms=wall,main_thread_cpu_ms=thread_cpu/1e6,
+        gc_events=gc_events,gc_unfinished_observation_count=len(gc_starts),
+        gc_mode_enabled=original_gc_enabled,gc_threshold=list(original_gc_threshold),gc_state_unchanged=True,
+        alias_builder=alias_events[0],
         wall_minus_thread_cpu_ms=wall-thread_cpu/1e6,cursor_wall_total_ms=total_cursor,
         noncursor_wall_residual_ms=wall-total_cursor,sql_count=len(queries),sql=queries,events=events,
         witness=witness,witness_errors=errors,threshold_ms=30,diagnostic_only=True,

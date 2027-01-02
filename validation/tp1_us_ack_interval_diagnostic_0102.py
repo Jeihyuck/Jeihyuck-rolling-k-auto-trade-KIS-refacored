@@ -32,7 +32,7 @@ def run_ack_diagnostic():
         trace=case._ack_interval_trace
         signature=tuple((q["checkout_ordinal"],q["kind"],q["shape"],q["path"]) for q in trace["sql"])
         fresh_db();total+=1
-        print("US_ORDINAL2_ACK_INTERVAL_TRACE",json.dumps(dict(variant=variant,measured=measured,trace=trace,
+        print("US_ORDINAL2_ACK_GC_TRACE",json.dumps(dict(variant=variant,measured=measured,trace=trace,
             same_actual_economic_fault_signature=True,fresh_fixture=True),sort_keys=True),flush=True)
         if sql_signature is None:sql_signature=signature
         assert signature==sql_signature,"actual ACK SQL/path changed between variants"
@@ -43,12 +43,12 @@ def run_ack_diagnostic():
     assert total==28 and all(len(x)==12 for x in raw.values())
     keys=("wall_ms","main_thread_cpu_ms","wall_minus_thread_cpu_ms","cursor_wall_total_ms","noncursor_wall_residual_ms")
     summary={k:{field:stats([r[field] for r in rows]) for field in keys} for k,rows in raw.items()}
-    tails={k:[dict(sample=i+1,wall_ms=r["wall_ms"],cursor_wall_total_ms=r["cursor_wall_total_ms"],
+    tails={k:[dict(sample=i+1,wall_ms=r["wall_ms"],gc_events=r["gc_events"],alias_builder=r["alias_builder"],cursor_wall_total_ms=r["cursor_wall_total_ms"],
         noncursor_wall_residual_ms=r["noncursor_wall_residual_ms"],main_thread_cpu_ms=r["main_thread_cpu_ms"],
         max_cursor_ms=max(q["cursor_wall_ms"] for q in r["sql"]),witness=r["witness"],errors=r["witness_errors"])
         for i,r in enumerate(rows) if r["wall_ms"]>=30] for k,rows in raw.items()}
-    print("US_ORDINAL2_ACK_INTERVAL_DIAGNOSTIC",json.dumps(dict(load=15,pairs=12,warmups=4,total=total,
+    print("US_ORDINAL2_ACK_GC_DIAGNOSTIC",json.dumps(dict(load=15,pairs=12,warmups=4,total=total,
         sql_count=len(sql_signature),exact_same_sql_shapes_path_sequence=True,sql_signature=sql_signature,
         summary=summary,observed_over_30ms=tails,original_uninstrumented_prior_P95_ms={"ORIGINAL":15.614792000008038,"PROJECTED":71.45027300003903},
         no_replacement_of_prior_performance=True,exact_signature=exact_signature,diagnostic_only=True,
-        no_unobserved_causal_attribution=True,no_product=True,actual_orders=0),sort_keys=True),flush=True)
+        previous_instrumented_tail_ms=80.353443,previous_gap_ms=66.49202,gc_not_disabled_or_retuned=True,no_unobserved_causal_attribution=True,no_product=True,actual_orders=0),sort_keys=True),flush=True)
