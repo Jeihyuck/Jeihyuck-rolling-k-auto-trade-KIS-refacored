@@ -117,7 +117,7 @@ class ReadSlot:
         self.legacy=legacy;self.serial=0;self.slot=None;self.seal=None;self.mode=None;self.cross=None
         assert book.domain is domain
         self.book=book;book.claim(supervisor.owner,self.transport)
-        self.records=[];self.reads=[];self.no_frames=0;self.empty_slot=0
+        self.receive_errors=[];self.records=[];self.reads=[];self.no_frames=0;self.empty_slot=0
         self.old_fault=None;self.old_fault_event=Event();self.cross_faults=[]
         self.arm_lock=Lock();self.arm_cross=None;self.next_override=None
         self.original_receive=self.transport.receive
@@ -164,7 +164,8 @@ class ReadSlot:
             start=mono();host_start=actual_utc()
             if cross is not None:cross["physical_ready"].set()
             try:frame=self.original_receive()
-            except BaseException:
+            except BaseException as exc:
+                self.receive_errors.append((type(exc).__name__,repr(exc)))
                 end=mono();host_end=actual_utc()
                 self.book.actual(self.s.owner,self.transport,start,end,host_start,host_end)
                 self.invalidate();raise
@@ -307,7 +308,12 @@ class OwnedClockFixture(OwnedDriverTest):
         return self.gate.read(c.us,symbol,now=c.now,max_source_age=timedelta(seconds=fresh),
             max_observed_age=timedelta(seconds=fresh),require_two_sided=True)
     def send(self,queue,frame):
-        cmd=dict(frame=frame,sent=Event());queue.put(cmd);self.assertTrue(cmd["sent"].wait(3));return cmd
+        cmd=dict(frame=frame,sent=Event());queue.put(cmd);
+        if not cmd["sent"].wait(3):
+            with self.driver._guard: lane=dict(self.driver._lanes["receiver"])
+            print("OWNED_CLOCK_TTL_PHYSICAL_DIAG "+json.dumps(dict(server_errors=list(self.server_errors),receive_errors=list(self.cap.receive_errors),owner_current=self.gate.is_current(self.cap.s.owner),running=self.cap.s._running,receiver=lane,queue_size=queue.qsize(),reads=len(self.cap.reads),no_frames=self.cap.no_frames)),flush=True)
+            self.fail("physical server send deadline")
+        return cmd
     def quote(self,queue,capture,symbol,mark,bid=None,ask=None):
         c=self.c;source=(c.now-timedelta(seconds=1)).replace(microsecond=0);frame=c.native_packet(symbol,source,mark,bid,ask)
         before=len(capture.records);self.send(queue,frame)
@@ -407,7 +413,7 @@ class OwnedClockFixture(OwnedDriverTest):
         keys=tuple(s.key("US") for s in self.subscriptions)
         self.registry=IsolatedWSLeaseRegistry(c.engine,fixture_clock=lambda:1_800_000_000.)
         self.registry.metadata.create_all(c.engine);self.addCleanup(lambda:self.registry.metadata.drop_all(c.engine))
-        self.gate=ScopedWSOwner();queues=(Queue(),Queue());server_errors=[];acks=[[],[]]
+        self.gate=ScopedWSOwner();queues=(Queue(),Queue());server_errors=[];self.server_errors=server_errors;acks=[[],[]]
         conn_lock=Lock();connections=[]
         def server_handler(conn):
             with conn_lock:
@@ -444,7 +450,7 @@ class OwnedClockFixture(OwnedDriverTest):
                     transport_factory=lambda:LoopbackKISQuoteTransport(port=19453,market="US",subscriptions=self.subscriptions,approval="V4-FIXTURE-"+"4"*32),
                     owner_id="owned-loopback-clock",credential_fingerprint=sha256(b"owned-loopback-clock-fixture").hexdigest(),
                     max_subscriptions=len(keys),capacity_per_symbol=4)
-                driver,cap=self.start_driver(coord,generation=1,legacy=mode=="legacy");self.driver=driver
+                driver,cap=self.start_driver(coord,generation=1,legacy=mode=="legacy");self.driver=driver;self.cap=cap
                 old_owner=coord.supervisor.owner;self.assertEqual(tuple(acks[0]),keys)
                 old_policy=c.policy;old_policy_sha=sha256(canonical(old_policy).encode()).hexdigest()
                 deadline=time.monotonic()+18
