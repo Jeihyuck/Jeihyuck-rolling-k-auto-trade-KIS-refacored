@@ -748,6 +748,12 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                 self.assertFalse(denied.order_authorized);sp.rollback()
             restored=read_locked_continuation(db,**kw)
             self.assertEqual(locked,restored)
+            # Same actual source and held original writer/custody: diagnostic
+            # profile only, no market source or policy alteration.
+            from tp1_locked_profile_0102 import profile_exact_locked_read
+            profile=profile_exact_locked_read(db,lambda:read_locked_continuation(db,**kw),locked,
+                lambda v:self.assertEqual(locked,v))
+            print("COMMON_LOCKED_CONTINUATION_PROFILE",dict(load=n,**profile),flush=True)
             print("COMMON_LOCKED_CONTINUATION_ACTUAL_US",dict(load=n,stage_roots=2,selected_attempts=1,remaining=2,
                 diagnostic_qty=locked.continuation.diagnostic_qty,source_inventory_digest=locked.inventory_digest,
                 typed_incomplete_sources=4,unscoped_orphan_controls=2,exact_evidence_corruption_denied=True,
