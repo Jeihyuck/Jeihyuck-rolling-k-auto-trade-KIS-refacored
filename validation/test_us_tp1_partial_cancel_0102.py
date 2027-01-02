@@ -25,7 +25,7 @@ from trader.compact_core_v4.us_standard_tp1_native_fixture import USStandardTP1F
 from trader.compact_core_v4.cancel_recovery import IsolatedCancelRecovery,TerminalCancellationEvidence,CancellationCustodyWitness
 from trader.compact_core_v4.recovery_sources import CustodyRow
 from trader.compact_core_v4.holding_ownership import BrokerHolding,OwnershipWitness,verify_holdings
-from trader.compact_core_v4.balance_custody_evidence import account_source_digest
+from trader.compact_core_v4.balance_custody_evidence import account_source_digest,account_balance_current
 from trader.settlement.core import SettlementObservation
 from trader.settlement.schema import applications, evidence as settlement_evidence
 from trader.compact_core_v4.settlement_inbox import _digest as receipt_digest_fn
@@ -126,10 +126,12 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
         self.assertEqual("FAKE_ACK_LOST",self.runtime.dispatch_buy_fake(permit,fake,**checks))
         self.assertEqual("PERMIT_INVALID_OR_SPENT",self.runtime.dispatch_buy_fake(permit,fake,**checks))
         self.assertEqual("BUY_ACK_BOUND_NO_DISPATCH",ack(self.runtime,ident,symbol,"a","a","92","BUY"))
+        buy_receipt_digests=[]
         for q in (1,4):
             rec=self.runtime.receipts.receive(identity=ident,symbol=symbol,attempt_id="a",
                 observation=receipt(ident,"a","92","BUY",4,q,str(self.inputs["limit_price"])),authoritative_fill=True)
             self.assertEqual("APPLIED",self.runtime.receipts.drain(rec))
+            buy_receipt_digests.append(rec)
             self.assertNotEqual("TYPED_TERMINAL_BUY_COMMITMENT_AUDIT_ONLY",audit(rec).status)
         cost=self.inputs["limit_price"]*4
         cashproof=TerminalBuyCashProof("cash","postbuy",2,1,"92","NASD","USD",cost,D("0.25"),
@@ -434,7 +436,8 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
             req(item.event.clock_source is ClockSource.NATIVE_EXCHANGE and item.event.symbol==symbol and item.quote.bid==later
                 and encode(item)[1]==pd["event_digest"],"retained original native execution decision")
             req(j["action_key"]==sell.action_key and j["status"]=="FAKE_ACK_LOST" and j["writer_term"]==1
-                and j["snapshot_id"]==snap and ackrow["side"]=="SELL" and ackrow["client_key"]==proof.client_key
+                and j["snapshot_id"]==snap and type(j["token_digest"]) is str and len(j["token_digest"])==64
+                and all(v in "0123456789abcdef" for v in j["token_digest"]) and j["kr_native_intent"] is None and ackrow["side"]=="SELL" and ackrow["client_key"]==proof.client_key
                 and ackrow["broker_order_no"]=="93" and ackrow["exchange"]=="NASD" and ackrow["trade_date"]==sell.trade_date
                 and all(ackrow[k]==v for k,v in physical.items()) and ackrow["proof_digest"]==ack_digest,"native dispatch/ACK")
             req(rr["state"]=="APPLIED" and rr["attempt_id"]==proof.attempt_id
@@ -452,6 +455,10 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                 and ap["position_cycle_id"]==sell.lifecycle_id and (ap["requested_qty"],ap["applied_qty"],ap["priced_qty"])==(3,1,1)
                 and ap["price_status"]=="CONFIRMED" and ap["settlement_status"]=="PARTIALLY_SETTLED"
                 and ap["applied_notional"]==later and ee["settlement_key"]==ap["settlement_key"]
+                and ee["market"]=="US" and ee["account_scope"]==sell.account_id and ee["trading_epoch_id"]==sell.trading_epoch_id
+                and ee["strategy_owner"]=="US_STANDARD" and ee["position_cycle_id"]==sell.lifecycle_id and ee["client_order_key"]==proof.client_key
+                and ee["side"]=="SELL" and ee["broker_trade_date"]==sell.trade_date and ee["exchange"]=="NASD" and ee["currency"]=="USD"
+                and ap["broker_trade_date"]==sell.trade_date and ap["exchange"]=="NASD" and ap["currency"]=="USD"
                 and ee["evidence_type"]=="KIS_ORDER_CUMULATIVE_ACTUAL" and ee["evidence_digest"]==partial_digest
                 and ee["confirmed_cumulative_qty"]==1 and ee["broker_order_no"]=="93" and ee["execution_price"]==later,
                 "original economic proof")
@@ -494,19 +501,66 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
             req(source_proof["snapshot"]==fresh_snap and source_proof["revision"]==inv["revision"]
                 and source_proof["holding"]==3 and source_proof["orderable"]==3 and source_proof["source_digest"]==source_digest
                 and poll is not None and poll["verified_token"]==source_proof["source_token"]
-                and poll["verified_source_digest"]==source_digest and poll["failures"]==0 and poll["active_token"] is None,
+                and poll["verified_source_digest"]==source_digest and poll["failures"]==0 and poll["next_ms"]==0 and poll["active_token"] is None
+                and source_proof["market"]=="US" and source_proof["account"]==sell.account_id
+                and source_proof["epoch"]==sell.trading_epoch_id and source_proof["date"]==sell.trade_date.isoformat()
+                and source_proof["symbol"]==symbol and source_proof["owner"]=="US_STANDARD" and source_proof["lifecycle"]==sell.lifecycle_id
+                and source_proof["term"]==1 and inv["revision"]>native_source.custody_revision
+                and account_balance_current(inv,self.us,sell,1,lambda:self.now),
                 "complete fresh native account source")
-            rr=c.execute(sa.select(g.reservations).where(g._where(g.reservations,physical)).limit(2)).mappings().all()
-            acts=c.execute(sa.select(g.actions.c.action_key).where(g.actions.c.market=="US",g.actions.c.account_id==sell.account_id,
-                 g.actions.c.strategy_owner=="US_STANDARD",g.actions.c.lifecycle_id==sell.lifecycle_id).limit(3)).scalars().all()
-            attempts=c.execute(sa.select(g.attempts.c.attempt_id).where(g.attempts.c.action_key==sell.action_key).limit(2)).scalars().all()
-            req(len(rr)==1 and rr[0]["attempt_id"]==proof.attempt_id and rr[0]["terminal"] is True
-                and set(acts)=={ident.action_key,sell.action_key} and len(acts)==2 and attempts==[proof.attempt_id],
-                "complete current semantic/physical attempt lineage")
-            req(c.execute(sa.select(g.receipts.c.digest).where(g._where(g.receipts,physical),
-                 g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).first() is None
-                and c.execute(sa.select(self.buy.reserved.c.attempt_id).where(g._where(self.buy.reserved,physical),
-                 self.buy.reserved.c.terminal.is_(False)).limit(1)).first() is None,"no unresolved/active reserve debt")
+            # Close all selected fixture physical/action/global attempt/client
+            # anchors, including terminal rows; no new order authority inferred.
+            ids=("a",proof.attempt_id);keys=(ident.action_key,sell.action_key);clients=("a",proof.client_key)
+            def complete(table,where,columns,expected,label):
+                actual=c.execute(sa.select(*(table.c[k] for k in columns)).where(where).limit(len(expected)+1)).all()
+                req(len(actual)==len(expected) and set(tuple(r) for r in actual)==set(expected),"closed "+label)
+            def keyed(table,extra=None):
+                predicates=[]
+                for col,values in (("attempt_id",ids),("action_key",keys),("client_key",clients),("client_order_key",clients)):
+                    if col in table.c:predicates.append(table.c[col].in_(values))
+                if extra is not None:predicates.append(extra)
+                return sa.or_(*predicates)
+            a=g.actions;t=g.attempts;r=g.reservations;buyr=self.buy.reserved;ackr=g.ack_bindings
+            complete(a,sa.or_(a.c.action_key.in_(keys),sa.and_(a.c.market=="US",a.c.account_id==sell.account_id,
+                a.c.strategy_owner=="US_STANDARD",a.c.lifecycle_id==sell.lifecycle_id)),("action_key",),tuple((k,) for k in keys),"semantic action")
+            complete(t,keyed(t),("attempt_id","action_key","client_order_key","attempt_no"),
+                  (("a",ident.action_key,"a",1),(proof.attempt_id,sell.action_key,proof.client_key,1)),"global attempts/client")
+            complete(r,keyed(r,g._where(r,physical)),("attempt_id","action_key","client_key","terminal","filled"),
+                  ((proof.attempt_id,sell.action_key,proof.client_key,True,1),),"physical SELL")
+            complete(buyr,keyed(buyr,g._where(buyr,physical)),("attempt_id","action_key","client_key","terminal","filled_qty"),
+                  (("a",ident.action_key,"a",True,4),),"physical BUY")
+            complete(ackr,keyed(ackr,sa.or_(g._where(ackr,physical),g._where(ackr,dict(market="US",account=sell.account_id,
+                trade_date=sell.trade_date,exchange="NASD")))),("attempt_id","side","client_key","broker_order_no"),
+                  (("a","BUY","a","92"),(proof.attempt_id,"SELL",proof.client_key,"93")),"physical/venue ACK")
+            rr=g.receipts
+            complete(rr,keyed(rr,g._where(rr,physical)),("attempt_id","digest","state"),
+                  tuple(("a",dig,"APPLIED") for dig in buy_receipt_digests)+((proof.attempt_id,part_receipt,"APPLIED"),),"physical APPLIED receipts")
+            j=g.dispatch_journal
+            complete(j,keyed(j),("attempt_id","action_key","status"),
+                  (("a",ident.action_key,"FAKE_ACK_LOST"),(proof.attempt_id,sell.action_key,"FAKE_ACK_LOST")),"journal")
+            outcomes=(rt._buy.outcomes,rt._sell.outcomes)
+            complete(outcomes[0],keyed(outcomes[0]),("attempt_id","action_key","client_key","qty"),
+                  (("a",ident.action_key,"a",4),),"BUY outcome")
+            complete(outcomes[1],keyed(outcomes[1]),("attempt_id","action_key","client_key","qty"),
+                  ((proof.attempt_id,sell.action_key,proof.client_key,3),),"SELL outcome")
+            p=g.us_standard_tp1_proofs
+            complete(p,keyed(p,g._where(p,dict(market="US",account=sell.account_id,cycle=sell.lifecycle_id))),
+                 ("attempt_id","proof_digest"),((proof.attempt_id,proof.digest),),"dedicated proof")
+            cr=g.cancel_proofs
+            complete(cr,keyed(cr,g._where(cr,dict(market="US",account=sell.account_id,trade_date=sell.trade_date,exchange="NASD"))),
+                 ("attempt_id","cancel_order_no","proof_digest"),((proof.attempt_id,"94",native_source.sha256),),"original cancellation peers")
+            for local in (g.local_no_send,g.tqqq_cancel_proofs):
+                complete(local,keyed(local,g._where(local,physical) if "symbol" in local.c else None),
+                     ("attempt_id",),(),"no contradictory terminal evidence")
+            for table in (applications,settlement_evidence):
+                q=sa.or_(table.c.client_order_key.in_(clients),sa.and_(table.c.market=="US",
+                    table.c.account_scope==sell.account_id,table.c.strategy_owner=="US_STANDARD",
+                    table.c.position_cycle_id==sell.lifecycle_id))
+                columns=("client_order_key","side","applied_qty","applied_notional") if table is applications else (
+                    "client_order_key","side","confirmed_cumulative_qty","execution_price")
+                expected=(("a","BUY",4,cost),(proof.client_key,"SELL",1,later)) if table is applications else (
+                    ("a","BUY",1,entry),("a","BUY",4,entry),(proof.client_key,"SELL",1,later))
+                complete(table,q,columns,expected,"economic application/evidence")
             return ContinuationCustodyAudit("US",sell.account_id,sell.trading_epoch_id,sell.lifecycle_id,symbol,
                  fresh_snap,inv["revision"],3,3,observed_at,self.now,timedelta(seconds=30),False,False,True,0,source_digest)
         with self.engine.begin() as db:
@@ -515,13 +569,14 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
             self.assertIsNotNone(g._locked(db,g.writer,dict(market="US",account=sell.account_id),"term"))
             self.assertIsNotNone(g._locked(db,g.custody,physical,"holding"))
             root=build_root(db);leg=build_leg(db,root);cust=build_current(db,root)
-            action_row=one(db,g.actions,dict(action_key=sell.action_key))
-            action=StageActionAudit(sell.action_key,action_row["target_qty"],action_row["cumulative_filled_qty"],
-                action_row["remaining_target_qty"],action_row["filled_qty_before_attempt"],action_row["active_attempt_id"],
-                action_row["action_state"],action_row["trade_date"])
+            def read_action():
+                row=one(db,g.actions,dict(action_key=sell.action_key))
+                return StageActionAudit(sell.action_key,row["target_qty"],row["cumulative_filled_qty"],
+                    row["remaining_target_qty"],row["filled_qty_before_attempt"],row["active_attempt_id"],row["action_state"],row["trade_date"])
+            action=read_action()
             callbacks=dict(verify_root=lambda proposed:build_root(db)==proposed,
                 verify_attempt=lambda root2,leg2:build_leg(db,root2)==leg2,
-                verify_current=lambda root2,legs,act,cu:build_current(db,root2)==cu and act==action)
+                verify_current=lambda root2,legs,act,cu:build_current(db,root2)==cu and act==read_action())
             start_audit=perf_counter()
             audit_result=audit_continuation(root=root,legs=(leg,),action=action,custody=cust,**callbacks)
             audit_ms=(perf_counter()-start_audit)*1000
@@ -532,6 +587,22 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
             self.assertNotEqual("REMAINDER_AUDIT_ONLY",bad.status);self.assertFalse(bad.order_authorized)
             stale=audit_continuation(root=root,legs=(leg,),action=action,custody=replace(cust,observed_at=native_source.observed_at),**callbacks)
             self.assertEqual("CURRENT_CUSTODY_OR_DEBT_UNPROVEN",stale.status)
+            # Same writer/custody lock; inject terminal orphan rows in
+            # reversible savepoints, prove no diagnostic remaining quantity.
+            j=g.dispatch_journal;rr=g.receipts
+            with db.begin_nested() as sp:
+                jcopy=dict(one(db,j,dict(attempt_id=proof.attempt_id)))
+                db.execute(j.insert().values(**(jcopy|{"attempt_id":"orphan-stage-journal","token_digest":"f"*64})))
+                bad=audit_continuation(root=root,legs=(leg,),action=action,custody=cust,**callbacks)
+                self.assertNotEqual("REMAINDER_AUDIT_ONLY",bad.status);self.assertFalse(bad.order_authorized)
+                sp.rollback()
+            with db.begin_nested() as sp:
+                rcopy=dict(one(db,rr,dict(digest=part_receipt)))
+                db.execute(rr.insert().values(**(rcopy|{"digest":"f"*64,"attempt_id":"orphan-applied-receipt"})))
+                bad=audit_continuation(root=root,legs=(leg,),action=action,custody=cust,**callbacks)
+                self.assertNotEqual("REMAINDER_AUDIT_ONLY",bad.status);self.assertFalse(bad.order_authorized)
+                sp.rollback()
+            self.assertEqual("REMAINDER_AUDIT_ONLY",audit_continuation(root=root,legs=(leg,),action=action,custody=cust,**callbacks).status)
         # Neither current dedicated first-claim route nor exact old generic
         # lower reserve can authorize continuation. The latter is diagnostic
         # only: direct original method on the same isolated schema, no arm.

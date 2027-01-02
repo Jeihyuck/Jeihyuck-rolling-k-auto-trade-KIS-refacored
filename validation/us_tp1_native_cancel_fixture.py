@@ -68,6 +68,7 @@ def read_fake_book(scope,*,now,pages):
             index=len(captured)
             _check(index<len(pages) and url.endswith("/inquire-ccnl") and headers["tr_id"]=="VTTS3035R"
                 and headers["authorization"]=="Bearer fixture-token" and 0<timeout<=10
+                and params["CANO"]=="00000000" and params["ACNT_PRDT_CD"]=="01"
                 and params["PDNO"]==params["OVRS_EXCG_CD"]==params["ORD_DT"]==""
                 and params["SLL_BUY_DVSN"]==params["CCLD_NCCS_DVSN"]=="00","native request scope")
             _check(index==0 and params["CTX_AREA_NK200"]==params["CTX_AREA_FK200"]==""
@@ -109,6 +110,7 @@ def verify_book(book):
             q=p["request"];params=q["params"];body=p["response"];cont=p["response_cont"]
             if (p["captured_at"]!=book.observed_at.isoformat() or not q["url"].endswith("/inquire-ccnl")
                 or q["tr_id"]!="VTTS3035R" or q["tr_cont"]!=("N" if i else "")
+                or params["CANO"]!="00000000" or params["ACNT_PRDT_CD"]!="01"
                 or params["PDNO"]!= "" or params["OVRS_EXCG_CD"]!="" or params["ORD_DT"]!=""
                 or params["SLL_BUY_DVSN"]!="00" or params["CCLD_NCCS_DVSN"]!="00"
                 or params["ORD_STRT_DT"]!=query["broker_kst_start"] or params["ORD_END_DT"]!=query["broker_kst_end"]
