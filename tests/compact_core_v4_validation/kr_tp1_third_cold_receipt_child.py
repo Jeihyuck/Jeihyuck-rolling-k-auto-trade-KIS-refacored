@@ -50,6 +50,7 @@ from test_kr_session_gate import window
 ACCOUNT=sha256("practice:fake:01".encode()).hexdigest()
 THIRD=THIRD_SPEC.attempt
 HINT="BOOT"
+BUY_READ_FAILURES=[]
 
 class HistoricalFixture:
     # Exact existing deterministic historical fixture policy, no live
@@ -125,6 +126,22 @@ def cutoff(cls,payload):
 def no_current(*a,**kw):return False
 def no_prior_current(*a,**kw):return None,None
 
+def diagnose_original_buy_read(c,**kwargs):
+    # Instrument the actual original historical reader only; forward all
+    # arguments and return its exact verdict, never suppress/alter checks.
+    need(sys.gettrace() is None)
+    def local(frame,event,arg):
+        if event=="exception":
+            typ,exc,_=arg
+            detail=str(exc) if type(exc) is RuntimeError and str(exc).startswith("FIXTURE_ENROLLMENT:") else ""
+            BUY_READ_FAILURES.append(dict(type=typ.__name__,line=frame.f_lineno,known_check=detail))
+        return local
+    def trace(frame,event,arg):
+        return local if frame.f_code is read_typed_enrollment.__code__ else None
+    sys.settrace(trace)
+    try:return read_typed_enrollment(c,**kwargs)
+    finally:sys.settrace(None)
+
 def build(engine,mode):
     global HINT
     HINT="DURABLE_PROSPECTIVE_SOURCE"
@@ -170,7 +187,7 @@ def build(engine,mode):
     with engine.begin() as c:
         # Exact native historical commitment reader reconstructs actual
         # enrollment from original complete DB/quote/preimage, never digest.
-        fx.original_buy=read_typed_enrollment(c,runtime=rt,enrollment_table=enrollment,identity=fx.ident,symbol=fx.symbol,
+        fx.original_buy=diagnose_original_buy_read(c,runtime=rt,enrollment_table=enrollment,identity=fx.ident,symbol=fx.symbol,
             receipt_digest=p["original_buy_receipt"],verify_historical_adapter=fx.verify_buy)
         need(fx.original_buy.status=="TYPED_TERMINAL_BUY_COMMITMENT_AUDIT_ONLY" and not fx.original_buy.order_authorized
             and fx.original_buy.enrollment_digest==p["original_buy_enrollment"] and fx.original_buy.candidate_sha==p["candidate_contract_sha"])
@@ -306,7 +323,7 @@ def run():
         except (ValueError,TypeError,AttributeError,KeyError,ArithmeticError,sa.exc.SQLAlchemyError,SettlementConflict) as exc:
             if status is not None:raise
             status="RECEIPT_ONLY_HOLD";detail=type(exc).__name__;current={}
-        print(json.dumps(dict(pid=os.getpid(),ppid=os.getppid(),status=status,detail=detail,phase_hint=HINT,mode=mode,source_phases=terminal,
+        print(json.dumps(dict(pid=os.getpid(),ppid=os.getppid(),status=status,detail=detail,phase_hint=HINT,buy_read_failures=BUY_READ_FAILURES,mode=mode,source_phases=terminal,
             fault_after_original_finalizer=bool(fault_seen),current=current,original_native_drain_only=True,
             historical_stop_source_flags="KNOWN_SYNTHETIC_ORIGINAL_ADAPTER_CONVENTION_NOT_NEW_CAPTURE_OR_AUTH",
             first_second_raw_retention="AT_NEW_THIRD_ADMISSION_ONLY",live_roster_empty=True,
