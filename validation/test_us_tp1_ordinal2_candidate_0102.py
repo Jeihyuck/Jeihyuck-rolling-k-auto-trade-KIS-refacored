@@ -796,6 +796,31 @@ class NativeUSOrdinal2Candidate(PreparedLifecycle):
         with self.engine.begin() as db:
             db.execute(settlement_evidence.update().where(settlement_evidence.c.client_order_key=="a",
                 settlement_evidence.c.confirmed_cumulative_qty==1).values(execution_qty=None))
+        # Exact retained root/cash fingerprint after the market leg callback,
+        # not just the digest values returned by that callback before mutation.
+        def source_mutation(kind):
+            def after_leg(db,rr,linked,prefix):
+                got=common_leg(db,rr,linked,prefix)
+                if kind in ("TARGET","ENROLLMENT"):
+                    table=reg.targets if kind=="TARGET" else reg.native_enrollment
+                    row=dict(db.execute(sa.select(table)).mappings().one())
+                    obj=json.loads(row["body"])
+                    obj["decision_price" if kind=="TARGET" else "native_evidence"]="coherent-post-leg-change"
+                    db.execute(table.update().values(body=dump(obj),digest=dg(obj)))
+                else:
+                    db.execute(self.buy.cash_refreshes.update().where(self.buy.cash_refreshes.c.attempt_id=="a")
+                                 .values(proof_digest="coherent-post-leg-change"))
+                return got
+            return replace(src,read_leg=after_leg)
+        for kind in ("TARGET","ENROLLMENT","CASH_REFRESH"):
+            with self.engine.begin() as db:
+                self.assertIsNotNone(g._locked(db,g.writer,dict(market="US",account=sell.account_id),"term"))
+                inv=g._locked(db,g.custody,physical,"holding")
+                with db.begin_nested() as sp:
+                    with patch.object(second_route,"source",source_mutation(kind)):
+                        self.assertIsNone(second_route.verify_preio(db,sell,stage2,inv))
+                    sp.rollback()
+        self.assertEqual(2,self.count(g.dispatch_journal))
         # Apparent cumulative zero before ACK (even a coherent claimed
         # aggregate) must not be treated as original unknown CREATED state.
         with self.engine.begin() as db:
@@ -878,6 +903,14 @@ class NativeUSOrdinal2Candidate(PreparedLifecycle):
         with self.engine.begin() as db:
             db.execute(settlement_evidence.update().where(settlement_evidence.c.client_order_key==proof.client_key).values(execution_qty=None))
         self.assertEqual(before2,full_snapshot())
+        # Same callback mutation controls in actual original receipt drain;
+        # application/evidence were staged in the same transaction. Each
+        # prefix rejection must roll the malicious fixture mutation back too.
+        for kind in ("TARGET","ENROLLMENT","CASH_REFRESH"):
+            with patch.object(second_route,"source",source_mutation(kind)):
+                with self.assertRaisesRegex(SettlementConflict,"US_STANDARD_TP1_SECOND_RECEIPT_PREFIX_UNPROVEN"):
+                    rt.receipts.drain(rec2)
+            self.assertEqual(before2,full_snapshot())
         original_record=g.claims.record_observation
         trace=[]
         def fail_after_claim(id2,**kw):
@@ -967,7 +1000,8 @@ class NativeUSOrdinal2Candidate(PreparedLifecycle):
             product_stage_completed=False,first_frozen_unchanged=True,distinct_native_client_attempt=True,
             fake_sell=2,actual_orders=0,retry_fake_only=True,third_order=0,late_old_contradiction_pending=True,
             stale_source_preio_denied=True,preio_false_zero_denied=True,ack_null_aggregate_denied=True,prior_evidence_corruption_denied=True,
-            pending_replay_missing_marker_denied=True,duplicate_economics_pending=True,exact_atomic_rollbacks=5,receipt_replay_unchanged=True,
+            pending_replay_missing_marker_denied=True,duplicate_economics_pending=True,
+            after_leg_root_refresh_mutations_denied=6,exact_atomic_rollbacks=8,receipt_replay_unchanged=True,
             native_quote_expired_before_receipt=True,raw_source_authenticated=False,
             reserve_ms=reserve2_ms,arm_ms=arm2_ms,fake_ms=fake2_ms,receipt_ms=receipt2_ms,
             elapsed_ms=(perf_counter()-start)*1000),flush=True)
