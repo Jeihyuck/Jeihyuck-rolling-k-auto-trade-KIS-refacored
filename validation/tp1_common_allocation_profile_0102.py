@@ -66,9 +66,11 @@ def _count_paths():
         counters["row_digest_input_rows"]+=len(v)
         return rows(v)
     def row_extract(row,table):
+        before_copy=counters["outer_deepcopy_top_calls"]
         result=extract(row,table);counters["extract_calls"]+=1
         if result is not None:
-            counters["extract_per_field_deepcopy_calls"]+=len(result)
+            counters["extract_returned_columns"]+=len(result)
+            counters["extract_per_field_deepcopy_calls"]+=counters["outer_deepcopy_top_calls"]-before_copy
             counters["extract_exact_immutable_leaf_calls"]+=sum(
                 type(v) in (type(None),bool,int,str,float,Decimal,date) for v in result.values())
         return result

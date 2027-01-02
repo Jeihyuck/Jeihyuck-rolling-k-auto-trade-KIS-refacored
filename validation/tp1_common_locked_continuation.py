@@ -6,6 +6,8 @@ world as a production multi-symbol history gate. Market adapter owns original
 native raw source/authentication and verifies exact same-connection proof.
 """
 from copy import deepcopy
+from contextvars import ContextVar
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date,datetime
 from decimal import Decimal
@@ -77,11 +79,38 @@ def _row_digest(row):
     # type-tagged full inventory fingerprint. Original dispatch row stores
     # only JSON-compatible fields and its opaque token/epoch/snapshot.
     return digest(row)
-def _rows_digest(rows):return digest(sorted((_primitive(r) for r in rows),key=dump))
+# Explicit validation-only selected experiment. Default old behavior,
+# no production caller or policy/authority change.
+_raw_allocation_fast=ContextVar("fixture_raw_allocation_fast",default=False)
+@contextmanager
+def raw_allocation_mode(fast=False):
+    if type(fast) is not bool:raise ValueError("explicit raw allocation fixture mode")
+    token=_raw_allocation_fast.set(fast)
+    try:yield
+    finally:_raw_allocation_fast.reset(token)
+
+
+def _rows_digest(rows):
+    if not _raw_allocation_fast.get():
+        return digest(sorted((_primitive(r) for r in rows),key=dump))
+    # Original canonical ASCII compact JSON of a sorted list, with each
+    # row serialized exactly once. Same order, duplicates and error order.
+    return hash_text("["+",".join(sorted(dump(_primitive(r)) for r in rows))+"]")
+
+
+def _copy_raw_field(value):
+    # Exact immutable leaves only; datetime may carry mutable tzinfo,
+    # quoted_name/subclasses/unknown and every container use original
+    # per-field deepcopy. Never change any untrusted callback deepcopy.
+    if type(value) in (type(None),bool,int,str,float,Decimal,date):
+        return value
+    return deepcopy(value)
 
 
 def _extract(row,table):
     if any(row[c] is None for c in table.primary_key.columns):return None
+    if _raw_allocation_fast.get():
+        return {c.name:_copy_raw_field(row[c]) for c in table.columns}
     return {c.name:deepcopy(row[c]) for c in table.columns}
 
 
