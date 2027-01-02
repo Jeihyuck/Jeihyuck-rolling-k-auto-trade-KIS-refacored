@@ -16,7 +16,7 @@ import trader.compact_core_v4.kr_tp_stage_ledger as native_stage
 from kr_tp1_keep25_fixture import KRKeep25PrefixAudit,verify_buy_only,build_first_prefix
 from kr_tp1_selective_fake_execution_fixture import (need,ClosedPriorRootsReadOnly,TypedFixturePreIO,
     TypedFixtureReceipt,SAFETY,FixtureFinalFence)
-from kr_tp1_selected_cancel_fixture import one,canonical_no,cancel_qty,raw_clock,ATTEMPT
+from kr_tp1_selected_cancel_fixture import one,canonical_no,cancel_qty,raw_clock,capture_payload,q,ATTEMPT
 from tp1_common_orderless_continuation import dump,digest
 from trader.compact_core_v4.kr_tp_stage_ledger import (KRStageGuard,KRStageLedger,STAGES,RUNNER_STAGES,stage_identity,
     _collect_stage_rows,_exact_terminal_stage_identity,_exact_terminal_stage_legacy_proof,_exact_terminal_stage_economics)
@@ -60,6 +60,9 @@ class TypedLedger:
     digest:str|None=None
     next_stage:str|None=None
     holding:int|None=None
+    last_terminal_observed:datetime|None=None
+    last_terminal_snapshot:str|None=None
+    last_terminal_revision:int|None=None
     order_authorized:bool=False
     stage_authorized:bool=False
 
@@ -107,7 +110,7 @@ class KRDownstreamFixture:
             need(st in self.closed);out.append(self.closed[st].book.rows[-1])
         return out
 
-    def binding_body(self,spec,p,*,term,snapshot,first,target,candidate,legacy):
+    def binding_body(self,spec,p,*,term,snapshot,revision,first,target,candidate,legacy):
         identity=self.identity(spec)
         return dict(kind=BIND,fixture_only=True,real_order_authorized=False,stage=spec.stage,
             action_key=identity.action_key,attempt_id=spec.attempt,client_key=spec.client,tick=spec.tick,
@@ -116,7 +119,7 @@ class KRDownstreamFixture:
             root_target=target,first_prefix=first,candidate_contract=candidate,legacy_contract=legacy,
             predecessor=p["stage_ledger_digest"],native_proof_digest=kr_proof_digest(p),
             event_id=p["event_id"],event_digest=p["event_digest"],qty=p["qty"],holding=p["holding"],
-            orderable=p["orderable"],writer_term=term,custody_snapshot=snapshot)
+            orderable=p["orderable"],writer_term=term,custody_snapshot=snapshot,custody_revision=revision)
 
     def raw_ack(self,identity,spec,j,ack):
         if ack is None:return None
@@ -125,7 +128,9 @@ class KRDownstreamFixture:
         need(j is not None and ar.intent==j["kr_native_intent"] and ar.dispatch_token_digest==j["token_digest"]
             and ar.broker_order_no==spec.odno and ack["native_receipt_digest"]==ar.receipt_digest
             and ack["proof_digest"]==ar.proof_digest and ack["native_received_at"]==ar.received_at
-            and ack["client_key"]==spec.client and ack["side"]=="SELL" and ack["symbol"]==self.symbol)
+            and ack["client_key"]==spec.client and ack["side"]=="SELL" and ack["symbol"]==self.symbol
+            and ack["market"]=="KR" and ack["account"]==identity.account_id and ack["trade_date"]==identity.trade_date
+            and ack["exchange"]=="KRX" and ack["broker_order_no"]==spec.odno)
         return ar
 
     def own_economics(self,c,spec,identity,p,r,j,*,require_terminal=False):
@@ -140,7 +145,8 @@ class KRDownstreamFixture:
         rr=rec[0];need(ack is not None and rr["state"] in ("PENDING","APPLIED"))
         body,actual,obs,attempt,phys=_decode_sell_receipt(rr,rr["digest"])
         need(actual==identity and attempt==spec.attempt and phys==self.physical and type(obs) is ExactKRCumulativeSellObservation
-            and obs.broker_order_no==spec.odno and obs.client_order_key==spec.client and obs.requested_qty==p["qty"]
+            and obs.broker_order_no==spec.odno and obs.client_order_key==spec.client and obs.exchange=="KRX" and obs.currency=="KRW"
+            and obs.requested_qty==p["qty"]
             and obs.cumulative_qty==p["qty"] and obs.cumulative_notional>0 and receipt_ack_matches(ack,obs))
         # Independently retained exact original native fake book, full only.
         # Never promote partial, cancel, missing source or a reconstructed
@@ -158,8 +164,8 @@ class KRDownstreamFixture:
             and raw_rows_digest((raw,))==obs.evidence_digest and canonical_no(raw["odno"])==spec.odno
             and raw["pdno"]==self.symbol and raw["market"]=="J" and raw["ord_dt"]==identity.trade_date.strftime("%Y%m%d")
             and raw["sll_buy_dvsn_cd"]=="01" and raw["ord_dvsn_cd"]=="01"
-            and int(raw["ord_qty"])==int(raw["tot_ccld_qty"])==p["qty"]
-            and Decimal(raw["tot_ccld_amt"])==obs.cumulative_notional and int(raw["rmn_qty"])==cancel_qty(raw)==int(raw["rjct_qty"])==0
+            and q(raw,"ord_qty")==q(raw,"tot_ccld_qty")==p["qty"]
+            and Decimal(raw["tot_ccld_amt"])==obs.cumulative_notional and q(raw,"rmn_qty")==cancel_qty(raw)==q(raw,"rjct_qty")==0
             and submitted.replace(microsecond=0)<=raw_clock(raw)<=self.acks[spec.stage].received_at)
         extra.append((g.receipts,"digest",rr["digest"]))
         app=one(c,applications,settlement_key=canonical_settlement_key(obs));ev=one(c,evidence,evidence_id=_evidence_id(obs))
@@ -192,9 +198,9 @@ class KRDownstreamFixture:
         need(o is not None and side is not None)
         p=o["native_kr_proof"];b=json.loads(side["body"])
         need(type(p) is dict and p["kind"]==V2 and kr_proof_digest(p)==o["native_kr_proof_digest"]
-            and b==self.binding_body(spec,p,term=b["writer_term"],snapshot=b["custody_snapshot"],
+            and b==self.binding_body(spec,p,term=b["writer_term"],snapshot=b["custody_snapshot"],revision=b["custody_revision"],
                 first=b["first_prefix"],target=b["root_target"],candidate=b["candidate_contract"],legacy=b["legacy_contract"])
-            and side["body"]==dump(b) and side["digest"]==digest(b)
+            and side["body"]==dump(b) and side["digest"]==digest(b) and type(b["custody_revision"]) is int and b["custody_revision"]>=0
             and p["action_key"]==identity.action_key==o["action_key"] and p["cycle"]==identity.lifecycle_id
             and p["symbol"]==self.symbol and p["stage"]=="KR_US_"+spec.stage and p["reason"]=="KR_TAKE_PROFIT_"+spec.stage
             and p["contract_sha"]==self.fx.base["sha256"]==b["legacy_contract"]
@@ -216,11 +222,15 @@ class KRDownstreamFixture:
         if j is not None:extra.append((g.dispatch_journal,"attempt_id",spec.attempt))
         else:need(one(c,g.dispatch_journal,attempt_id=spec.attempt) is None)
         econ,obs=self.own_economics(c,spec,identity,p,r,j,require_terminal=terminal)
+        if terminal:
+            cap=self.closed[spec.stage];need(cap.snapshot==b["custody_snapshot"] and cap.revision==b["custody_revision"]+1)
         return dict(spec=spec,identity=identity,p=p,b=b,item=item,r=r,j=j,projected=projected,extra=extra+econ,obs=obs)
 
     def policy_replay(self,link,ledger):
         spec=link["spec"];p=link["p"];item=link["item"];b=link["b"]
         need(ledger.next_stage==spec.stage and ledger.holding==p["holding"]==p["orderable"]
+            and item.event.observed_at>ledger.last_terminal_observed and b["custody_revision"]>ledger.last_terminal_revision
+            and b["custody_snapshot"]!=ledger.last_terminal_snapshot
             and b["first_prefix"]==ledger.first_prefix.digest and b["root_target"]==ledger.root.target_digest
             and b["candidate_contract"]==ledger.root.candidate_sha and b["legacy_contract"]==ledger.root.legacy_sha
             and b["predecessor"]==p["stage_ledger_digest"]==ledger.digest)
@@ -233,7 +243,7 @@ class KRDownstreamFixture:
             verified_stage_state=True,unresolved_sell=False,other_safety_exit=False,order_type="MARKET",stage_ledger_digest=ledger.digest)
         need(type(actual.proof) is KRProtectionProof and actual.proof.payload()==p)
 
-    def seed(self,root,prefix,states,prior):
+    def seed(self,root,prefix,states,prior,cap):
         ordered=tuple(s for s in STAGES if s in states)
         need(ordered==STAGES[:len(ordered)] and len(ordered)>=1)
         d=digest(dict(kind=CHAIN,first_prefix=prefix.digest,market="KR",account=root.identity.account_id,
@@ -242,7 +252,7 @@ class KRDownstreamFixture:
             native_lifecycle=self.fx.fixture_native_lifecycle,portfolio="portfolio-A",prior=prior))
         return TypedLedger("KR_TYPED_PREFIX_AUDIT_ONLY",root,prefix,dict(states),d,
             STAGES[len(ordered)] if len(ordered)<len(STAGES) else None,
-            root.initial_holding-sum(states[x]["filled_qty"] for x in ordered))
+            root.initial_holding-sum(states[x]["filled_qty"] for x in ordered),cap.observed,cap.snapshot,cap.revision)
 
     def chain(self,c,*,active=None,current=False):
         """Typed exact global closed-world prefix + optional known own action.
@@ -297,20 +307,25 @@ class KRDownstreamFixture:
         need(actual==obs and requested==2 and row[rt._sell.outcomes.c.native_kr_proof]==p and row[g.receipts.c.digest]==self.first_cap.receipt)
         leg=self.first.stage_leg(self.first_cap,first);prefix=build_first_prefix(root,leg)
         states={"TP1":dict(status="FILLED",broker_fill_proven=True,target_qty=2,filled_qty=2)};prior=[]
-        ledger=self.seed(root,prefix,states,prior)
+        ledger=self.seed(root,prefix,states,prior,self.first_cap)
         for st in closed:
             link=links[st];self.policy_replay(link,ledger);o=link["obs"]
             states[st]=dict(status="FILLED",broker_fill_proven=True,target_qty=o.requested_qty,filled_qty=o.cumulative_qty)
             prior.append(dict(stage=st,trade_date=link["identity"].trade_date.isoformat(),binding_digest=digest(link["b"]),
                 action_key=link["identity"].action_key,attempt=link["spec"].attempt,client=link["spec"].client,
                 native_proof_digest=kr_proof_digest(link["p"]),receipt=self.closed[st].receipt,
-                evidence=_evidence_id(o),qty=o.cumulative_qty,notional=str(int(o.cumulative_notional))))
-            ledger=self.seed(root,prefix,states,prior)
+                evidence=_evidence_id(o),qty=o.cumulative_qty,notional=str(int(o.cumulative_notional)),
+                terminal_source_digest=digest(capture_payload(self.closed[st]))))
+            ledger=self.seed(root,prefix,states,prior,self.closed[st])
         if live is not None:self.policy_replay(live,ledger)
         if current:
             need(h["uncertain"] is False and h["uncertain_reason"] is None and h["holding"]==h["orderable"]==ledger.holding
-                and ledger.holding>0 and account_balance_current(h,self.scope,e.identity,1,lambda:self.fx.now,conn=c,gateway=g))
-            if live is not None:need(live["r"]["filled"]==0 and live["r"]["terminal"] is False)
+                and ledger.holding>0 and h["revision"]>ledger.last_terminal_revision and h["snapshot_id"]!=ledger.last_terminal_snapshot
+                and isinstance(h["account_source_proof"],dict)
+                and datetime.fromisoformat(h["account_source_proof"]["observed"])>ledger.last_terminal_observed
+                and account_balance_current(h,self.scope,e.identity,1,lambda:self.fx.now,conn=c,gateway=g))
+            if live is not None:need(live["r"]["filled"]==0 and live["r"]["terminal"] is False
+                and h["revision"]==live["b"]["custody_revision"] and h["snapshot_id"]==live["b"]["custody_snapshot"])
         return ledger,live,h
 
     @contextmanager
@@ -328,11 +343,12 @@ class KRDownstreamFixture:
             finally:self.legacy_call.reset(token)
         def reader(c,gw,**kw):
             ctx=self.reserve_call.get()
-            if ctx is None:return old_reader(c,gw,**kw)
+            if (ctx is None or gw is not g or kw.get("scope")!=self.scope or kw.get("symbol")!=self.symbol
+                    or kw.get("cycle")!=e.identity.lifecycle_id):return old_reader(c,gw,**kw)
             try:
                 need(gw is g and kw["scope"]==self.scope and kw["symbol"]==self.symbol and kw["cycle"]==e.identity.lifecycle_id
                     and kw["native_lifecycle"]==self.fx.fixture_native_lifecycle and kw["portfolio_epoch"]=="portfolio-A"
-                    and kw["contract_sha"]==self.fx.base["sha256"] and kw["outcomes"] is rt._sell.outcomes and kw["events"] is rt._inbox.events
+                    and kw["include_runner"] is True and kw["contract_sha"]==self.fx.base["sha256"] and kw["outcomes"] is rt._sell.outcomes and kw["events"] is rt._inbox.events
                     and self.legacy_call.get()==ctx["claim"])
                 ledger,_,h=self.chain(c,current=True)
                 expected=ctx["spec"].stage if ctx["spec"] is not None else None
@@ -351,7 +367,7 @@ class KRDownstreamFixture:
                     and guard.scope==scope and guard.symbol==symbol and guard.cycle==identity.lifecycle_id
                     and guard.native_lifecycle==self.fx.fixture_native_lifecycle and guard.portfolio_epoch=="portfolio-A"
                     and guard.contract_sha==self.fx.base["sha256"] and guard.outcomes is rt._sell.outcomes
-                    and guard.events is rt._inbox.events and guard.next_stage==ctx["spec"].stage)
+                    and guard.events is rt._inbox.events and guard.include_runner is True and guard.next_stage==ctx["spec"].stage)
                 ledger,_,h=self.chain(c,current=True)
                 need(ledger.digest==guard.digest==ctx["proof"].stage_ledger_digest and ledger.next_stage==ctx["spec"].stage
                     and h["snapshot_id"]==ctx["snapshot"] and ledger.holding==ctx["proof"].holding==ctx["proof"].orderable
@@ -370,6 +386,8 @@ class KRDownstreamFixture:
                     and guard.digest==p.stage_ledger_digest and kw["custody_snapshot_id"]==ctx["snapshot"]):
                 ctx["proof"]=p;ctx["guard"]=guard
                 return old_handoff(claim,**kw)
+            if ctx is not None and ctx["spec"] is None:
+                return HandoffResult("FIXTURE_RUNNER_READ_ONLY",kw["attempt_id"])
             # Preserve independent actual original hard/soft stop outside
             # typed stage reader, no TP ledger prerequisite.
             if (self.legacy_call.get()==claim and type(p) is KRProtectionProof and p.reason in SAFETY
@@ -395,7 +413,7 @@ class KRDownstreamFixture:
                 c,ledger,h=ctx["verified"]
                 need(c is kw["_conn"] and c.in_transaction())
                 p=ctx["proof"].payload();root=ledger.root
-                body=self.binding_body(ctx["spec"],p,term=kw["writer_term"],snapshot=ctx["snapshot"],first=ledger.first_prefix.digest,
+                body=self.binding_body(ctx["spec"],p,term=kw["writer_term"],snapshot=ctx["snapshot"],revision=h["revision"],first=ledger.first_prefix.digest,
                     target=root.target_digest,candidate=root.candidate_sha,legacy=root.legacy_sha)
                 c.execute(self.bindings.insert().values(attempt_id=attempt,body=dump(body),digest=digest(body)))
                 if ctx["fault"] is not None:ctx["fault"]()
@@ -425,7 +443,9 @@ class KRDownstreamFixture:
                 stack.enter_context(patch.object(native_runtime,"read_stage_ledger",reader))
                 def guard_factory(*a,**kw):
                     ctx=self.reserve_call.get()
-                    return (SelectedTypedStageGuard if ctx is not None and ctx["spec"] is not None else KRStageGuard)(*a,**kw)
+                    selected_call=(ctx is not None and ctx["spec"] is not None and len(a)>=3
+                        and a[0]==self.scope and a[1]==self.symbol and a[2]==e.identity.lifecycle_id)
+                    return (SelectedTypedStageGuard if selected_call else KRStageGuard)(*a,**kw)
                 stack.enter_context(patch.object(native_runtime,"KRStageGuard",guard_factory))
                 stack.enter_context(patch.object(native_stage,"validate_stage_guard",validator))
                 stack.enter_context(patch.object(rt,"reserve_pb1_protection",side_effect=runtime_call))
@@ -502,8 +522,8 @@ class SelectedDownstreamReceipt(TypedFixtureReceipt):
             need(kw.get("identity")==self.x.identity and kw.get("attempt_id")==spec.attempt
                 and kw.get("client_key")==spec.client and kw.get("symbol")==self.x.symbol
                 and kw.get("broker_order_no")==spec.odno and book==manager.books.get(spec.stage))
-            raw=book.rows[-1];need(int(raw["ord_qty"])==int(raw["tot_ccld_qty"]) and int(raw["rmn_qty"])==0
-                and cancel_qty(raw)==0 and int(raw["rjct_qty"])==0)
+            raw=book.rows[-1];need(q(raw,"ord_qty")==q(raw,"tot_ccld_qty") and q(raw,"rmn_qty")==0
+                and cancel_qty(raw)==0 and q(raw,"rjct_qty")==0)
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError) as exc:
             raise SettlementConflict("FIXTURE_DOWNSTREAM_FULL_NATIVE_CAPTURE_REQUIRED") from exc
         return super().receive_sell(**kw)

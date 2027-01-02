@@ -104,7 +104,32 @@ class KRDownstreamNativeFixture(KRKeep25Fixture):
                     c.execute(m.bindings.update().where(m.bindings.c.attempt_id==spec.attempt).values(body=dump(bad),digest=digest(bad)))
                 self.assertIsNone(ex.preio.arm_selected(spec.attempt,snapshot))
                 with self.engine.begin() as c:c.execute(m.bindings.update().where(m.bindings.c.attempt_id==spec.attempt).values(body=side["body"],digest=side["digest"]))
+                # Coherently rehashed original V2 proof plus fixture binding
+                # cannot create an arbitrary typed predecessor or new kind.
+                for edits in ({"stage_ledger_digest":"c"*64},{"kind":"KR_PB1_NATIVE_SELECTIVE_TP1_FIXTURE_V1"}):
+                    forged=proof|edits
+                    changed=json.loads(side["body"]);changed["predecessor"]=forged["stage_ledger_digest"]
+                    changed["native_proof_digest"]=kr_proof_digest(forged)
+                    with self.engine.begin() as c:
+                        c.execute(self.rt._sell.outcomes.update().where(self.rt._sell.outcomes.c.attempt_id==spec.attempt)
+                            .values(native_kr_proof=forged,native_kr_proof_digest=kr_proof_digest(forged)))
+                        c.execute(m.bindings.update().where(m.bindings.c.attempt_id==spec.attempt).values(body=dump(changed),digest=digest(changed)))
+                    self.assertIsNone(ex.preio.arm_selected(spec.attempt,snapshot))
+                    with self.engine.begin() as c:
+                        c.execute(self.rt._sell.outcomes.update().where(self.rt._sell.outcomes.c.attempt_id==spec.attempt)
+                            .values(native_kr_proof=proof,native_kr_proof_digest=kr_proof_digest(proof)))
+                        c.execute(m.bindings.update().where(m.bindings.c.attempt_id==spec.attempt).values(body=side["body"],digest=side["digest"]))
+                with self.engine.begin() as c:c.execute(self.g.actions.update().where(self.g.actions.c.action_key==out.identity.action_key)
+                    .values(trade_date=self.scope.trading_date-timedelta(days=1)))
+                self.assertIsNone(ex.preio.arm_selected(spec.attempt,snapshot))
+                with self.engine.begin() as c:c.execute(self.g.actions.update().where(self.g.actions.c.action_key==out.identity.action_key)
+                    .values(trade_date=self.scope.trading_date))
+                with self.engine.begin() as c:c.execute(self.g.dispatch_journal.insert().values(attempt_id="orphan-downstream-"+stage,
+                    token_digest="e"*64,action_key="e"*64,writer_term=1,snapshot_id="unmatched",status="POSSIBLE_SEND",kr_native_intent=None))
+                self.assertIsNone(ex.preio.arm_selected(spec.attempt,snapshot))
+                with self.engine.begin() as c:c.execute(self.g.dispatch_journal.delete().where(self.g.dispatch_journal.c.attempt_id=="orphan-downstream-"+stage))
                 permit=ex.preio.arm_selected(spec.attempt,snapshot);self.assertIsNotNone(permit)
+                self.assertEqual("PERMIT_INVALID_OR_SPENT",self.rt.dispatch_sell_fake(permit,self.transport,verified_fresh_quote=True))
                 self.assertEqual("FAKE_ACK_OBSERVED",ex.preio.dispatch_selected(permit,self.transport))
                 self.assertEqual("PERMIT_INVALID_OR_SPENT",ex.preio.dispatch_selected(permit,self.transport))
                 ack,book=self.sources(spec,out,28);m.acks[stage]=ack;m.books[stage]=book
@@ -184,3 +209,20 @@ class KRDownstreamNativeFixture(KRKeep25Fixture):
             remaining_holding=5,actual_fake_sell_posts=3,actual_real_orders=0,same_day_runner="V3_POST_ENTRY_KIS_HIGH_MISSING",
             predecessor_digest_typed=True,legacy_contract_unchanged=True,pending_replay_fault_rollback=True,
             direct_generic_and_legacy_fenced=True,stage_authorized=False),sort_keys=True))
+
+    def test_actual_hard_stop_unblocked_by_bad_typed_stage_prefix(self):
+        cap,first_prefix=self.first_actual();m=self.manager
+        with self.engine.begin() as c:
+            target=c.execute(sa.select(self.registry.targets)).mappings().one()
+            c.execute(self.registry.targets.update().values(digest="0"*64))
+        self.assertEqual("KR_TYPED_PREFIX_UNPROVEN",m.read_current().status)
+        with m.installed():
+            claim,hp,snapshot=self.current_price(22,23,12400,8)
+            result=m.reserve_stage(SPECS["TP2"],claim,hp,snapshot)
+            self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",8,"SELL:HARD_STOP:FULL_EXIT"),
+                (result.status,result.qty,result.identity.action))
+        with self.engine.begin() as c:c.execute(self.registry.targets.update().values(digest=target["digest"]))
+        self.assertEqual(["a",ATTEMPT],self.transport.requests)
+        self.assertEqual(3,self.count(self.g.actions));self.assertEqual(0,self.count(m.bindings))
+        print("KR_TYPED_DOWNSTREAM_HARD_PRIORITY_FIXTURE",json.dumps(dict(bad_typed_prefix=True,actual_native_hard_reserved=8,
+            hard_fake_posts=0,stage_binding=0,actual_real_orders=0),sort_keys=True))
