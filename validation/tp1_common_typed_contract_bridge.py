@@ -462,24 +462,27 @@ class TypedNativeTargetRegistry(FixtureRegistry):
         if projection is None or projection!=enrollment:return None
         return self._verify_market_retained_target(c,retained,buy)
 
-    def _verify_market_retained_target(self,c,retained,buy):
+    def _verify_market_retained_target(self,c,retained,buy,*,_us_source=None,row=None,key=None):
         body=_parse(retained.body)
         e=self.inbox.events
-        ev=c.execute(sa.select(e).where(e.c.identity==body["event_id"])).mappings().one_or_none()
+        ev=(_us_source.target_event(c,self.targets,key,row,e,body["event_id"]) if _us_source is not None else
+            c.execute(sa.select(e).where(e.c.identity==body["event_id"])).mappings().one_or_none())
         if ev is None:return None
         item=decode(ev["payload"],ev["digest"])
         if self.verify_historical_target(deepcopy(body),original_item=item,enrollment=deepcopy(buy)) is not True:return None
         return retained
 
-    def _us_projected_retained_target(self,c,row,key,source):
+    def _us_projected_retained_target(self,c,key,source):
         # Isolated composed reader only. No caller-supplied verified result:
         # original complete historical BUY verifier runs on exact source once.
         # Outer callback MUST perform source.revalidate() before return.
         projection,buy=self._native_projection(c,key,_us_projection=source)
         if projection is None:return None,None
-        retained=super()._verified_target(c,row,key,projection)
+        row=source.target_row(c,self.targets,key)
+        if row is None:return None,None
+        retained=super()._verified_target(c,row,key,projection,_us_source=source)
         if retained is None:return None,None
-        retained=self._verify_market_retained_target(c,retained,buy)
+        retained=self._verify_market_retained_target(c,retained,buy,_us_source=source,row=row,key=key)
         return (retained,buy) if retained is not None else (None,None)
 
     def freeze(self,claim,*,symbol,cycle,holdings,decision,term,snapshot_id,clock,max_quote_age):

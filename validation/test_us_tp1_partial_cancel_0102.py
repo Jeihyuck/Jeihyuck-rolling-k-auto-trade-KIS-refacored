@@ -403,9 +403,7 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                 req(en is not None and buy is not None and buy.order_authorized is False and row is not None,"target enrollment")
                 retained=reg._verified_target(c,row,stagekey,en)
             else:
-                row=one(c,reg.targets,stagekey)
-                req(row is not None,"projected target enrollment")
-                retained,buy=reg._us_projected_retained_target(c,row,stagekey,source)
+                retained,buy=reg._us_projected_retained_target(c,stagekey,source)
                 req(buy is not None and buy.order_authorized is False,"exact projected native BUY")
             req(retained is not None and retained.digest==frozen.digest and retained.order_authorized is False,"first target")
             d=json.loads(retained.body);binding2=json.loads(buy.binding_json)
@@ -648,12 +646,11 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                     and build_current(c,rr)==cust and prior==common_root(c)[1])
             from tp1_common_us_read_projection import USNativeReadProjection
             from tp1_native_buy_enrollment_probe import key as native_enrollment_key
-            from tp1_common_typed_contract_bridge import read_typed_enrollment
             import tp1_common_us_read_projection as source_module
             def source_reader(c):
                 return USNativeReadProjection(c,runtime=rt,enrollment_table=reg.native_enrollment,
                     enrollment_key=native_enrollment_key(reg.buy_identity),identity=reg.buy_identity,
-                    symbol=reg.buy_symbol,receipt_digest=reg.original_receipt_digest)
+                    symbol=reg.buy_symbol,receipt_digest=reg.original_receipt_digest,target_table=reg.targets,target_key=stagekey)
             def root_snapshot(c):
                 source=source_reader(c);rr,b=build_root(c,source=source,return_buy=True)
                 p=PriorTerminalRoot(b.context.identity,b.context.attempt_id,b.context.client_key,"BUY",
@@ -665,7 +662,7 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                 value,source=root_snapshot(c)
                 req(source.revalidate(),"fresh exact native snapshot after market verifier")
                 return value
-            def common_market_inventory_projected(c,rr,prior,inventory,legs):
+            def common_market_inventory_projected(c,rr,prior,inventory,legs,*,_current_reader=build_current):
                 book_rows=c.execute(sa.select(source_table).limit(3)).mappings().all()
                 expected={(proof.attempt_id,"PARTIAL_BOOK",partial_book.raw_pages_json,partial_book.raw_pages_digest),
                     (proof.attempt_id,"CANCEL_SOURCE",dump(native_source.payload()),native_source.sha256)}
@@ -675,7 +672,7 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                 # Preserve independent LEG/CURRENT proof checks and ensure
                 # the immutable original BUY source remains exact AFTER them.
                 valid=(result[0]==rr and result[1]==prior and len(legs)==1
-                    and build_leg(c,rr)==legs[0] and build_current(c,rr)==cust)
+                    and build_leg(c,rr)==legs[0] and _current_reader(c,rr)==cust)
                 return valid and source.revalidate()
             old_kw=dict(runtime=rt,identity=sell,symbol=symbol,writer_term=1,snapshot_id=fresh_snap,
                 market_proof_table=g.us_standard_tp1_proofs,market_source_tables=(source_table,),
@@ -885,6 +882,28 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                     self.assertNotEqual("REMAINDER_AUDIT_ONLY",denied.status);self.assertFalse(denied.order_authorized)
                 self.assertEqual(1,market_calls[0]);sp.rollback()
             self.assertEqual(expected_buy,native_read(True))
+            # First target decision event differs from later stage SELL
+            # event and is not in the outer linked outcome projection.
+            # Last market current callback can mutate it after root verification;
+            # projected independent final snapshot must include it.
+            first_target_id=json.loads(frozen.body)["event_id"]
+            self.assertNotEqual(first_target_id,json.loads(proof.body)["event_id"])
+            market_inventory_calls=[0];current_mutations=[0]
+            def after_first_target(c,rr):
+                value=build_current(c,rr);current_mutations[0]+=1
+                self.assertEqual(1,c.execute(rt._inbox.events.update().where(
+                    rt._inbox.events.c.identity==first_target_id).values(digest="d"*64)).rowcount)
+                return value
+            def final_market(c,rr,prior,inventory,legs):
+                market_inventory_calls[0]+=1
+                return common_market_inventory_projected(c,rr,prior,inventory,legs,
+                    _current_reader=after_first_target if market_inventory_calls[0]==2 else build_current)
+            with db.begin_nested() as sp:
+                denied=read_locked_continuation(db,**(new_kw|dict(verify_market_inventory=final_market)))
+                self.assertEqual("CURRENT_CUSTODY_OR_DEBT_UNPROVEN",denied.status)
+                self.assertEqual((2,1),(market_inventory_calls[0],current_mutations[0]));self.assertFalse(denied.order_authorized)
+                sp.rollback()
+            self.assertEqual(read_locked_continuation(db,**old_kw),read_locked_continuation(db,**new_kw))
             # Actual PG READ COMMITTED split snapshot demonstration. Original
             # writer/custody remain locked, separate fixture corruption writes
             # only two unlocked historical tables. No valid instant during
@@ -914,7 +933,7 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
             exact_result=read_locked_continuation(db,**old_kw)
             self.assertEqual(exact_result,read_locked_continuation(db,**new_kw))
             print("COMMON_US_TYPED_SINGLE_SNAPSHOT_PARITY",dict(load=n,controls=labels,restored=len(labels),seed_drift=True,
-                duplicate_physical_outcome_constraint_and_projected_fanout_denied=True,after_market_callback_mutation_denied=True,old_split_wrong_audit=True,new_same_snapshot_denied=True,
+                duplicate_physical_outcome_constraint_and_projected_fanout_denied=True,after_market_callback_mutation_denied=True,first_target_NO_ORDER_event_mutation_denied=True,old_split_wrong_audit=True,new_same_snapshot_denied=True,
                 no_authority=True,original_callbacks_preserved=True),flush=True)
             from tp1_locked_projection_benchmark_0102 import compare_exact_locked_reads
             summary=compare_exact_locked_reads(db,lambda:read_locked_continuation(db,**old_kw),

@@ -6,6 +6,7 @@ from one subsequent statement. No mutation, live KIS auth, or permission.
 """
 from datetime import date
 from decimal import Decimal
+import json
 import sqlalchemy as sa
 from trader.compact_core_v4.original_ack_identity import original_ack_aliases,original_ack_filter
 from trader.settlement.core import SettlementObservation,SettlementConflict,canonical_settlement_key,_evidence_id
@@ -22,16 +23,28 @@ def _seed(obs):
 
 class USNativeReadProjection:
     """Exact single US BUY terminal audit source, same fixture writer connection."""
-    def __init__(self,c,*,runtime,enrollment_table,enrollment_key,identity,symbol,receipt_digest):
+    def __init__(self,c,*,runtime,enrollment_table,enrollment_key,identity,symbol,receipt_digest,target_table,target_key):
         g=runtime._gateway;cash=runtime._cash_gate
         if c.engine is not g.engine or not c.in_transaction() or identity.market!="US" or identity.strategy_owner!="US_STANDARD" or not receipt_digest:
             raise ValueError("isolated US terminal reader only")
         self.c=c;self.runtime=runtime;self.enrollment_table=enrollment_table
         self.enrollment_key=dict(enrollment_key);self.identity=identity;self.symbol=symbol
         self.receipt_digest=receipt_digest;self.rows={}
+        self.target_table=target_table;self.target_key=dict(target_key)
+        self.target_event_seed=None
+        # Target event ID is another non-authorizing lookup seed. Original
+        # target body and decision event come only from the rooted snapshot.
+        try:
+            raw_target=c.execute(sa.select(target_table.c.body).where(g._where(target_table,target_key))).scalar_one_or_none()
+            target_body=json.loads(raw_target)
+            first_id=target_body["event_id"]
+            if type(first_id) is str and len(first_id)==64:self.target_event_seed=first_id
+        except (ValueError,TypeError,KeyError,IndexError,AttributeError,ArithmeticError,RuntimeError):
+            pass
         en=enrollment_table;out=runtime._buy.outcomes;ev=runtime._inbox.events
         r=cash.reserved;a=g.actions;t=g.attempts;rr=g.receipts;k=g.ack_bindings
         j=g.dispatch_journal;refresh=cash.cash_refreshes
+        first=ev.alias("us_tp1_original_first_target_event");self.target_event_table=first;self.inbox_events=ev
         try:
             raw=c.execute(sa.select(rr.c.body).where(rr.c.digest==receipt_digest)).scalar_one_or_none()
             data=dict(raw["observation"]);data["broker_trade_date"]=date.fromisoformat(data["broker_trade_date"])
@@ -64,8 +77,10 @@ class USNativeReadProjection:
             .outerjoin(j,j.c.attempt_id==en.c.attempt_id)
             .outerjoin(refresh,refresh.c.attempt_id==en.c.attempt_id)
             .outerjoin(applications,applications.c.settlement_key==self.keys[0] if self.keys is not None else sa.false())
-            .outerjoin(evidence,evidence.c.evidence_id==self.keys[1] if self.keys is not None else sa.false()))
-        tables=(en,out,ev,r,a,t,rr,k,j,refresh,applications,evidence)
+            .outerjoin(evidence,evidence.c.evidence_id==self.keys[1] if self.keys is not None else sa.false())
+            .outerjoin(target_table,g._where(target_table,target_key))
+            .outerjoin(first,first.c.identity==self.target_event_seed if self.target_event_seed is not None else sa.false()))
+        tables=(en,out,ev,r,a,t,rr,k,j,refresh,applications,evidence,target_table,first)
         flags=(other_exists,pending_exists,cancel_exists,peer_exists)
         rows=self._rows(c,sa.select(*tables,*flags).select_from(source)
             .where(g._where(en,enrollment_key)).limit(2))
@@ -78,7 +93,7 @@ class USNativeReadProjection:
             self.rows[table]=None if row is None or any(row[col] is None for col in table.primary_key.columns) else {
                 col.name:row[col] for col in table.columns}
         self.fingerprint=digest(_primitive(dict(keys=self.keys,rows={table.name:self.rows[table] for table in tables},
-            flags=(self.other_attempt,self.pending,self.cancelled,self.alias_conflict),cardinality_valid=self.cardinality_valid)))
+            flags=(self.other_attempt,self.pending,self.cancelled,self.alias_conflict),cardinality_valid=self.cardinality_valid,target_event_seed=self.target_event_seed)))
     @staticmethod
     def _rows(c,query):return c.execute(query).mappings().all()
     def matches(self,c,*,runtime,enrollment_table,enrollment_key,identity,symbol,receipt_digest):
@@ -90,6 +105,17 @@ class USNativeReadProjection:
         row=self.rows[table]
         if row is None or any(row[k]!=v for k,v in where.items()):return None
         return row
+    def target_row(self,c,table,key):
+        if self.c is not c or self.target_table is not table or self.target_key!=key or not c.in_transaction():
+            raise ValueError("exact projected target scope")
+        return self.one(table,key)
+    def target_event(self,c,table,key,row,events,event_id):
+        exact=self.target_row(c,table,key)
+        if (events is not self.inbox_events or exact is None or dict(exact)!=dict(row)
+            or type(event_id) is not str or self.target_event_seed!=event_id
+            or json.loads(exact["body"]).get("event_id")!=event_id):
+            raise ValueError("untrusted target event seed drift")
+        return self.one(self.target_event_table,{"identity":event_id})
     def original_ack(self,table,attempt,obs):
         if self.keys!=_seed(obs):raise ValueError("receipt seed drift")
         if self.alias_conflict:raise SettlementConflict("US_ORIGINAL_ACK_ALIAS_CONFLICT")
@@ -100,5 +126,6 @@ class USNativeReadProjection:
         # New independent authoritative projection. No callback here: caller
         # must make this the final action of its explicit proof boundary.
         now=type(self)(self.c,runtime=self.runtime,enrollment_table=self.enrollment_table,
-            enrollment_key=self.enrollment_key,identity=self.identity,symbol=self.symbol,receipt_digest=self.receipt_digest)
+            enrollment_key=self.enrollment_key,identity=self.identity,symbol=self.symbol,receipt_digest=self.receipt_digest,
+            target_table=self.target_table,target_key=self.target_key)
         return now.fingerprint==self.fingerprint
