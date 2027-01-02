@@ -34,6 +34,15 @@ def raw_book(b):
     return dict(account=b.account_scope,epoch=b.trading_epoch_id,day=b.original_date.isoformat(),query_id=b.query_id,pages=b.pages,
         rows=list(b.rows),rows_sha256=b.rows_sha256,source=b.source,verified=b.verified,complete=b.complete)
 
+def prior_capture(cap,cancel):
+    # Retain actually available, already independently verified prior raw
+    # witnesses at NEW third admission. Not atomic capture of older events,
+    # no retrofit of any missing prior source and no authentication claim.
+    return dict(receipt=cap.receipt,book=raw_book(cap.book),ack=raw_ack(cap.ack),
+        observed=cap.observed.isoformat(),snapshot=cap.snapshot,revision=cap.revision,
+        cancel=cancel.payload(),retention_semantics="ACTUAL_AVAILABLE_PRIOR_RAW_AT_NEW_THIRD_ADMISSION",
+        actual_source_authenticated=False)
+
 class ProspectiveThird:
     def __init__(self,m):
         need(type(m) is KRThirdFinalFixture)
@@ -104,6 +113,8 @@ class ProspectiveThird:
             native_binding_digest=side["digest"],root_target_body=root.target_body,root_target_digest=root.target_digest,
             first_terminal_chain=first.terminal_chain_digest(root),second_terminal_chain=second.terminal_chain_digest(root),
             prior_first_source_digest=first.cancel.sha256,prior_second_source_digest=second.cancel.sha256,
+            prior_first_capture=prior_capture(m.second.cap,m.second.cancel),
+            prior_second_capture=prior_capture(m.second.partial_cap,m.second.cancel2),
             event_id=p["event_id"],event_digest=p["event_digest"],snapshot=p["custody_snapshot_id"],revision=p["custody_revision"]),inserted=True)
 
     def admission(self,c):
@@ -115,7 +126,9 @@ class ProspectiveThird:
             and side["body"]==dump(m.binding_body(a["native_proof"]))
             and hash_text(a["root_target_body"])==a["root_target_digest"]==a["native_proof"]["root_target_digest"]
             and a["second_terminal_chain"]==a["native_proof"]["prior_terminal_chain"]
-            and a["first_terminal_chain"]==a["native_proof"]["prior_first_terminal_chain"])
+            and a["first_terminal_chain"]==a["native_proof"]["prior_first_terminal_chain"]
+            and a["prior_first_capture"]==prior_capture(m.second.cap,m.second.cancel)
+            and a["prior_second_capture"]==prior_capture(m.second.partial_cap,m.second.cancel2))
         return v,a
 
     def ack_payload(self,c,verified):
