@@ -20,7 +20,7 @@ jobs:
         run: |
           set -euo pipefail
           BASE=d232515e7375610fc4e94e9bcbdd788dbb818827
-          test "$(git rev-parse HEAD^)" = 062e3a24ea497389d224463379255e795832810a
+          test "$(git rev-parse HEAD^)" = aee723e6b8c08bd854815bcaa6202239f1e02026
           git diff --exit-code "$BASE" HEAD -- trader migrations tests scripts
           test "$(git hash-object validation/token_owner_candidate/kis_us_client.py)" = 5995ec38e6c729df9a4ba6ad0aad9d7727d758a5
           test "$(git hash-object validation/native_token_owner_candidate_controls.py)" = 3f31a7245d4db9f71f2c2d126b7d9325c2f01bc9
@@ -41,7 +41,7 @@ jobs:
           run_phase() {
             local phase="$1"; local dir="$2"
             (cd "$RUNNER_TEMP/native-token-$tree-$dir"
-              env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$RUNNER_TEMP/native-candidate" MPLCONFIGDIR="$RUNNER_TEMP/font" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice STRATEGY_ENV=practice CANO=00000000 ACNT_PRDT_CD=01 US_BALANCE_EXCHANGES="NASD,NYSE,AMEX" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 RUNNER_TEMP="$RUNNER_TEMP" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" TOKEN_FIXTURE_PHASE="$phase" TOKEN_FIXTURE_V4="$tree" python - <<'PY'
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$RUNNER_TEMP/native-candidate" MPLCONFIGDIR="$RUNNER_TEMP/font" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice STRATEGY_ENV=practice CANO=00000000 ACNT_PRDT_CD=01 US_BALANCE_EXCHANGES="NASD,NYSE,AMEX" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 RUNNER_TEMP="$RUNNER_TEMP" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" TOKEN_FIXTURE_PHASE="$phase" TOKEN_FIXTURE_TREE="$tree" python - <<'PY'
           import sys,os,runpy
           def guard(e,a):
               if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network/process")
