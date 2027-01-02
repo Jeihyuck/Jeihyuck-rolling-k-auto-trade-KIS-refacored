@@ -3,6 +3,8 @@ settlement_inbox base0. Actual second native receipt rollback evidence.
 No product, operating DDL or real order."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime,timedelta
+from dataclasses import replace
+from trader.compact_core_v4.kr_ack_evidence import KRSubmitIntent
 from decimal import Decimal
 from time import monotonic
 from unittest.mock import patch
@@ -43,6 +45,11 @@ class ActualHardLogicalTargetIntermediate(ActualKRHardResidual):
         standalone=IsolatedPreIOFence(h.g,kr_session_gate=self.rt._protection)
         self.assertIsNone(standalone.arm(scope=self.scope,identity=identity,symbol=self.target,
             attempt_id=attempt,writer_term=1,custody_snapshot_id=h.snaps[self.target],verified_fresh_quote=True))
+        row=self.rt._linked(self.rt._sell.outcomes,identity,attempt,1);p=row["native_kr_proof"]
+        intent=KRSubmitIntent(p["portfolio_epoch"],p["order_type"],h.t.now)
+        self.assertIsNone(self.rt._sell_fence.arm(scope=self.scope,identity=identity,symbol=self.target,attempt_id=attempt,
+            writer_term=1,custody_snapshot_id=h.snaps[self.target],verified_fresh_quote=True,kr_intent=intent,
+            kr_quote_deadline=datetime.fromisoformat(p["quote_deadline"]),kr_expected_custody=(p["holding"],p["orderable"])))
         self.assertEqual(st,self.target_state(attempt))
         self.gate.set();first=self.finish_target()
         self.inspect(first,"LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",qty=3,armed=True,dispatch="FAKE_ACK_LOST")
@@ -71,6 +78,9 @@ class ActualHardLogicalTargetIntermediate(ActualKRHardResidual):
         # retry by providing fresh_validation or an ordinary custody flag.
         direct=h.g.claims.acquire(ident,attempt_id="forged-direct",requested_qty=7,client_order_key="forged-direct",fresh_validation=True)
         self.assertFalse(direct.acquired);self.assertEqual("KR_HARD_TARGET_PROOF_UNPROVEN",direct.reason)
+        for alias in (replace(ident,action_instance="foreign-hard"),replace(ident,action="SELL:EXIT_HARD_STOP:FULL_EXIT")):
+            direct=h.g.claims.acquire(alias,attempt_id="forged-hard-alias",requested_qty=7,client_order_key="forged-hard-alias",fresh_validation=True)
+            self.assertFalse(direct.acquired);self.assertEqual("KR_HARD_TARGET_PROOF_UNPROVEN",direct.reason)
         lower=h.g.reserve_sell(scope=self.scope,identity=ident,symbol=self.target,attempt_id="forged-reserve",client_order_key="forged-reserve",
             qty=7,writer_term=1,custody_snapshot_id=h.snaps[self.target],verified_fresh_custody=True)
         self.assertEqual("KR_HARD_TARGET_PROOF_UNPROVEN",lower.status);self.assertEqual(st,self.target_state(old))
