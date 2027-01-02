@@ -920,10 +920,18 @@ class NativeUSOrdinal2Candidate(PreparedLifecycle):
             db.execute(source_table.insert().values(attempt=stage2,kind="SECOND_BOOK",body=book2.raw_pages_json,digest=book2.raw_pages_digest))
         source2=dg(dict(kind="US_ORIGINAL_NATIVE_SECOND_CANDIDATE_FAKE_BOOK_V1",attempt_id=stage2,
                          client_key=p2.client_key,book=book2.raw_pages_digest,raw=exact2["raw"]))
-        t_start=perf_counter()
-        self.assertEqual("ACK_BOUND_NO_DISPATCH",rt.receipts.bind_ack(side="SELL",identity=sell,symbol=symbol,
-                 attempt_id=stage2,client_key=p2.client_key,broker_order_no="95",exchange="NASD",proof_digest=source2,authoritative_ack=True))
-        ack2_ms=(perf_counter()-t_start)*1000
+        def actual_ack():
+            return rt.receipts.bind_ack(side="SELL",identity=sell,symbol=symbol,
+                 attempt_id=stage2,client_key=p2.client_key,broker_order_no="95",exchange="NASD",proof_digest=source2,authoritative_ack=True)
+        if getattr(self,"_ack_interval_diagnostic",False):
+            from tp1_us_ack_interval_profile_0102 import profile_ack_interval
+            ack_result,ack_trace=profile_ack_interval(self.engine,actual_ack)
+            self.assertEqual("ACK_BOUND_NO_DISPATCH",ack_result)
+            ack2_ms=ack_trace["wall_ms"];self._ack_interval_trace=ack_trace
+        else:
+            t_start=perf_counter()
+            self.assertEqual("ACK_BOUND_NO_DISPATCH",actual_ack())
+            ack2_ms=(perf_counter()-t_start)*1000
         obs2=SettlementObservation("practice","US",sell.account_id,sell.trading_epoch_id,sell.strategy_owner,sell.lifecycle_id,
                 p2.client_key,sell.trade_date,"NASD","95","SELL",2,2,"KIS_ORDER_CUMULATIVE_ACTUAL",source2,"USD",offer_price)
         t_start=perf_counter()
