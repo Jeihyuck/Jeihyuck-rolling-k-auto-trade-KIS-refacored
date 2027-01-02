@@ -1,0 +1,47 @@
+name: Native US raw orderable source diagnostic (validation only)
+on:
+  push:
+    branches: ["validation-da-native-orderable-proof-0102"]
+permissions:
+  contents: read
+jobs:
+  native-balance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original source
+        run: |
+          set -euo pipefail
+          DA=206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          V4=d232515e7375610fc4e94e9bcbdd788dbb818827
+          test -z "$(git diff --name-only "$DA" HEAD -- trader migrations tests)"
+          git worktree add --detach "$RUNNER_TEMP/balance-da" "$DA"
+          git worktree add --detach "$RUNNER_TEMP/balance-v4" "$V4"
+          test "$(git hash-object "$RUNNER_TEMP/balance-da/trader/us/execution/kis_us_client.py")" = "eb5e015fbeb40570a34afa7f9152f97280985a76"
+          test "$(git hash-object "$RUNNER_TEMP/balance-da/trader/us/data_provider.py")" = "ec198436df380983a2519def9ca1f1e05a800b4c"
+          test "$(git hash-object "$RUNNER_TEMP/balance-da/trader/us/execution/order_router.py")" = "05997f00292c978b0b4d6770c4ff1d068ea8f05d"
+          test "$(git hash-object "$RUNNER_TEMP/balance-da/trader/us/execution/us_sell_qty_guard.py")" = "791a865492383a61af67a4d72c1184e6da842c40"
+          test "$(git hash-object "$RUNNER_TEMP/balance-da/trader/us/runner/protection_balance_observation.py")" = "c9907a6b7c91dca5fb7fa6334c6ab7f3e6137c27"
+          test "$(git hash-object "$RUNNER_TEMP/balance-v4/trader/compact_core_v4/recovery_sources.py")" = "29ea0c9fb2c186e75fe160ce281a0f5c4c598871"
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+          mkdir -p "$RUNNER_TEMP/font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: Actual original balance/native GET, observer and read-only context
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/balance-da"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" MPLCONFIGDIR="$RUNNER_TEMP/font" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice KIS_HTTP_BLOCK=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 US_BALANCE_EXCHANGES="NASD,NYSE,AMEX" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" python - <<'PY'
+          import os,sys,runpy
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn","sqlite3.connect"}:raise RuntimeError("no external network DB or process")
+          sys.addaudithook(guard)
+          runpy.run_path(os.environ["GITHUB_WORKSPACE"]+"/validation/da_native_orderable_source_proof.py",run_name="__main__")
+          PY
