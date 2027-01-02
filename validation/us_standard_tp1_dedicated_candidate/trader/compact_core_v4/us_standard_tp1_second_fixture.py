@@ -317,7 +317,7 @@ class USStandardTP1SecondFixture:
         closed(self.parent.registry.targets,("digest","symbol"),((root.target_digest,root.symbol),))
         closed(rt._cash_gate.cash_refreshes,("attempt_id",),((buy.attempt_id,),))
         closed(g.cancel_proofs,("attempt_id","cancel_order_no","proof_digest"),((pri,leg.cancel.cancel_order_no,leg.terminal_native_witness_digest),))
-        for tab in (g.local_no_send,g.tqqq_cancel_proofs,g.tqqq_exit_proofs,g.us_runner_proofs):
+        for tab in (g.local_no_send,g.tqqq_cancel_proofs,g.tqqq_exit_proofs,g.us_runner_proofs,g.us_runner_quote_refresh):
             closed(tab,("attempt_id",),())
         act=self._one(c,a,dict(action_key=i.action_key));trow=self._one(c,t,dict(attempt_id=aid));res=self._one(c,r,dict(attempt_id=aid))
         event=self._one(c,rt._inbox.events,dict(identity=proof.event_id));out=self._one(c,rt._sell.outcomes,dict(identity=proof.event_id))

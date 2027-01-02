@@ -40,7 +40,7 @@ from trader.compact_core_v4.buy_cash_refresh import TerminalBuyCashProof
 from tests.compact_core_v4_db.test_us_prepared_lifecycle import PreparedLifecycle
 from tests.compact_core_v4.test_us_hard_stop_protection import fixture as hard_fixture
 from test_us_session_runtime import ack,receipt
-from test_us_tp1_prior_daily_0102 import NativeSource,context,row,project,OWNER,BASIS,previous_completed_us_session
+from test_us_tp1_prior_daily_0102 import NativeSource,context,row as daily_row,project,OWNER,BASIS,previous_completed_us_session
 from tp1_common_typed_contract_bridge import SelectedTypedFixtureEnrollmentProbe,TypedNativeTargetRegistry,read_typed_enrollment
 from tp1_common_target_fixture_registry import FixtureDecision,key_for
 from tp1_common_orderless_continuation import (StageTargetRoot,NativeCancelSourceFixture,StageAttemptTerminalAudit,
@@ -73,7 +73,7 @@ class NativeUSOrdinal2Candidate(PreparedLifecycle):
         d,_=context(self.us,self.symbol,before_buy)
         with ExitStack() as stack:
             source=NativeSource(scope=self.us,now=before_buy);source.enter(stack)
-            cap=source.history(self.symbol,{d.strftime("%Y%m%d"):[row(d),row(previous_completed_us_session(d),"113.00")]})
+            cap=source.history(self.symbol,{d.strftime("%Y%m%d"):[daily_row(d),daily_row(previous_completed_us_session(d),"113.00")]})
             feature=project(self.us,self.symbol,before_buy,cap)
             self.assertIsNotNone(feature);self.assertEqual(1,len(source.calls))
         prior=PriorFeatureFixture(feature,"NASDAQ",OWNER,feature.digest,BASIS)
@@ -748,7 +748,7 @@ class NativeUSOrdinal2Candidate(PreparedLifecycle):
                 for table in (g.actions,g.attempts,g.reservations,g.ack_bindings,g.receipts,g.dispatch_journal,
                               g.cancel_proofs,g.us_standard_tp1_proofs,g.us_standard_tp1_second_proofs,g.custody,
                               self.buy.cash,self.buy.reserved,applications,settlement_evidence,rt._sell.outcomes,
-                              rt._buy.outcomes,rt._inbox.events,source_table,reg.targets,reg.native_enrollment,self.buy.cash_refreshes):
+                              rt._buy.outcomes,rt._inbox.events,source_table,reg.targets,reg.native_enrollment,self.buy.cash_refreshes,g.us_runner_quote_refresh):
                     rows=[dict(r) for r in db.execute(sa.select(table)).mappings().all()]
                     result[table.name]=sorted(rows,key=lambda r:repr(tuple(r.values())))
                 return result
@@ -807,12 +807,15 @@ class NativeUSOrdinal2Candidate(PreparedLifecycle):
                     obj=json.loads(row["body"])
                     obj["decision_price" if kind=="TARGET" else "native_evidence"]="coherent-post-leg-change"
                     db.execute(table.update().values(body=dump(obj),digest=dg(obj)))
-                else:
+                elif kind=="CASH_REFRESH":
                     db.execute(self.buy.cash_refreshes.update().where(self.buy.cash_refreshes.c.attempt_id=="a")
                                  .values(proof_digest="coherent-post-leg-change"))
+                elif kind=="ORPHAN_RUNNER_REFRESH":
+                    db.execute(g.us_runner_quote_refresh.insert().values(attempt_id="orphan-runner-refresh",event_id="f"*64,
+                               proof={"fixture_only":True},original_digest="e"*64))
                 return got
             return replace(src,read_leg=after_leg)
-        for kind in ("TARGET","ENROLLMENT","CASH_REFRESH"):
+        for kind in ("TARGET","ENROLLMENT","CASH_REFRESH","ORPHAN_RUNNER_REFRESH"):
             with self.engine.begin() as db:
                 self.assertIsNotNone(g._locked(db,g.writer,dict(market="US",account=sell.account_id),"term"))
                 inv=g._locked(db,g.custody,physical,"holding")
@@ -906,7 +909,7 @@ class NativeUSOrdinal2Candidate(PreparedLifecycle):
         # Same callback mutation controls in actual original receipt drain;
         # application/evidence were staged in the same transaction. Each
         # prefix rejection must roll the malicious fixture mutation back too.
-        for kind in ("TARGET","ENROLLMENT","CASH_REFRESH"):
+        for kind in ("TARGET","ENROLLMENT","CASH_REFRESH","ORPHAN_RUNNER_REFRESH"):
             with patch.object(second_route,"source",source_mutation(kind)):
                 with self.assertRaisesRegex(SettlementConflict,"US_STANDARD_TP1_SECOND_RECEIPT_PREFIX_UNPROVEN"):
                     rt.receipts.drain(rec2)
@@ -1001,7 +1004,7 @@ class NativeUSOrdinal2Candidate(PreparedLifecycle):
             fake_sell=2,actual_orders=0,retry_fake_only=True,third_order=0,late_old_contradiction_pending=True,
             stale_source_preio_denied=True,preio_false_zero_denied=True,ack_null_aggregate_denied=True,prior_evidence_corruption_denied=True,
             pending_replay_missing_marker_denied=True,duplicate_economics_pending=True,
-            after_leg_root_refresh_mutations_denied=6,exact_atomic_rollbacks=8,receipt_replay_unchanged=True,
+            after_leg_root_refresh_mutations_denied=6,orphan_runner_refresh_denials=2,exact_atomic_rollbacks=9,receipt_replay_unchanged=True,
             native_quote_expired_before_receipt=True,raw_source_authenticated=False,
             reserve_ms=reserve2_ms,arm_ms=arm2_ms,fake_ms=fake2_ms,receipt_ms=receipt2_ms,
             elapsed_ms=(perf_counter()-start)*1000),flush=True)
