@@ -69,9 +69,9 @@ class USNativeStatementTemplate:
         alias_filter=sa.and_(*(peer.c[key]==_bind(peer.c[key],"alias_"+key)
             for key in ("market","account","trade_date","exchange")),
             peer.c.broker_order_no.in_(sa.bindparam("alias_numbers",expanding=True,type_=peer.c.broker_order_no.type)))
-        peer_exists=sa.and_(sa.bindparam("alias_enabled",type_=sa.Boolean()),
-            sa.exists(sa.select(sa.literal(1)).where(peer.c.attempt_id!=en.c.attempt_id,alias_filter)).correlate(en)
-            ).label("projection_alias_conflict")
+        peer_query=sa.exists(sa.select(sa.literal(1)).where(
+            peer.c.attempt_id!=en.c.attempt_id,alias_filter)).correlate(en)
+        peer_exists=sa.and_(sa.bindparam("alias_enabled",type_=sa.Boolean()),peer_query).label("projection_alias_conflict")
         target_filter=_where_keys(target,"target_",TARGET_KEYS)
         en_filter=_where_keys(en,"en_",EN_KEYS)
         rd=_bind(rr.c.digest,"receipt_digest")
