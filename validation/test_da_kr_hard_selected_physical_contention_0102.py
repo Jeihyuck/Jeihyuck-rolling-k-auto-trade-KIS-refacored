@@ -512,7 +512,7 @@ def test_actual_selected_second_physical_contention(monkeypatch,tmp_path):
         if fault.startswith("reserve_"):
             current_inventory=inventory();current_position=actual_position(db,TARGET)
             changed_position=[k for k in initial_position if initial_position[k]!=current_position[k]]
-            print("DA_RESERVE_LOCK_POSITION_READBACK "+json.dumps(dict(changed_fields=changed_position),sort_keys=True))
+            print("DA_RESERVE_LOCK_POSITION_READBACK "+json.dumps(dict(changed_fields={k:dict(before=initial_position[k],after=current_position[k]) for k in changed_position}),sort_keys=True,default=str))
             # Original evaluator may record its current no-order diagnostic,
             # but nothing except its exact observation fields/updated_at may
             # change, and no economic/action/receipt/order row may differ.
