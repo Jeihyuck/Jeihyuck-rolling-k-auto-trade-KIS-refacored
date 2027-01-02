@@ -1,0 +1,141 @@
+name: Validation-only distinct physical and generic selected candidates unattached stock
+on:
+  push:
+    branches: ["validation-da-kr-hard-physical-generic-unattached-stock-0102"]
+permissions:
+  contents: read
+jobs:
+  stock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [physical,generic]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: da_hard_logical_isolated
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: fixture-only
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original detached source and distinct candidate only
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 27231c8d7ecbdd2fd704d32efc820b9d7a6f199f
+          git diff --exit-code HEAD^ HEAD -- trader tests migrations scripts
+          git worktree add --detach "$RUNNER_TEMP/da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git -C "$RUNNER_TEMP/da" rev-parse HEAD)" = 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/kr/test_pr142_kr_ambiguous_submit_integrity.py")" = 2fafa898af4acb80d00a5025a01d5d9bdce7b29f
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/kr/test_kr_tp_rate_limit_native.py")" = 895359d1bfa3dfae8a2feef53e45519616c2419f
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/kr/test_cc_close_no_send.py")" = d04c065bee8b4b5f15b15018c25e17b892746454
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/kr/test_kr_session_drain_deadline.py")" = b26d31028ee11d50d7f4787812ec8ba8878889c7
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/kr/test_pr144_pb1_ambiguous_order_paths.py")" = d0ae97f8da868799d02e9da843048939716b9275
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/kr/test_kr257_paper_stop36_e2e.py")" = 5551ab99ec78024ace69daa691170d1d4e5f4f1f
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/kr/test_kr_v4_exact_sell_amount_a2.py")" = 61556c8a201e2140cdd13682741aace760e67c23
+          test "$(git hash-object validation/da_kr_hard_balance_source_candidate/trader/kr/hard_exit_balance_source.py)" = f50897632e93e3835b3b1b4aa7ee7076d1b72704
+          cp validation/da_kr_hard_balance_source_candidate/trader/kr/hard_exit_balance_source.py "$RUNNER_TEMP/da/trader/kr/hard_exit_balance_source.py"
+          test "$(git hash-object validation/da_kr_hard_balance_source_candidate/trader/pb1_runner.py)" = bae22fa66be7073828428bc132a32be3d0b8e6d2
+          cp validation/da_kr_hard_balance_source_candidate/trader/pb1_runner.py "$RUNNER_TEMP/da/trader/pb1_runner.py"
+          test "$(git hash-object validation/da_kr_hard_prior_lineage_candidate/trader/kr/hard_exit_logical_initial_fixture.py)" = 0307ebb951cbdd45a8e78f33e1a57a58149c31e3
+          cp validation/da_kr_hard_prior_lineage_candidate/trader/kr/hard_exit_logical_initial_fixture.py "$RUNNER_TEMP/da/trader/kr/hard_exit_logical_initial_fixture.py"
+          test "$(git hash-object validation/da_kr_hard_prior_lineage_candidate/trader/kr/hard_exit_prior_lineage_fixture.py)" = 97dbeb8bbf116c62828a4c8bebdf09b6b3bf65c2
+          cp validation/da_kr_hard_prior_lineage_candidate/trader/kr/hard_exit_prior_lineage_fixture.py "$RUNNER_TEMP/da/trader/kr/hard_exit_prior_lineage_fixture.py"
+          if test "${{ matrix.mode }}" = physical; then
+            test "$(git hash-object validation/da_kr_hard_selected_transport_candidate/trader/kis_wrapper.py)" = ce6fe4fbbf03d9af918d1801f545b940492fc899
+            cp validation/da_kr_hard_selected_transport_candidate/trader/kis_wrapper.py "$RUNNER_TEMP/da/trader/kis_wrapper.py"
+            test "$(git hash-object validation/da_kr_hard_selected_transport_candidate/trader/pb1_engine.py)" = 6777bacadb571df6d7e8455962b3d609ffc99b31
+            cp validation/da_kr_hard_selected_transport_candidate/trader/pb1_engine.py "$RUNNER_TEMP/da/trader/pb1_engine.py"
+            test "$(git hash-object validation/da_kr_hard_selected_transport_candidate/trader/kr/hard_exit_residual_fixture.py)" = 45d5bfd9ae3b2e6a0c95192ca0ebda652048da90
+            cp validation/da_kr_hard_selected_transport_candidate/trader/kr/hard_exit_residual_fixture.py "$RUNNER_TEMP/da/trader/kr/hard_exit_residual_fixture.py"
+            test "$(git hash-object validation/da_kr_hard_selected_transport_candidate/trader/kr/hard_exit_transport_fixture.py)" = d1d2417d150ea5e79b66f77a19f48af8ab8bfb5f
+            cp validation/da_kr_hard_selected_transport_candidate/trader/kr/hard_exit_transport_fixture.py "$RUNNER_TEMP/da/trader/kr/hard_exit_transport_fixture.py"
+            test "$(git hash-object validation/da_kr_hard_selected_transport_candidate/trader/kr/hard_exit_transport_context.py)" = d33a0d34fe954fbb255bc6f3a32015f7f461f41e
+            cp validation/da_kr_hard_selected_transport_candidate/trader/kr/hard_exit_transport_context.py "$RUNNER_TEMP/da/trader/kr/hard_exit_transport_context.py"
+            test "$(git hash-object validation/da_kr_hard_selected_residual_candidate/trader/execution_claims.py)" = 545f4a5e78808dda6563b3adf3fec53faff111e0
+            cp validation/da_kr_hard_selected_residual_candidate/trader/execution_claims.py "$RUNNER_TEMP/da/trader/execution_claims.py"
+            test "$(git hash-object validation/da_kr_hard_selected_residual_candidate/trader/reconcile_kis.py)" = 208502975e96947c9eab68fd45325176fb3f3d6f
+            cp validation/da_kr_hard_selected_residual_candidate/trader/reconcile_kis.py "$RUNNER_TEMP/da/trader/reconcile_kis.py"
+          else
+            test "$(git hash-object validation/da_kr_hard_balance_source_candidate/trader/kis_wrapper.py)" = aaf478c783e1831cd0bd535308075830a3d5ccef
+            cp validation/da_kr_hard_balance_source_candidate/trader/kis_wrapper.py "$RUNNER_TEMP/da/trader/kis_wrapper.py"
+            test "$(git hash-object validation/da_kr_hard_selected_residual_candidate/trader/pb1_engine.py)" = 026beb1a344debdd2328409c058cbca8ef505e2a
+            cp validation/da_kr_hard_selected_residual_candidate/trader/pb1_engine.py "$RUNNER_TEMP/da/trader/pb1_engine.py"
+            test "$(git hash-object validation/da_kr_hard_selected_recovery_candidate/trader/kr/hard_exit_residual_fixture.py)" = 23ca4982faec175108dba2f7f508ff6a25233d5b
+            cp validation/da_kr_hard_selected_recovery_candidate/trader/kr/hard_exit_residual_fixture.py "$RUNNER_TEMP/da/trader/kr/hard_exit_residual_fixture.py"
+            test "$(git hash-object validation/da_kr_hard_selected_recovery_candidate/trader/execution_claims.py)" = 9466b5a1a0fe8a8e59c04a895d14c5adc77b9424
+            cp validation/da_kr_hard_selected_recovery_candidate/trader/execution_claims.py "$RUNNER_TEMP/da/trader/execution_claims.py"
+            test "$(git hash-object validation/da_kr_hard_selected_recovery_candidate/trader/reconcile_kis.py)" = 98e01c96921b4b457936ba211f81b9330e2d9173
+            cp validation/da_kr_hard_selected_recovery_candidate/trader/reconcile_kis.py "$RUNNER_TEMP/da/trader/reconcile_kis.py"
+          fi
+          cd "$RUNNER_TEMP/da"
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.46 pytest psycopg2-binary
+          mkdir -p "$RUNNER_TEMP/font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: Original unchanged selected-adjacent/default stock only
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/da"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" PYTHONPATH="$PWD:$PWD/tests/kr" SOURCE_ROOT="$PWD" GITHUB_ACTIONS=true V4_DISPOSABLE_CI_SCHEMA=1 KIS_ENV=practice STRATEGY_ENV=practice ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 LIVE_TRADING_ENABLED=0 KIS_HTTP_BLOCK=1 PYTHON_DOTENV_DISABLED=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PBCORE_TEST_POSTGRES_URL="postgresql+psycopg2://postgres:fixture-only@127.0.0.1:5432/da_hard_logical_isolated" NULLIM_KR_SETTLEMENT_ACTIVATE=0 DA_STOCK_MODE="${{ matrix.mode }}" python - <<'PY' | tee "$RUNNER_TEMP/da-stock.log"
+          import os,sys,hashlib,importlib,requests,pytest,sqlalchemy,psycopg2,ipaddress
+          from pathlib import Path
+          assert sqlalchemy.__version__=="2.0.46"
+          assert os.environ["PBCORE_TEST_POSTGRES_URL"]=="postgresql+psycopg2://postgres:fixture-only@127.0.0.1:5432/da_hard_logical_isolated"
+          pg=psycopg2.connect("postgresql://postgres:fixture-only@127.0.0.1:5432/da_hard_logical_isolated")
+          pg.set_session(readonly=True)
+          with pg.cursor() as c:
+              c.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port(),current_setting('server_version_num'),current_setting('transaction_read_only'),to_regclass('public.orders')")
+              g=c.fetchone()
+          ip=ipaddress.ip_interface(g[2]).ip
+          assert g[0]=="da_hard_logical_isolated" and g[1]=="postgres" and ip.version==4 and (ip.is_private or ip.is_loopback) and g[3]==5432
+          assert 160000<=int(g[4])<170000 and g[5]=="on" and g[6] is None
+          pg.close()
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          requests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError("no real HTTP"))
+          base=[["trader/kr/hard_exit_balance_source.py","f50897632e93e3835b3b1b4aa7ee7076d1b72704"],["trader/pb1_runner.py","bae22fa66be7073828428bc132a32be3d0b8e6d2"],["trader/kr/hard_exit_logical_initial_fixture.py","0307ebb951cbdd45a8e78f33e1a57a58149c31e3"],["trader/kr/hard_exit_prior_lineage_fixture.py","97dbeb8bbf116c62828a4c8bebdf09b6b3bf65c2"]]
+          physical=[["trader/kis_wrapper.py","ce6fe4fbbf03d9af918d1801f545b940492fc899"],["trader/pb1_engine.py","6777bacadb571df6d7e8455962b3d609ffc99b31"],["trader/kr/hard_exit_residual_fixture.py","45d5bfd9ae3b2e6a0c95192ca0ebda652048da90"],["trader/kr/hard_exit_transport_fixture.py","d1d2417d150ea5e79b66f77a19f48af8ab8bfb5f"],["trader/kr/hard_exit_transport_context.py","d33a0d34fe954fbb255bc6f3a32015f7f461f41e"],["trader/execution_claims.py","545f4a5e78808dda6563b3adf3fec53faff111e0"],["trader/reconcile_kis.py","208502975e96947c9eab68fd45325176fb3f3d6f"]]
+          generic=[["trader/kis_wrapper.py","aaf478c783e1831cd0bd535308075830a3d5ccef"],["trader/pb1_engine.py","026beb1a344debdd2328409c058cbca8ef505e2a"],["trader/kr/hard_exit_residual_fixture.py","23ca4982faec175108dba2f7f508ff6a25233d5b"],["trader/execution_claims.py","9466b5a1a0fe8a8e59c04a895d14c5adc77b9424"],["trader/reconcile_kis.py","98e01c96921b4b457936ba211f81b9330e2d9173"]]
+          mode=os.environ["DA_STOCK_MODE"];assert mode in ("physical","generic")
+          for path,blob in base+(physical if mode=="physical" else generic):
+              mod=importlib.import_module(path[:-3].replace("/", "."));fp=Path(mod.__file__).resolve()
+              assert fp==Path(os.environ["SOURCE_ROOT"])/path
+              content=fp.read_bytes();actual=hashlib.sha1(b"blob "+str(len(content)).encode()+b"\0"+content).hexdigest()
+              assert actual==blob,(path,actual,blob)
+          if mode=="physical":
+              from trader.kr.hard_exit_transport_context import ACTIVE
+              assert ACTIVE.get() is None
+          else:
+              assert not (Path(os.environ["SOURCE_ROOT"])/"trader/kr/hard_exit_transport_context.py").exists()
+          assert not os.getenv("DA_HARD_RESIDUAL_FIXTURE") and not os.getenv("DA_HARD_LOGICAL_FIXTURE") and not os.getenv("DA_HARD_TRANSPORT_FIXTURE")
+          class Exact:
+              passed=0
+              skipped=0
+              def pytest_runtest_logreport(self,report):
+                  if report.when=="call" and report.passed:self.passed+=1
+                  if report.skipped:self.skipped+=1
+          counter=Exact()
+          paths=["tests/kr/test_pr142_kr_ambiguous_submit_integrity.py","tests/kr/test_kr_tp_rate_limit_native.py","tests/kr/test_cc_close_no_send.py","tests/kr/test_kr_session_drain_deadline.py","tests/kr/test_pr144_pb1_ambiguous_order_paths.py","tests/kr/test_kr257_paper_stop36_e2e.py","tests/kr/test_kr_v4_exact_sell_amount_a2.py"]
+          code=pytest.main(["-s","-q","--import-mode=importlib"]+paths,plugins=[counter])
+          print("DA_DISTINCT_DEFAULT_STOCK",mode,counter.passed,counter.skipped,int(code))
+          assert code==0 and counter.passed==73 and counter.skipped==0
+          PY
+          grep -F "DA_DISTINCT_DEFAULT_STOCK ${{ matrix.mode }} 73 0 0" "$RUNNER_TEMP/da-stock.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: da-distinct-default-stock-${{ matrix.mode }}
+          path: ${{ runner.temp }}/da-stock.log
