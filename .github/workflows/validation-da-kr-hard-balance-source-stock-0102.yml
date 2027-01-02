@@ -1,0 +1,136 @@
+name: Validation-only original DA KR balance source exact old and selected default stock
+on:
+  push:
+    branches: ["validation-da-kr-hard-balance-source-stock-0102"]
+permissions:
+  contents: read
+jobs:
+  stock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: old
+            case: 1
+            path: tests/kr/test_kr_balance_retry_bound.py
+            count: 12
+          - arm: old
+            case: 2
+            path: tests/kr/test_kr_balance_opening_evidence.py
+            count: 8
+          - arm: old
+            case: 3
+            path: tests/kr/test_kr_balance_freshness_provenance_20261106.py
+            count: 9
+          - arm: old
+            case: 4
+            path: tests/kr/test_kr_pb1_current_only_original_balance_proof.py
+            count: 11
+          - arm: old
+            case: 5
+            path: tests/test_trading_epoch_broker_guard.py
+            count: 32
+          - arm: old
+            case: 6
+            path: tests/kr/test_kr_psbl_order_circuit.py
+            count: 8
+          - arm: selected
+            case: 1
+            path: tests/kr/test_kr_balance_retry_bound.py
+            count: 12
+          - arm: selected
+            case: 2
+            path: tests/kr/test_kr_balance_opening_evidence.py
+            count: 8
+          - arm: selected
+            case: 3
+            path: tests/kr/test_kr_balance_freshness_provenance_20261106.py
+            count: 9
+          - arm: selected
+            case: 4
+            path: tests/kr/test_kr_pb1_current_only_original_balance_proof.py
+            count: 11
+          - arm: selected
+            case: 5
+            path: tests/test_trading_epoch_broker_guard.py
+            count: 32
+          - arm: selected
+            case: 6
+            path: tests/kr/test_kr_psbl_order_circuit.py
+            count: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original detached DA source/stock; selected transplant only when declared
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 04a4851e2e6fcce86cbea70f2be157aed6e499a5
+          git diff --exit-code HEAD^ HEAD -- trader tests migrations scripts
+          git worktree add --detach "$RUNNER_TEMP/da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/kis_wrapper.py")" = fbfe63b2456f7a2f247a36d0921ed003fd65f42a
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/pb1_runner.py")" = c0392780930e0ba7b5a27634023be38298e69176
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/account_state.py")" = a0e471975294e1638ce0b41633e0e1019f995afb
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/execution_state.py")" = 6964ee93d5ecee5b27ddd12c31ce309dd397feaf
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/kr/test_kr_balance_retry_bound.py")" = c1e55e8a4ddf5d03592472d98d88feb75801d1e8
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/kr/test_kr_balance_opening_evidence.py")" = 3616c4fedaa7ad989e27681c17d304206524c520
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/kr/test_kr_balance_freshness_provenance_20261106.py")" = c822a92ead01b70b2bdd72c9f055b20104ff894e
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/kr/test_kr_pb1_current_only_original_balance_proof.py")" = f880636441c3215e01b0689711e5684aae8c4cfc
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/test_trading_epoch_broker_guard.py")" = fa14409bf62ba954d4d758147f6c0d28de5a4213
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/kr/test_kr_psbl_order_circuit.py")" = f4ad8c9e827cbbf1a8d2b5ac84bd643c38a5f18b
+          test ! -e "$RUNNER_TEMP/da/trader/kr/hard_exit_balance_source.py"
+          git -C "$RUNNER_TEMP/da" diff --exit-code HEAD -- trader tests migrations scripts
+          if [ "${{ matrix.arm }}" = selected ]; then
+            test "$(git hash-object validation/da_kr_hard_balance_source_candidate/trader/kr/hard_exit_balance_source.py)" = f50897632e93e3835b3b1b4aa7ee7076d1b72704
+            cp validation/da_kr_hard_balance_source_candidate/trader/kr/hard_exit_balance_source.py "$RUNNER_TEMP/da/trader/kr/hard_exit_balance_source.py"
+            test "$(git hash-object validation/da_kr_hard_balance_source_candidate/trader/kis_wrapper.py)" = aaf478c783e1831cd0bd535308075830a3d5ccef
+            cp validation/da_kr_hard_balance_source_candidate/trader/kis_wrapper.py "$RUNNER_TEMP/da/trader/kis_wrapper.py"
+            test "$(git hash-object validation/da_kr_hard_balance_source_candidate/trader/pb1_runner.py)" = bae22fa66be7073828428bc132a32be3d0b8e6d2
+            cp validation/da_kr_hard_balance_source_candidate/trader/pb1_runner.py "$RUNNER_TEMP/da/trader/pb1_runner.py"
+          fi
+          cd "$RUNNER_TEMP/da"
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 pytest
+          mkdir -p "$RUNNER_TEMP/font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: Original exact default stock controls (no selected order or source auth)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/da"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" PYTHONPATH="$PWD:$PWD/tests/kr" SOURCE_ROOT="$PWD" GITHUB_ACTIONS=true KIS_ENV=practice STRATEGY_ENV=practice ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 LIVE_TRADING_ENABLED=0 KIS_HTTP_BLOCK=1 PYTHON_DOTENV_DISABLED=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 STOCK_ARM="${{ matrix.arm }}" STOCK_PATH="${{ matrix.path }}" STOCK_COUNT="${{ matrix.count }}" python - <<'PY' | tee "$RUNNER_TEMP/da-stock.log"
+          import os,sys,hashlib,importlib,requests,pytest
+          from pathlib import Path
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          requests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError("no real HTTP"))
+          selected=os.environ["STOCK_ARM"]=="selected"
+          paths=(
+              [("trader/kis_wrapper.py","aaf478c783e1831cd0bd535308075830a3d5ccef"),("trader/pb1_runner.py","bae22fa66be7073828428bc132a32be3d0b8e6d2"),("trader/kr/hard_exit_balance_source.py","f50897632e93e3835b3b1b4aa7ee7076d1b72704")]
+              if selected else [("trader/kis_wrapper.py","fbfe63b2456f7a2f247a36d0921ed003fd65f42a"),("trader/pb1_runner.py","c0392780930e0ba7b5a27634023be38298e69176")]
+          )
+          assert selected==Path("trader/kr/hard_exit_balance_source.py").is_file()
+          for path,blob in paths:
+              mod=importlib.import_module(path[:-3].replace("/", "."));p=Path(mod.__file__).resolve()
+              assert p==Path(os.environ["SOURCE_ROOT"])/path
+              b=p.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()==blob
+          class Exact:
+              passed=0
+              def pytest_runtest_logreport(self,report):
+                  if report.when=="call" and report.passed:self.passed+=1
+          p=Exact();code=pytest.main(["-s","-q","--import-mode=importlib",os.environ["STOCK_PATH"]],plugins=[p])
+          assert code==0 and p.passed==int(os.environ["STOCK_COUNT"]),(code,p.passed)
+          print("DA_KR_HARD_SOURCE_STOCK "+os.environ["STOCK_ARM"]+" "+os.environ["STOCK_PATH"]+" "+str(p.passed))
+          PY
+          test "$(grep -c '^DA_KR_HARD_SOURCE_STOCK ' "$RUNNER_TEMP/da-stock.log")" = 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: da-kr-stock-${{ matrix.arm }}-${{ matrix.case }}
+          path: ${{ runner.temp }}/da-stock.log
