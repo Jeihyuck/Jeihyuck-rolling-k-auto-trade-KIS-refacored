@@ -1210,6 +1210,104 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
                     self.assertEqual(before_third,full_snapshot())
                     authority3=USStandardTP1ThirdFixture(route,second_attempt=stage2,second_cancel=native_cancel,mode=MODE3)
                     self.assertTrue(route.configure_third_fixture(authority3))
+                    from tp1_common_terminal2_raw_prefix import (Terminal2RawPrefixContext,TERMINAL2_RAW_MODE,
+                        RAW_TERMINAL2_FINGERPRINT_ONLY,_fingerprint_rows,MAX_RAW_ROW_ASCII)
+                    # Separate read-only raw fingerprint experiment BEFORE
+                    # the existing third path; old route and real market
+                    # terminal source proof untouched. This helper cannot
+                    # authorize a stage, order, retry or source.
+                    def raw_ctx(c,**override):
+                        fields=dict(runtime=rt,registry=reg,source_table=source_table,identity=sell,symbol=symbol,
+                            writer_term=1,snapshot_id=snap2,mode=TERMINAL2_RAW_MODE)
+                        return Terminal2RawPrefixContext.bind(c,**(fields|override))
+                    raw_before=full_snapshot()
+                    with self.engine.begin() as db:
+                        anchor_ctx=raw_ctx(db);selects=[]
+                        def observe_read(c,cursor,statement,params,execution_context,executemany):
+                            self.assertIs(db,c);self.assertFalse(executemany)
+                            self.assertTrue(statement.lstrip().upper().startswith("SELECT"))
+                            selects.append(1)
+                        sa.event.listen(db,"before_cursor_execute",observe_read)
+                        try:
+                            t0=perf_counter();baseline=anchor_ctx.read();local_raw_ms=(perf_counter()-t0)*1000
+                        finally:sa.event.remove(db,"before_cursor_execute",observe_read)
+                        self.assertEqual(RAW_TERMINAL2_FINGERPRINT_ONLY,baseline.status)
+                        self.assertEqual(29,len(baseline.counts));self.assertEqual(32,len(selects))
+                        self.assertFalse(baseline.order_authorized);self.assertEqual(64,len(baseline.fingerprint))
+                        actual=authority3._clean_read(db,sell,symbol,1,snap2)
+                        self.assertIsNotNone(actual);self.assertEqual((1,1),tuple(x.filled_qty for x in actual[2]))
+                        self.assertEqual(baseline,anchor_ctx.read())
+                        prior_marker=dict(one(db,g.us_standard_tp1_second_proofs,dict(attempt_id=stage2)))
+                        prior_raw=dict(one(db,source_table,dict(attempt=stage2,kind="SECOND_CANCEL_SOURCE")))
+                        prior_econ=one(db,applications,dict(client_order_key=sp.client_key))
+                        self.assertIsNotNone(prior_econ)
+                        badraw=json.loads(prior_raw["body"]);badraw["query_id"]="raw-prefix-coherent-mutation"
+                        badmarker=json.loads(prior_marker["payload"]);badmarker["qty"]=999
+                        controls=[
+                            ("source_rehash",lambda:db.execute(source_table.update().where(source_table.c.attempt==stage2,
+                                source_table.c.kind=="SECOND_CANCEL_SOURCE").values(body=dump(badraw),digest=dg(badraw)))),
+                            ("typed_second_rehash",lambda:db.execute(g.us_standard_tp1_second_proofs.update().where(
+                                g.us_standard_tp1_second_proofs.c.attempt_id==stage2).values(payload=dump(badmarker),proof_digest=dg(badmarker)))),
+                            ("first_no_order_event",lambda:db.execute(rt._inbox.events.update().where(
+                                rt._inbox.events.c.identity==root.first_event_id).values(no_order_reason="raw-prefix-event-mutation"))),
+                            ("current_claim_event",lambda:db.execute(rt._inbox.events.update().where(
+                                rt._inbox.events.c.identity==third_claim.identity).values(token="raw-prefix-claim-mutation"))),
+                            ("economics",lambda:db.execute(applications.update().where(
+                                applications.c.settlement_key==prior_econ["settlement_key"]).values(applied_notional=prior_econ["applied_notional"]+D(1)))),
+                            ("poll_token",lambda:db.execute(g.balance_poll_state.update().where(g.balance_poll_state.c.market=="US",
+                                g.balance_poll_state.c.account==sell.account_id).values(verified_token="raw-prefix-poll-mutation"))),
+                            ("missing_poll",lambda:db.execute(g.balance_poll_state.delete().where(g.balance_poll_state.c.market=="US",
+                                g.balance_poll_state.c.account==sell.account_id))),
+                            ("missing_refresh",lambda:db.execute(rt._cash_gate.cash_refreshes.delete())),
+                            ("owner_binding",lambda:db.execute(g.binding.update().where(g._where(g.binding,
+                                dict(**physical,epoch=sell.trading_epoch_id))).values(owner="OTHER_FIXTURE"))),
+                            ("writer_term",lambda:db.execute(g.writer.update().where(g._where(g.writer,dict(market="US",account=sell.account_id))).values(term=2))),
+                            ("custody_snapshot",lambda:db.execute(g.custody.update().where(g._where(g.custody,physical)).values(snapshot_id="changed-scratch-snapshot"))),
+                            ("third_orphan",lambda:db.execute(g.us_standard_tp1_third_proofs.insert().values(
+                                **(prior_marker|{"attempt_id":"raw-prefix-orphan-third","ordinal":3})))),
+                            ("oversized_raw",lambda:db.execute(source_table.update().where(source_table.c.attempt==stage2,
+                                source_table.c.kind=="SECOND_CANCEL_SOURCE").values(body="X"*(MAX_RAW_ROW_ASCII+1)))),
+                        ]
+                        seen=[]
+                        for name,mutate in controls:
+                            save=db.begin_nested()
+                            try:
+                                nested_ctx=raw_ctx(db);good=nested_ctx.read()
+                                self.assertEqual(baseline,good,name)
+                                result=mutate();self.assertGreaterEqual(result.rowcount,1,name)
+                                changed=nested_ctx.read()
+                                self.assertNotEqual(good,changed,name);self.assertFalse(changed.order_authorized,name)
+                                seen.append((name,changed.status))
+                            finally:save.rollback()
+                            self.assertEqual(baseline,anchor_ctx.read(),name)
+                        save=db.begin_nested()
+                        try:
+                            nested_ctx=raw_ctx(db);self.assertEqual(baseline,nested_ctx.read())
+                            for j in range(17):
+                                db.execute(source_table.insert().values(**(prior_raw|{"attempt":"raw-over-bound-"+str(j)})))
+                            too_many=nested_ctx.read()
+                            self.assertTrue(too_many.status.startswith("RAW_TERMINAL2_TABLE_BOUND_EXCEEDED"))
+                            self.assertFalse(too_many.order_authorized)
+                        finally:save.rollback()
+                        self.assertEqual(baseline,anchor_ctx.read())
+                        with db.begin_nested() as save:
+                            self.assertEqual("RAW_TERMINAL2_CONTEXT_UNPROVEN",anchor_ctx.read().status)
+                            save.rollback()
+                        with patch.object(second_route,"source",replace(src,read_root=lambda *a:None)):
+                            self.assertEqual("RAW_TERMINAL2_CONTEXT_UNPROVEN",anchor_ctx.read().status)
+                        with self.assertRaises(ValueError):
+                            raw_ctx(db,source_table=reg.targets)
+                        with self.assertRaises(ValueError):
+                            raw_ctx(db,identity=replace(sell,strategy_owner="OTHER_FIXTURE"))
+                        with self.assertRaises(ValueError):
+                            # Unknown raw objects cannot be reduced by repr.
+                            _fingerprint_rows([{"id":1,"body":object()}],("id","body"),("id",),"synthetic")
+                        self.assertEqual(baseline,anchor_ctx.read())
+                    self.assertEqual("RAW_TERMINAL2_CONTEXT_UNPROVEN",anchor_ctx.read().status)
+                    self.assertEqual(raw_before,full_snapshot())
+                    print("COMMON_RAW_TERMINAL2_PREFIX_ACTUAL",dict(status=baseline.status,tables=len(baseline.counts),selects=len(selects),
+                        complete_native_two_leg_verified=True,controls=seen,cap_denied=True,scope_and_table_denied=True,
+                        wrong_nested_and_ended_transaction_denied=True,restored=True,local_raw_ms=local_raw_ms,order_authorized=False),flush=True)
                     with self.engine.begin() as db:
                         marker2_before=dict(one(db,g.us_standard_tp1_second_proofs,dict(attempt_id=stage2)))
                         db.execute(g.us_standard_tp1_second_proofs.delete().where(g.us_standard_tp1_second_proofs.c.attempt_id==stage2))

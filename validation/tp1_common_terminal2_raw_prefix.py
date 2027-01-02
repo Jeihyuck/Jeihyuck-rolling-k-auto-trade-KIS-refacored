@@ -80,6 +80,9 @@ class Terminal2RawPrefixContext:
     second:object
     source:object
     identity:SemanticActionIdentity
+    buy_identity:SemanticActionIdentity
+    original_receipt_digest:str
+    scope:object
     symbol:str
     writer_term:int
     snapshot_id:str
@@ -92,7 +95,7 @@ class Terminal2RawPrefixContext:
         from trader.compact_core_v4.us_standard_tp1_second_fixture import USStandardTP1SecondFixture,USOrdinal2FixtureSource
         g=runtime._gateway;route=g._us_standard_tp1_fixture
         try:
-            need(mode==TERMINAL2_RAW_MODE and c.engine is g.engine and c.in_transaction()
+            need(mode==TERMINAL2_RAW_MODE and c.dialect.name=="postgresql" and c.engine is g.engine and c.in_transaction()
                 and c.get_transaction() is not None and type(registry) is TypedNativeTargetRegistry
                 and registry.runtime is runtime and registry.g is g and registry.inbox is runtime._inbox
                 and type(route) is USStandardTP1FixtureRoute and route.registry is registry and route.runtime is runtime
@@ -118,7 +121,7 @@ class Terminal2RawPrefixContext:
             need(len({t.name for t,_ in tables})==len(tables) and all(type(t) is sa.Table for t,_ in tables),
                 "RAW_TERMINAL2_TABLE_IDENTITY_UNPROVEN")
             return cls(c,c.get_transaction(),c.get_nested_transaction(),runtime,registry,source_table,g,
-                runtime._cash_gate,route,route.second,route.second.source,i,symbol,writer_term,snapshot_id,
+                runtime._cash_gate,route,route.second,route.second.source,i,b,registry.original_receipt_digest,runtime._scope,symbol,writer_term,snapshot_id,
                 tables,tuple(_normalized_columns(t) for t,_ in tables))
         except (IncompleteInventory,ValueError,TypeError,KeyError,AttributeError) as exc:
             raise ValueError("exact raw terminal2 fixture context unproven") from exc
@@ -128,12 +131,14 @@ class Terminal2RawPrefixContext:
         try:
             c=self.c;g=self.gateway;i=self.identity
             latest=_tables(self.runtime,self.registry,self.source_table)
-            need(c.engine is g.engine and c.in_transaction() and c.get_transaction() is self.root_transaction
+            need(c.dialect.name=="postgresql" and c.engine is g.engine and c.in_transaction() and c.get_transaction() is self.root_transaction
                 and c.get_nested_transaction() is self.nested_transaction
                 and self.runtime._gateway is g and self.runtime._cash_gate is self.cash_gate
                 and g._us_standard_tp1_fixture is self.route and self.route.registry is self.registry
                 and self.route.second is self.second and self.second.source is self.source
                 and self.source.source_table is self.source_table and self.registry.buy_symbol==self.symbol
+                and self.registry.buy_identity==self.buy_identity and self.registry.original_receipt_digest==self.original_receipt_digest
+                and self.runtime._scope==self.scope
                 and len(latest)==len(self.tables) and all(x is y and b==d for (x,b),(y,d) in zip(latest,self.tables))
                 and tuple(_normalized_columns(t) for t,_ in latest)==self.key_shapes,"RAW_TERMINAL2_CONTEXT_UNPROVEN")
             account=dict(market="US",account=i.account_id);physical=dict(**account,symbol=self.symbol)
