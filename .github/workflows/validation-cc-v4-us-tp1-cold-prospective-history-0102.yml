@@ -37,7 +37,7 @@ jobs:
       - name: Exact original and validation files only; ephemeral candidate copy
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = b7a0507c10481dc756f9f4392c9236e4eeed65a0
+          test "$(git rev-parse HEAD^)" = 4eae11c05a47acf6b8f2795abe41a0e5fc6c1006
           git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests migrations scripts
           test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = ef880405bdcae2e2d039238459074cd029978af9
           test "$(git hash-object trader/compact_core_v4/decision_reservation_handoff.py)" = d3eec09a685d3b22bf03e6dd334fb5f1c48b9b59
@@ -110,8 +110,8 @@ jobs:
           test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_standard_tp1_third_fixture.py)" = 342d67d429c80ec33dc379c99f0b9cca4980c189
           cp validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_standard_tp1_third_fixture.py trader/compact_core_v4/us_standard_tp1_third_fixture.py
           test "$(git hash-object trader/compact_core_v4/us_standard_tp1_third_fixture.py)" = 342d67d429c80ec33dc379c99f0b9cca4980c189
-          test "$(git hash-object validation/us_tp1_cold_prospective_history_0102.py)" = b6008beb24167a68a86f63adf5486227834c9464
-          test "$(git hash-object validation/us_tp1_prospective_history_0102.py)" = b51b200902006adfef0ff7e7982e55361226d76c
+          test "$(git hash-object validation/us_tp1_cold_prospective_history_0102.py)" = 8b4ae9618552c84463c4378f2747407361b7cc70
+          test "$(git hash-object validation/us_tp1_prospective_history_0102.py)" = 45efb02dfc2ec9822dcc1fd2f54a0e88a3b0f662
           python -m pip install -r requirements.txt
           python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1
           mkdir -p "$RUNNER_TEMP/font"
@@ -180,7 +180,7 @@ jobs:
               b=actual.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()==blob
           helper=importlib.import_module("us_tp1_prospective_history_0102")
           actual=Path(helper.__file__).resolve();assert actual==Path(os.environ["SOURCE_ROOT"])/"validation/us_tp1_prospective_history_0102.py"
-          b=actual.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()=="b51b200902006adfef0ff7e7982e55361226d76c"
+          b=actual.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()=="45efb02dfc2ec9822dcc1fd2f54a0e88a3b0f662"
           from test_us_tp1_third_cold_prospective_history_0102 import NativeUSOrdinal2Completion
           case=NativeUSOrdinal2Completion("test_actual_three_terminal_legs_final_remainder_one")
           result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([case]))
