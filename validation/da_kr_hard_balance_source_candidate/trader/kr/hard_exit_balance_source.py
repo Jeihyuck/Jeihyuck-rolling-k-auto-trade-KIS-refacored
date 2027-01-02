@@ -333,25 +333,30 @@ def _symbol(v):
     return v
 
 def target_locked(api,base_url,link,snapshot,source,symbol,probe_active):
+    # Revocation only for an observed mutation/loss of the SAME original
+    # linked source. A foreign object or target-specific invalid quantity
+    # cannot revoke an independent sibling's exact valid proof.
+    if source!="api" or type(link) is not _RunnerLink or link.snapshot is not snapshot:return None,False
     try:
-        if (source!="api" or type(link) is not _RunnerLink or link.snapshot is not snapshot
-            or not witness_current_locked(api,base_url,link.witness,probe_active)):return None
         w=link.witness
-        if snapshot.get("_kr_verified_fresh_at_kst")!=w.fetched_at.isoformat():return None
+        if not witness_current_locked(api,base_url,w,probe_active):return None,True
+        if snapshot.get("_kr_verified_fresh_at_kst")!=w.fetched_at.isoformat():return None,True
         raw=dict(snapshot);raw.pop("_kr_verified_fresh_at_kst")
-        if digest(canonical(raw))!=w.body_digest:return None
+        if digest(canonical(raw))!=w.body_digest:return None,True
+    except Exception:return None,True
+    try:
         symbol=_symbol(symbol);matching=[]
         for row in raw["output1"]:
             code=_symbol(row.get("pdno"))
             for name in ("code","stck_shrn_iscd","symbol"):
                 if name in row and _symbol(row[name])!=code:raise ValueError
             if code==symbol:matching.append(row)
-        if len(matching)!=1:return None
+        if len(matching)!=1:return None,False
         row=matching[0];holding=_quantity(row["hldg_qty"]);orderable=_quantity(row["ord_psbl_qty"])
         for name,value in (("qty",holding),("orderable_qty",orderable)):
-            if name in row and _quantity(row[name])!=value:return None
-        if not 0<=orderable<=holding:return None
+            if name in row and _quantity(row[name])!=value:return None,False
+        if not 0<=orderable<=holding:return None,False
         return HardExitBalanceProof(w.account_sha,w.scope_digest,w.generation,w.invalidation,w.body_digest,
             w.fetched_at.isoformat(),w.earliest_at.isoformat(),w.latest_at.isoformat(),w.page_ids,w.page_sha,
-            symbol,holding,orderable,digest(canonical(row)))
-    except Exception:return None
+            symbol,holding,orderable,digest(canonical(row))),False
+    except Exception:return None,False

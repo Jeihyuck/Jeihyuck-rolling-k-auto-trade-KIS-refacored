@@ -5573,8 +5573,10 @@ class KisAPI:
     def _current_hard_exit_balance_proof(self,snapshot,source,symbol):
         """Selected local source observation only; no order/claim authority."""
         with _KR_BALANCE_PROBE_LOCK:
-            return _hard_balance.target_locked(self,API_BASE_URL,getattr(self,"_hard_balance_runner_link",None),
-                snapshot,source,symbol,self._hard_balance_probe_active_locked())
+            link=getattr(self,"_hard_balance_runner_link",None)
+            witness,revoke=_hard_balance.target_locked(self,API_BASE_URL,link,snapshot,source,symbol,self._hard_balance_probe_active_locked())
+            if revoke:self._hard_balance_runner_link=None
+            return witness
 
     def get_balance(self, force: bool = False, **kwargs) -> Dict[str, object]:
         """
