@@ -3,7 +3,7 @@ import ast,subprocess,re,json,hashlib
 from pathlib import Path
 roots=["trader","scripts","migrations"]
 files=subprocess.check_output(["git","ls-files","-z","--",*roots]).decode().split("\0")
-names=re.compile(r"\b(us_order_intents|us_execution_claims|us_execution_attempts|us_order_events|save_order_intent|mark_order_intent_(?:sent|blocked|rejected|dry_run)|finalize_us_buy_intent_pre_submit|close_proven_unsent_us_buy_intent|claim_execution_action|record_execution_action_observation|append_us_order_event|ExecutionClaimRepository|AccountExecutionAuthority|release_proven_pre_http)\b",re.I)
+names=re.compile(r"\b(us_order_intents|us_execution_claims|us_execution_attempts|us_order_events|save_order_intent|mark_order_intent_(?:sent|blocked|rejected|dry_run)|finalize_us_buy_intent_pre_submit|close_proven_unsent_us_buy_intent|claim_execution_action|record_execution_action_observation(?:_by_key)?|release_execution_action_before_submit|release_before_submit|append_us_order_event|ExecutionClaimRepository|ExecutionClaimRepo|_execution_claim_repo|AccountExecutionAuthority|release_proven_pre_http|us_execution_account_reservations|us_execution_authority_leases|persist_us_claim_scope|reserve_us_profit_capture_stage_after_claim|release_us_profit_capture_pre_http_abort|append_order_event|mark_us_profit_capture_stage)\b",re.I)
 sql=re.compile(r"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|TRUNCATE(?:\s+TABLE)?|ALTER\s+TABLE|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TRIGGER|FUNCTION|TABLE))\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:public\.)?(?:us_order_intents|us_execution_claims|us_execution_attempts|us_order_events)\b",re.I)
 scope=[]; ast_fail=[]; matches=0
 for p in files:
