@@ -1,0 +1,245 @@
+name: Validation only exact US native third done project diagnostic
+on:
+  push:
+    branches: ["validation-cc-v4-us-tp1-third-done-project-diagnostic-0102"]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original and validation files only; ephemeral candidate copy
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 6d82b750754e4386ec5898272d5f450d9a0946e9
+          test "$(git rev-parse HEAD^^)" = c9a870f3b083f39e24b91d43e7a6a10ccbf3e18e
+          test "$(git rev-parse HEAD^^^)" = 3f70333d9723531ec1adca92afdf955d84693cf5
+          test "$(git rev-parse HEAD^^^^)" = 9d2ce0006797be554770155d2e4cda7401f6fe47
+          test "$(git rev-parse HEAD^^^^^)" = 6af8bfcd679c6ed4383ac18010e4a53d35ef6f02
+          test "$(git rev-parse HEAD^^^^^^)" = f09d29651adea7606e2671cc718e89d317640320
+          git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests migrations scripts
+          test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = ef880405bdcae2e2d039238459074cd029978af9
+          test "$(git hash-object trader/compact_core_v4/decision_reservation_handoff.py)" = d3eec09a685d3b22bf03e6dd334fb5f1c48b9b59
+          test "$(git hash-object trader/compact_core_v4/preio_fence.py)" = c3e823a3049132eea54d71b46b63138cefff76b1
+          test "$(git hash-object trader/compact_core_v4/us_session_runtime.py)" = c24857f22415ee11fbaafdec79bb002fabdb6dd5
+          test "$(git hash-object trader/us/entry_exit_contract.py)" = d84e58e89c664e0176ad42c8dfa7757e8afb7fd7
+          test "$(git hash-object trader/us/market_state_overlay.py)" = 89ce9b24c99506b95db712e4c04f785a87968694
+          test "$(git hash-object trader/compact_core_v4/us_hard_stop_protection.py)" = 5f9cb6ecfcb1b35ffc6d97ccaa74d17db95c6281
+          test "$(git hash-object trader/compact_core_v4/us_soft_stop_protection.py)" = ee8ee1f65d0b7bfe443fa504ac515196c522a298
+          test "$(git hash-object trader/compact_core_v4/us_runner_protection.py)" = af143b41d7befcb4255d8a53c9907f979f25ae6c
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_lifecycle.py)" = a61a5f48010c98e1485a021ae50fd119c27a7543
+          test "$(git hash-object tests/compact_core_v4_db/test_us_runner_quote_refresh.py)" = 6a3b76ac8a9947379ddebfbb75a231db1ef1d1e5
+          test "$(git hash-object tests/compact_core_v4_db/test_us_session_runtime.py)" = 1e9716676e209411e87070ef104f9b47e42f7691
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_session_runtime.py)" = ced375c19d2ada18d7898e1290f3a80227f64230
+          test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_standard_tp1_native_fixture.py)" = 07972a6e055d00e3ab096546eb07a6f24a5481e0
+          test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/reservation_gateway.py)" = b2d817ff52ae3a6edfc0974f44d640fb4f351572
+          test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/decision_reservation_handoff.py)" = 777e34c4dda1d8c3a204e4f034e48d9b17629c3d
+          test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/preio_fence.py)" = 14cf06a17075e688011a2189ed381b94905b4c9c
+          test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_session_runtime.py)" = 23c586f92347e20aa30eb703357696ba08463bc6
+          test "$(git hash-object validation/us_tp1_native_cancel_fixture.py)" = fe37d69da8875098feb3cd45f1ab41a6345ff841
+          test "$(git hash-object validation/test_us_tp1_partial_cancel_0102.py)" = a94c79e1d856e513e7567eabcdbad41bd44344ec
+          test "$(git hash-object validation/tp1_common_orderless_continuation.py)" = fe3b50e2c1daf9eb41859af2de0c61838d97efaa
+          test "$(git hash-object validation/us_tp1_original_reservation_gateway.py)" = ef880405bdcae2e2d039238459074cd029978af9
+          test "$(git hash-object trader/us/execution/kis_us_client.py)" = 2f96a8af1f41f228f1e3f24e3e05b5105ab4b438
+          test "$(git hash-object trader/us/data_provider.py)" = 68a1f97e526a5ca9de9231c76bccbc63b2e18eba
+          test "$(git hash-object trader/compact_core_v4/cancel_recovery.py)" = d5f0d7d640abc44059dcda8e67b95db38994cdd9
+          test "$(git hash-object trader/compact_core_v4/settlement_inbox.py)" = 2d1c356b69d3db2b8f4d31677960a3a642031e8b
+          test "$(git hash-object trader/execution_claims.py)" = c0f28353f75a197d09d0644d65cb8095f1e8d4a9
+          test "$(git hash-object validation/us_standard_tp1_dedicated_dependencies/us_tp1_policy_review.py)" = 2740dea1517cc47008c33ffecca5e148fa0fc74e
+          test "$(git hash-object validation/us_standard_tp1_dedicated_dependencies/us_tp1_prior_daily.py)" = 03e78f47595868ac3c5eda66ec5681275760ed75
+          test "$(git hash-object validation/us_standard_tp1_dedicated_dependencies/us_tp1_native_buy_review.py)" = dde4ad7ceabaa29c137a87d2319540a31f3f789b
+          test "$(git hash-object validation/us_standard_tp1_dedicated_dependencies/us_tp1_native_target.py)" = d56c64a2038116d324b3c06f1ca0132787afc028
+          test "$(git hash-object validation/test_us_tp1_prior_daily_0102.py)" = 8e652f71d837e20d45820b24d83098812bb20a5f
+          test "$(git hash-object validation/tp1_native_buy_enrollment_probe.py)" = f7af3a5ac8f4fab6d2833edceec230f0406f9d5f
+          test "$(git hash-object validation/tp1_common_target_fixture_registry.py)" = 3cc7202538baa33d050948849c6d4f9f43cde33e
+          test "$(git hash-object validation/tp1_common_typed_contract_bridge.py)" = 0a536fa1417e578c509266a7cd6560b5158bf3c2
+          cp validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_standard_tp1_native_fixture.py trader/compact_core_v4/us_standard_tp1_native_fixture.py
+          test "$(git hash-object trader/compact_core_v4/us_standard_tp1_native_fixture.py)" = 07972a6e055d00e3ab096546eb07a6f24a5481e0
+          cp validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/reservation_gateway.py trader/compact_core_v4/reservation_gateway.py
+          test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = b2d817ff52ae3a6edfc0974f44d640fb4f351572
+          cp validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/decision_reservation_handoff.py trader/compact_core_v4/decision_reservation_handoff.py
+          test "$(git hash-object trader/compact_core_v4/decision_reservation_handoff.py)" = 777e34c4dda1d8c3a204e4f034e48d9b17629c3d
+          cp validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/preio_fence.py trader/compact_core_v4/preio_fence.py
+          test "$(git hash-object trader/compact_core_v4/preio_fence.py)" = 14cf06a17075e688011a2189ed381b94905b4c9c
+          cp validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_session_runtime.py trader/compact_core_v4/us_session_runtime.py
+          test "$(git hash-object trader/compact_core_v4/us_session_runtime.py)" = 23c586f92347e20aa30eb703357696ba08463bc6
+          cp validation/us_standard_tp1_dedicated_dependencies/us_tp1_policy_review.py trader/compact_core_v4/us_tp1_policy_review.py
+          test "$(git hash-object trader/compact_core_v4/us_tp1_policy_review.py)" = 2740dea1517cc47008c33ffecca5e148fa0fc74e
+          cp validation/us_standard_tp1_dedicated_dependencies/us_tp1_prior_daily.py trader/compact_core_v4/us_tp1_prior_daily.py
+          test "$(git hash-object trader/compact_core_v4/us_tp1_prior_daily.py)" = 03e78f47595868ac3c5eda66ec5681275760ed75
+          cp validation/us_standard_tp1_dedicated_dependencies/us_tp1_native_buy_review.py trader/compact_core_v4/us_tp1_native_buy_review.py
+          test "$(git hash-object trader/compact_core_v4/us_tp1_native_buy_review.py)" = dde4ad7ceabaa29c137a87d2319540a31f3f789b
+          cp validation/us_standard_tp1_dedicated_dependencies/us_tp1_native_target.py trader/compact_core_v4/us_tp1_native_target.py
+          test "$(git hash-object trader/compact_core_v4/us_tp1_native_target.py)" = d56c64a2038116d324b3c06f1ca0132787afc028
+          test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_standard_tp1_second_fixture.py)" = 1018164271688abd053bb0e53495b4394ceba38f
+          cp validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_standard_tp1_second_fixture.py trader/compact_core_v4/us_standard_tp1_second_fixture.py
+          test "$(git hash-object trader/compact_core_v4/us_standard_tp1_second_fixture.py)" = 1018164271688abd053bb0e53495b4394ceba38f
+          test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/settlement_inbox.py)" = 532ac898a27058f7d798add183656449490fca28
+          cp validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/settlement_inbox.py trader/compact_core_v4/settlement_inbox.py
+          test "$(git hash-object trader/compact_core_v4/settlement_inbox.py)" = 532ac898a27058f7d798add183656449490fca28
+          test "$(git hash-object validation/test_us_tp1_ordinal2_candidate_0102.py)" = ce3653e3bdebc7f0af911921a5524aea1852684c
+          test "$(git hash-object validation/tp1_common_locked_continuation.py)" = 3390fe5cbf713ecdc74db10a5efa967033497c77
+          test "$(git hash-object validation/us_tp1_completion_audit.py)" = d850f291c6eca7a2b1444e966f0efa66ef1bf198
+          test "$(git hash-object validation/test_us_tp1_third_paired_profile_0102.py)" = 41fb1c9595f3cf058a6cd428e4fcdae1e261152e
+          test "$(git hash-object validation/test_us_tp1_stage_completion_full_0102.py)" = eebdf5f713fa0e9ecf3d071f60efb13d11d4fa04
+          test "$(git hash-object validation/us_tp1_original_cancel_recovery.py)" = d5f0d7d640abc44059dcda8e67b95db38994cdd9
+          test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/cancel_recovery.py)" = b04c4f69d3697a9e002d187bb66df22ad9d5cf4f
+          cp validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/cancel_recovery.py trader/compact_core_v4/cancel_recovery.py
+          test "$(git hash-object trader/compact_core_v4/cancel_recovery.py)" = b04c4f69d3697a9e002d187bb66df22ad9d5cf4f
+          test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_standard_tp1_third_fixture.py)" = 7bc7a2ec58b6407d8afbe93af255816439f4cd63
+          test "$(git hash-object validation/us_tp1_third_optimized_fixture.py)" = 9a529e145a192a86f13a7cd64479093725f4354a
+          test "$(git hash-object validation/tp1_common_terminal2_raw_prefix.py)" = 0a80dd9bc73853b8c533384af512427f30874ae7
+          cp validation/us_tp1_third_optimized_fixture.py trader/compact_core_v4/us_standard_tp1_third_fixture.py
+          test "$(git hash-object trader/compact_core_v4/us_standard_tp1_third_fixture.py)" = 9a529e145a192a86f13a7cd64479093725f4354a
+          test "$(git hash-object validation/us_tp1_third_paired_profiler.py)" = dc9d64451a3354c613567e00bc2bb7534b51aee6
+          test "$(git hash-object validation/us_tp1_common_union_overlay/B/tp1_common_target_fixture_registry.py)" = 3cc7202538baa33d050948849c6d4f9f43cde33e
+          test "$(git hash-object validation/us_tp1_common_union_overlay/B/tp1_common_typed_contract_bridge.py)" = 0a536fa1417e578c509266a7cd6560b5158bf3c2
+          test "$(git hash-object validation/us_tp1_common_union_overlay/B/tp1_common_locked_continuation.py)" = 3390fe5cbf713ecdc74db10a5efa967033497c77
+          test "$(git hash-object validation/us_tp1_common_union_overlay/C/tp1_common_target_fixture_registry.py)" = 9e5e18ed309e3419bc094abecd0a55c30e9782bd
+          test "$(git hash-object validation/us_tp1_common_union_overlay/C/tp1_common_typed_contract_bridge.py)" = 9afc0c3f23d235437c50aaf70beb1b356bc74783
+          test "$(git hash-object validation/us_tp1_common_union_overlay/C/tp1_common_locked_continuation.py)" = 3133d3fda2e789ab766ad5f1ad3b20b7eca731ff
+          test "$(git hash-object validation/tp1_common_us_read_projection.py)" = c8b79cd0e8129a9d0dba7b7bf707be5ad68ba24c
+          test "$(git hash-object validation/tp1_common_us_statement_template.py)" = e487db5e2b8477e326e2bee5d138eb26dff3d948
+          test "$(git hash-object validation/test_us_tp1_third_common_union_0102.py)" = 8334cc2ad664ef2234e66c3b7a63ad6478fc0c94
+          test "$(git hash-object validation/us_tp1_done_project_diagnostic_0102.py)" = 2fcc1f9ffea16b517e2c4f279c54ecc1414b1b0d
+          test "$(git hash-object validation/us_tp1_done_project_diagnostic_summary.py)" = a1c2288eae745480380bfcb7b16f4d60f0e7d0f1
+          test "$(git hash-object validation/us_tp1_third_common_union_summary.py)" = 9215d691c744f193a86842edf5500377b2007295
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1
+          mkdir -p "$RUNNER_TEMP/font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: Fixed six fresh B/C pairs for done project diagnostic, not speed rerank
+        run: |
+          set -euo pipefail
+          run_case() {
+            variant="$1"; sample="$2"; adverse="$3"
+            for file in tp1_common_target_fixture_registry.py tp1_common_typed_contract_bridge.py tp1_common_locked_continuation.py; do
+              cp "validation/us_tp1_common_union_overlay/$variant/$file" "validation/$file"
+              test "$(git hash-object "validation/$file")" = "$(git hash-object "validation/us_tp1_common_union_overlay/$variant/$file")"
+            done
+            test "$(git hash-object trader/compact_core_v4/us_standard_tp1_third_fixture.py)" = 9a529e145a192a86f13a7cd64479093725f4354a
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/validation" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice STRATEGY_ENV=practice KIS_HTTP_BLOCK=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_TP1_LOAD="${{ matrix.load }}" CC_V4_PROFILE_VARIANT="$variant" CC_V4_PROFILE_INDEX="$sample" CC_V4_PROFILE_ADVERSE="$adverse" CANO=00000000 ACNT_PRDT_CD=01 SOURCE_ROOT="$PWD" python - <<'PY' | tee -a "$RUNNER_TEMP/tp1_third_paired_profile.log"
+          import os,sys,unittest,hashlib,requests,psycopg2,importlib
+          from pathlib import Path
+          from contextlib import closing
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:
+                  raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          requests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError("no real HTTP"))
+          with closing(psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")) as db:
+              db.set_session(readonly=True)
+              with db.cursor() as c:
+                  c.execute("SELECT current_database(),current_user,current_setting('server_version_num'),current_setting('transaction_read_only'),to_regclass('public.cc_v4_iso_advisory_reservation')")
+                  name,user,v,ro,prior=c.fetchone()
+                  assert (name,user,ro,prior)==("cc_v4_isolated","postgres","on",None) and v.startswith("16")
+                  c.execute("SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname='public' ORDER BY tablename")
+                  assert not c.fetchall(),"fresh original scratch catalog required before each paired case"
+          for name,path,blob in (
+              ("trader.compact_core_v4.us_standard_tp1_native_fixture","trader/compact_core_v4/us_standard_tp1_native_fixture.py","07972a6e055d00e3ab096546eb07a6f24a5481e0"),
+              ("trader.compact_core_v4.reservation_gateway","trader/compact_core_v4/reservation_gateway.py","b2d817ff52ae3a6edfc0974f44d640fb4f351572"),
+              ("trader.compact_core_v4.decision_reservation_handoff","trader/compact_core_v4/decision_reservation_handoff.py","777e34c4dda1d8c3a204e4f034e48d9b17629c3d"),
+              ("trader.compact_core_v4.preio_fence","trader/compact_core_v4/preio_fence.py","14cf06a17075e688011a2189ed381b94905b4c9c"),
+              ("trader.compact_core_v4.us_session_runtime","trader/compact_core_v4/us_session_runtime.py","23c586f92347e20aa30eb703357696ba08463bc6"),
+              ("trader.compact_core_v4.us_tp1_policy_review","trader/compact_core_v4/us_tp1_policy_review.py","2740dea1517cc47008c33ffecca5e148fa0fc74e"),
+              ("trader.compact_core_v4.us_tp1_prior_daily","trader/compact_core_v4/us_tp1_prior_daily.py","03e78f47595868ac3c5eda66ec5681275760ed75"),
+              ("trader.compact_core_v4.us_tp1_native_buy_review","trader/compact_core_v4/us_tp1_native_buy_review.py","dde4ad7ceabaa29c137a87d2319540a31f3f789b"),
+              ("trader.compact_core_v4.us_tp1_native_target","trader/compact_core_v4/us_tp1_native_target.py","d56c64a2038116d324b3c06f1ca0132787afc028"),
+              ("test_us_tp1_prior_daily_0102","validation/test_us_tp1_prior_daily_0102.py","8e652f71d837e20d45820b24d83098812bb20a5f"),
+              ("tp1_native_buy_enrollment_probe","validation/tp1_native_buy_enrollment_probe.py","f7af3a5ac8f4fab6d2833edceec230f0406f9d5f"),
+              ("tp1_common_target_fixture_registry","validation/tp1_common_target_fixture_registry.py","3cc7202538baa33d050948849c6d4f9f43cde33e" if os.environ["CC_V4_PROFILE_VARIANT"]=="B" else "9e5e18ed309e3419bc094abecd0a55c30e9782bd"),
+              ("tp1_common_typed_contract_bridge","validation/tp1_common_typed_contract_bridge.py","0a536fa1417e578c509266a7cd6560b5158bf3c2" if os.environ["CC_V4_PROFILE_VARIANT"]=="B" else "9afc0c3f23d235437c50aaf70beb1b356bc74783"),
+              ("us_tp1_native_cancel_fixture","validation/us_tp1_native_cancel_fixture.py","fe37d69da8875098feb3cd45f1ab41a6345ff841"),
+              ("tp1_common_orderless_continuation","validation/tp1_common_orderless_continuation.py","fe3b50e2c1daf9eb41859af2de0c61838d97efaa"),
+              ("trader.us.execution.kis_us_client","trader/us/execution/kis_us_client.py","2f96a8af1f41f228f1e3f24e3e05b5105ab4b438"),
+              ("trader.us.data_provider","trader/us/data_provider.py","68a1f97e526a5ca9de9231c76bccbc63b2e18eba"),
+              ("trader.compact_core_v4.cancel_recovery","trader/compact_core_v4/cancel_recovery.py","b04c4f69d3697a9e002d187bb66df22ad9d5cf4f"),
+              ("trader.compact_core_v4.settlement_inbox","trader/compact_core_v4/settlement_inbox.py","532ac898a27058f7d798add183656449490fca28"),
+              ("trader.compact_core_v4.us_standard_tp1_second_fixture","trader/compact_core_v4/us_standard_tp1_second_fixture.py","1018164271688abd053bb0e53495b4394ceba38f"),
+              ("tp1_common_locked_continuation","validation/tp1_common_locked_continuation.py","3390fe5cbf713ecdc74db10a5efa967033497c77" if os.environ["CC_V4_PROFILE_VARIANT"]=="B" else "3133d3fda2e789ab766ad5f1ad3b20b7eca731ff"),
+              ("us_tp1_completion_audit","validation/us_tp1_completion_audit.py","d850f291c6eca7a2b1444e966f0efa66ef1bf198"),
+              ("trader.compact_core_v4.us_standard_tp1_third_fixture","trader/compact_core_v4/us_standard_tp1_third_fixture.py","9a529e145a192a86f13a7cd64479093725f4354a"),
+              ("tp1_common_terminal2_raw_prefix","validation/tp1_common_terminal2_raw_prefix.py","0a80dd9bc73853b8c533384af512427f30874ae7"),
+              ("us_tp1_third_paired_profiler","validation/us_tp1_third_paired_profiler.py","dc9d64451a3354c613567e00bc2bb7534b51aee6"),
+              ("trader.execution_claims","trader/execution_claims.py","c0f28353f75a197d09d0644d65cb8095f1e8d4a9"),
+              ("trader.us.entry_exit_contract","trader/us/entry_exit_contract.py","d84e58e89c664e0176ad42c8dfa7757e8afb7fd7"),
+              ("trader.us.market_state_overlay","trader/us/market_state_overlay.py","89ce9b24c99506b95db712e4c04f785a87968694")):
+              mod=importlib.import_module(name)
+              actual=Path(mod.__file__).resolve();assert actual==Path(os.environ["SOURCE_ROOT"])/path
+              b=actual.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()==blob
+          assert os.environ["CC_V4_PROFILE_VARIANT"] in ("B","C")
+          if os.environ["CC_V4_PROFILE_VARIANT"]=="C":
+              for name,path,blob in (
+                  ("tp1_common_us_read_projection","validation/tp1_common_us_read_projection.py","c8b79cd0e8129a9d0dba7b7bf707be5ad68ba24c"),
+                  ("tp1_common_us_statement_template","validation/tp1_common_us_statement_template.py","e487db5e2b8477e326e2bee5d138eb26dff3d948")):
+                  mod=importlib.import_module(name);actual=Path(mod.__file__).resolve();assert actual==Path(os.environ["SOURCE_ROOT"])/path
+                  b=actual.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()==blob
+          mod=importlib.import_module("test_us_tp1_third_common_union_0102")
+          actual=Path(mod.__file__).resolve();assert actual==Path(os.environ["SOURCE_ROOT"])/"validation/test_us_tp1_third_common_union_0102.py"
+          b=actual.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()=="8334cc2ad664ef2234e66c3b7a63ad6478fc0c94"
+          NativeUSOrdinal2Completion=mod.NativeUSOrdinal2Completion
+          diag=importlib.import_module("us_tp1_done_project_diagnostic_0102")
+          actual=Path(diag.__file__).resolve();assert actual==Path(os.environ["SOURCE_ROOT"])/"validation/us_tp1_done_project_diagnostic_0102.py"
+          b=actual.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()=="2fcc1f9ffea16b517e2c4f279c54ecc1414b1b0d"
+          adverse=os.environ["CC_V4_PROFILE_ADVERSE"]=="1";assert not adverse
+          case=NativeUSOrdinal2Completion("test_actual_three_terminal_legs_final_remainder_one")
+          case._profile_index=int(os.environ["CC_V4_PROFILE_INDEX"]);case._candidate_mutations=adverse;case._profile_common_paths=adverse;case._diagnose_done=True
+          tests=[case]
+          if adverse:
+              assert os.environ["CC_V4_PROFILE_VARIANT"]=="C" and case._profile_index==0
+              from test_us_tp1_stage_completion_full_0102 import NativeUSFullModeCompletion
+              tests += [NativeUSOrdinal2Completion("test_actual_second_partial_applied_cancel_and_orderless_remainder"),
+                  NativeUSOrdinal2Completion("test_selective_actual_typed_stage_completion_and_downstream"),
+                  NativeUSOrdinal2Completion("test_ordinal2_partial_cancel_no_incomplete_stage_or_third_order"),
+                  NativeUSFullModeCompletion("test_actual_full_mode_zero_no_phantom")]
+          result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(tests))
+          assert result.testsRun==(5 if adverse else 1) and not result.skipped and result.wasSuccessful()
+          with closing(psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")) as db:
+              db.set_session(readonly=True)
+              with db.cursor() as c:
+                  c.execute("SELECT current_database(),current_setting('transaction_read_only')")
+                  assert c.fetchone()==("cc_v4_isolated","on")
+                  c.execute("SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname='public' ORDER BY tablename")
+                  assert not c.fetchall(),"fresh original test teardown leaves no paired tables"
+          PY
+          }
+          : > "$RUNNER_TEMP/tp1_third_paired_profile.log"
+          for i in $(seq 1 6); do
+            if (( i % 2 == 1 )); then run_case B "$i" 0; run_case C "$i" 0;
+            else run_case C "$i" 0; run_case B "$i" 0; fi
+          done
+          test "$(grep -Fc US_TP1_THIRD_BOUNDARY_PROFILE "$RUNNER_TEMP/tp1_third_paired_profile.log")" = 12
+          test "$(grep -Fc 'US_TP1_DONE_PROJECT_DIAGNOSTIC ' "$RUNNER_TEMP/tp1_third_paired_profile.log")" = 12
+          python validation/us_tp1_done_project_diagnostic_summary.py "$RUNNER_TEMP/tp1_third_paired_profile.log" | tee -a "$RUNNER_TEMP/tp1_third_paired_profile.log"
+          test "$(grep -Fc US_TP1_DONE_PROJECT_DIAGNOSTIC_SUMMARY "$RUNNER_TEMP/tp1_third_paired_profile.log")" = 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-third-done-project-diagnostic-${{ matrix.load }}
+          path: ${{ runner.temp }}/tp1_third_paired_profile.log
