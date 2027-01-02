@@ -192,6 +192,7 @@ def first_tp_review(*,review,base_contract,observation,prior_daily=None):
     old=resolve_profit_capture_stage_quantity(holding_qty=o.holding,sell_fraction=.25,runner_min_remain_pct=.40)
     selected=False
     if mode=="BASELINE":q,reason=old,"BASELINE_FROZEN_25"
+    elif style=="UNKNOWN":q,reason=old,"CLASSIFICATION_UNPROVEN_BASELINE"
     elif mode=="FULL":q,reason=o.holding,"FULL_EXPERIMENT"
     elif style=="MOMENTUM":q,reason=o.holding,"CONFIRMED_MOMENTUM_FULL"
     elif style!="PULLBACK" or daily is None:q,reason=old,"CLASSIFICATION_UNPROVEN_BASELINE"
