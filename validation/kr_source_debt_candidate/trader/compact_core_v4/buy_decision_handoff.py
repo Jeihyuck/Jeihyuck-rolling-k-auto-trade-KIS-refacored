@@ -165,7 +165,16 @@ class IsolatedBuyDecisionHandoff:
                 source_witness=self._source_debt_fence.snapshot_claim(claim)
                 if source_witness is None:
                     cont=self._source_debt_fence._continuation
-                    if cont is not None:cont.note(claim,quote,now,max_quote_age,reservation,policy_witness)
+                    if cont is not None and _ws_proof is not None and isinstance(kr_order_witness,KRBuyOrderWitness):
+                        # Pure original order-witness validation before typed
+                        # deferral, never a linked or dispatch proof. Source
+                        # evidence itself has not been acquired.
+                        kr_order_witness.freeze(identity=reservation["identity"],symbol=claim.item.event.symbol,
+                            attempt_id=reservation["attempt_id"],client_key=reservation["client_order_key"],requested_qty=reservation["qty"],
+                            price_micros=_micros(reservation["limit_price"],"KRW"),evidence=base_evidence,event_id=claim.identity,event_digest=digest,
+                            cash_snapshot_id=reservation["cash_snapshot_id"],custody_snapshot_id=reservation["custody_snapshot_id"],
+                            quote_deadline=min(quote.event.source_at,quote.event.observed_at)+max_quote_age)
+                        cont.note(claim,quote,now,max_quote_age,reservation,policy_witness)
                     return out("KR_NATIVE_SOURCE_DEBT_UNPROVEN")
                 source_base=base_evidence
             evidence=source_evidence(source_base,source_witness.digest) if source_witness is not None else base_evidence
