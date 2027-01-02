@@ -445,7 +445,7 @@ class _KRHardLogicalTargetFixture:
         except (HardTargetDenied,KeyError,ValueError,TypeError,AttributeError,ArithmeticError) as e:
             raise SettlementConflict("KR_HARD_TARGET_ACK_UNPROVEN") from e
     def receipt_history(self,c,identity,symbol,attempt,r,native_proof,body):
-        if not self.selects(identity):return
+        if not self.recognizes(identity):return
         try:
             self._history(c,identity,symbol,attempt,r)
             need(type(native_proof) is dict and verify_native_kr_book_proof(native_proof,body=body))
