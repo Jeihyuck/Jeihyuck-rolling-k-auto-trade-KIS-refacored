@@ -163,19 +163,27 @@ class IsolatedBuyDecisionHandoff:
             source_witness=None;base_evidence=hashlib.sha256(_dump(proof_data).encode()).hexdigest();source_base=None
             if self._source_debt_fence is not None and isinstance(reservation.get("identity"),SemanticActionIdentity) and reservation["identity"].strategy_owner=="PB1":
                 source_witness=self._source_debt_fence.snapshot_claim(claim)
-                if source_witness is None:return out("KR_NATIVE_SOURCE_DEBT_UNPROVEN")
+                if source_witness is None:
+                    cont=self._source_debt_fence._continuation
+                    if cont is not None:cont.note(claim,quote,now,max_quote_age,reservation,policy_witness)
+                    return out("KR_NATIVE_SOURCE_DEBT_UNPROVEN")
                 source_base=base_evidence
             evidence=source_evidence(source_base,source_witness.digest) if source_witness is not None else base_evidence
             native=None
             if kr_order_witness is not None:
                 if _ws_proof is None or not isinstance(kr_order_witness,KRBuyOrderWitness):
                     return out("KR_NATIVE_BUY_ORDER_UNPROVEN")
+                deadline=min(quote.event.source_at,quote.event.observed_at)+max_quote_age
+                cont=self._source_debt_fence._continuation if source_witness is not None else None
+                if cont is not None:
+                    deadline=cont.quote_deadline(claim,reservation,policy_witness,deadline)
+                    if deadline is None:return out("KR_NATIVE_SOURCE_DEBT_UNPROVEN")
                 native=kr_order_witness.freeze(identity=reservation["identity"],symbol=claim.item.event.symbol,
                     attempt_id=reservation["attempt_id"],client_key=reservation["client_order_key"],
                     requested_qty=reservation["qty"],price_micros=_micros(reservation["limit_price"],"KRW"),
                     evidence=evidence,event_id=claim.identity,event_digest=digest,
                     cash_snapshot_id=reservation["cash_snapshot_id"],custody_snapshot_id=reservation["custody_snapshot_id"],
-                    quote_deadline=min(quote.event.source_at,quote.event.observed_at)+max_quote_age)
+                    quote_deadline=deadline)
         except (ValueError, TypeError, ArithmeticError, OverflowError, KeyError, AttributeError):
             return out("KR_NATIVE_ENTRY_EVIDENCE_UNPROVEN")
         return self.reserve_then_complete(claim, _native_evidence=evidence, _kr_buy_proof=native, _source_debt_witness=source_witness,_source_debt_base=source_base, **reservation)

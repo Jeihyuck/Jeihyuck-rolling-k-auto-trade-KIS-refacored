@@ -372,6 +372,10 @@ class IsolatedBuyCashGate:
                     reason=exposure.block_reason({cluster:int(amount) for cluster,_,amount,_ in rows},qty*price)
                     if reason:return blocked(reason)
                 if used>=_slot_admission.capacity:return blocked("US_NEW_POSITION_SLOTS_RESERVED")
+            if _source_debt_request is not None:
+                cont=self._source_debt_fence._continuation
+                if cont is not None and not cont.before_cash_dml(c,_source_debt_request,identity,symbol,attempt_id,client_order_key,scope,qty):
+                    return blocked("KR_NATIVE_SOURCE_DEBT_UNPROVEN")
             result=self.g.claims.acquire(identity,attempt_id=attempt_id,requested_qty=qty,client_order_key=client_order_key,fresh_validation=False,allow_partial_retry=False,_conn=c)
             if not result.acquired:return blocked("SEMANTIC_CLAIM_BLOCKED")
             if successor is not None:

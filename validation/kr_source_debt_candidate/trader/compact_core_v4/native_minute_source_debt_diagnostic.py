@@ -195,7 +195,7 @@ class _SourceDebtDiagnostic:
         self.nonce=uuid4().hex;self.key=self.rt._inbox.key(self.scope,Lane.ENTRY)
         self.md=self.rt._gateway.metadata;self.mode,self.state,self.links=source_tables(self.md)
         self._mode_active=False
-        self._guard=Lock();self._tickets={};self._pending_reads=set();self._staged_commits={};self._local_current={};self._local_links={};self._cash_requests={};self._owner_token=None;self._owner_bound=None
+        self._continuation=None;self._guard=Lock();self._tickets={};self._pending_reads=set();self._staged_commits={};self._local_current={};self._local_links={};self._cash_requests={};self._owner_token=None;self._owner_bound=None
         self._fixture_after_begin_commit=None
         self._fixture_after_complete_commit=None
     def _mode_fields(self):return dict(lane_key=self.key,**_scope(self.scope),nonce=self.nonce,mode="KR_SOURCE_DEBT_FIXTURE_V1",source_generation=self.generation)
@@ -285,6 +285,7 @@ class _SourceDebtDiagnostic:
         with self._guard:
             if self._tickets.get(ticket.symbol) is ticket:
                 self._tickets.pop(ticket.symbol);self._pending_reads.discard(ticket.read_token);self._staged_commits.pop(ticket.read_token,None)
+        if self._continuation is not None:self._continuation.signal(ticket)
     def commit_local(self,owner,ticket):
         # Only after the original private window/index publication. Source row
         # may be CURRENT already, but economic guard denies while pending.
@@ -297,7 +298,8 @@ class _SourceDebtDiagnostic:
             if any(w.identity in known for w in links) or len(known)+len(links)>390:return False
             known.update((w.identity,w) for w in links)
             self._local_links[ticket.symbol]=known;self._local_current[ticket.symbol]=current;self._pending_reads.remove(ticket.read_token)
-            return True
+        if self._continuation is not None:self._continuation.signal(ticket)
+        return True
     @contextmanager
     def cash_request(self,c,claim,witness,identity,attempt_id,client_key,qty,writer_term):
         if c.engine is not self.engine or not c.in_transaction() or claim.scope!=self.scope or claim.lane is not Lane.ENTRY or type(witness) is not _Witness:
@@ -429,7 +431,8 @@ class _SourceDebtDiagnostic:
     def hold_claim(self,c,claim,witness):
         try:
             if type(witness) is not _Witness or claim.scope!=self.scope or claim.lane is not Lane.ENTRY:return False
-            return self._witness(c,claim.item,claim.identity,encode(claim.item)[1],lock=True)==witness
+            return (self._witness(c,claim.item,claim.identity,encode(claim.item)[1],lock=True)==witness
+                and (self._continuation is None or self._continuation.post_cash_ok(c,claim,witness)))
         except (sa.exc.SQLAlchemyError,ValueError,TypeError,KeyError,AttributeError) as exc:raise SourceDebtUnproven() from exc
     def hold_attempt(self,c,p):
         try:
