@@ -2,6 +2,8 @@
 Original route, native-shaped local fake KIS book and original reconcile; no
 operating credentials, broker request, claim synthesis or position restamp."""
 from datetime import datetime,timezone,timedelta
+from copy import deepcopy
+from trader.trade_plan import build_entry_exit_plan,validate_entry_exit_plan
 from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -59,11 +61,12 @@ def engine(db,kis,clock,rows,window="day"):
         dry_run=False,intended_live=True,env="practice",run_id=run,order_allowed=True,trading_day=True,
         now_kst_value=clock,balance_snapshot={"output1":[dict(pdno=s,hldg_qty=str(h),ord_psbl_qty=str(o),pchs_avg_pric="100") for s,h,o in rows],"output2":[{}]},balance_source="api")
     e._resolve_price_with_fallback=lambda *a,**k:(94.0,"test");return e
-def pos_input(row,holding,orderable):
+def pos_input(row,holding,orderable,plan):
     assert int(row["qty"])==holding
     p=dict(row);p.update(qty=holding,kis_qty=holding,orderable_qty=orderable,avg_buy_price=100.,last_price=94.,holding_source="kis_balance",
         strategy="pb1_pullback_close",trade_horizon="SWING",entry_style_selected="ENTRY_PULLBACK",exit_policy_family="SWING_STAGED_EXIT",
-        stop_price_at_entry=92.,initial_stop=92.,entry_exit_plan_json=dict(exit_policy_family="SWING_STAGED_EXIT",risk_plan=dict(risk_R=8.,initial_stop=92.)))
+        stop_price_at_entry=92.,initial_stop=92.,entry_exit_plan_json=deepcopy(plan),entry_thesis=plan["entry_thesis"],
+        eod_action=plan["eod_action"],force_eod_close=plan["force_eod_close"])
     return p
 def tick(e,p,window="day"):
     return e._plan_exit_event(p,{"close":94.0,"ma20":78.0,"ma50":70.0},pd.DataFrame(),window)
@@ -121,13 +124,18 @@ def test_actual_da_hard_orderable_residual(monkeypatch,tmp_path):
         c.exec_driver_sql("CREATE TABLE kr_infinite_state(strategy_id TEXT, symbol TEXT, cycle_id TEXT, trading_epoch_id TEXT, status TEXT)")
         c.exec_driver_sql("CREATE TABLE kr_infinite_order_intents(id INTEGER PRIMARY KEY, strategy_id TEXT, symbol TEXT, cycle_id TEXT, side TEXT, broker_order_id TEXT, trade_date DATE, trading_epoch_id TEXT, requested_qty INTEGER, filled_qty INTEGER, status TEXT)")
     symbols=(TARGET,SIBLING)+tuple(f"{123452+i:06d}" for i in range(n-2))
+    plans={code:build_entry_exit_plan(code=code,market="J",entry_style_selected="ENTRY_PULLBACK",entry_reason="ENTRY_PULLBACK",
+        entry_price=100.,features={"stop_price":92.}).to_dict() for code in symbols}
+    for plan in plans.values():
+        assert validate_entry_exit_plan(plan) and plan["trade_horizon"]=="SWING" and plan["eod_action"]=="CARRY_IF_NO_EXIT_SIGNAL"
+        assert plan["risk_plan"]["risk_R"]==8. and plan["risk_plan"]["initial_stop"]==92.
     for code in symbols:
         row,_=PositionsRepo(db).get_or_create_imported_cycle_for_kis_holding(env="practice",strategy="pb1_pullback_close",account_id=get_account_key(env="practice"),
             sid=1,mode=1,code=code,market="J",qty=10,avg_price=100.)
         assert row is not None and int(row["qty"])==10
     kis=NativeFixtureBook(clock);p0=actual_position(db,TARGET);cycle=str(p0["position_cycle_id"])
     source1=[(s,10,3 if s==TARGET else 10) for s in symbols]
-    e=engine(db,kis,clock,source1);r=tick(e,pos_input(p0,10,3))
+    e=engine(db,kis,clock,source1);r=tick(e,pos_input(p0,10,3,plans[TARGET]))
     assert r["decision_reason"]=="EXIT_HARD_STOP" and r.get("submitted")==1,r
     assert [(x["code"],x["qty"]) for x in kis.orders]==[(TARGET,3)]
     initial=claim(db,cycle);assert initial["target"]==3 and initial["attempts"][0][0]==3
@@ -138,19 +146,27 @@ def test_actual_da_hard_orderable_residual(monkeypatch,tmp_path):
     assert actual_economics(db,TARGET)[0]==3 and Decimal(actual_economics(db,TARGET)[1])==282
     db.dispose();db=sa.create_engine(url)
     assert claim(db,cycle)==first and actual_position(db,TARGET)==actual
-    kis.clock=clock+timedelta(seconds=15);now=kis.clock;source2=[(s,7,7) if s==TARGET else (s,10,10) for s in symbols]
     statuses=[]
-    for window in ("day","close"):
-        resumed=engine(db,kis,now,source2,window);r=tick(resumed,pos_input(actual_position(db,TARGET),7,7),window)
+    for window,now in (("day",clock+timedelta(seconds=15)),("close",clock.replace(hour=15,minute=20))):
+        kis.clock=now
+        # New independently constructed synthetic complete rows for each actual
+        # restarted runtime; same true residual, no prior receipt redating.
+        source2=[(s,7,7) if s==TARGET else (s,10,10) for s in symbols]
+        resumed=engine(db,kis,now,source2,window);r=tick(resumed,pos_input(actual_position(db,TARGET),7,7,plans[TARGET]),window)
+        phase=dict(window=window,market_at=now.isoformat(),decision=r.get("decision_reason"),result=r.get("order_result"),
+            skip=r.get("order_skip_reasons"),submitted=r.get("submitted",0),qty_before=7,prior=first)
+        print("DA_RESIDUAL_PHASE "+json.dumps(phase,sort_keys=True,default=str))
         assert r["decision_reason"]=="EXIT_HARD_STOP",r
-        statuses.append(dict(window=window,result=r.get("order_result"),skip=r.get("order_skip_reasons"),submitted=r.get("submitted",0)))
+        statuses.append(phase)
         if r.get("submitted",0):
             assert len(kis.orders)==2 and kis.orders[-1]["qty"]==7
             settle(db,kis,kis.orders[-1],now,7)  # original positive is permitted if actual source allows
             RunsRepo(db).finish_run(kis.run_id,"FINISHED");break
         assert len(kis.orders)==1 and claim(db,cycle)==first and int(actual_position(db,TARGET)["qty"])==7
         RunsRepo(db).finish_run(kis.run_id,"FINISHED")
-    peer=engine(db,kis,now,source2);r=tick(peer,pos_input(actual_position(db,SIBLING),10,10));assert r["decision_reason"]=="EXIT_HARD_STOP" and r.get("submitted")==1,r
+    peer_source=[(s,int(actual_position(db,s)["qty"]),int(actual_position(db,s)["qty"])) for s in symbols]
+    peer=engine(db,kis,now,peer_source,window);r=tick(peer,pos_input(actual_position(db,SIBLING),10,10,plans[SIBLING]),window)
+    assert r["decision_reason"]=="EXIT_HARD_STOP" and r.get("submitted")==1,r
     assert kis.orders[-1]["code"]==SIBLING and kis.orders[-1]["qty"]==10;settle(db,kis,kis.orders[-1],now,10)
     assert int(actual_position(db,SIBLING)["qty"])==0 and actual_economics(db,SIBLING)[0]==10
     RunsRepo(db).finish_run(kis.run_id,"FINISHED")
