@@ -679,8 +679,20 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                 market_root_tables=(reg.native_enrollment,reg.targets),read_root=common_root,read_leg=common_leg,
                 read_current=common_current,verify_market_inventory=common_market_inventory,mode=MODE)
             new_kw=old_kw|dict(read_root=common_root_projected,verify_market_inventory=common_market_inventory_projected)
-            exact_controls=[]
-            for variant,kw in (("ORIGINAL",old_kw),("PROJECTED",new_kw)):
+            from tp1_common_locked_continuation import raw_allocation_mode
+            from tp1_common_canonical_alloc_controls_0102 import check_exact_canonical_allocation
+            canonical_controls=check_exact_canonical_allocation(self)
+            fast_mode=[False]
+            def run_locked(c,**kw):
+                with raw_allocation_mode(fast_mode[0]):
+                    return read_locked_continuation(c,**kw)
+            def with_fast(mode,call):
+                prior=fast_mode[0];fast_mode[0]=mode
+                try:return call()
+                finally:fast_mode[0]=prior
+            exact_controls=[];locked_results={}
+            for variant,kw in (("ORIGINAL",old_kw),("PROJECTED",new_kw),("PROJECTED_FAST",new_kw)):
+                fast_mode[0]=variant=="PROJECTED_FAST"
                 if variant=="PROJECTED":
                     # One-load localized diagnostic only. Constructor and
                     # direct root callback exceptions must be visible here;
@@ -702,7 +714,7 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                         self.assertTrue(source.revalidate(),"explicit independent source snapshot")
                     print("US_SNAPSHOT_DIRECT_ROOT_VERIFIED",flush=True)
                 start_locked=perf_counter()
-                locked=read_locked_continuation(db,**kw)
+                locked=run_locked(db,**kw)
                 locked_ms=(perf_counter()-start_locked)*1000
                 self.assertEqual("REMAINDER_AUDIT_ONLY",locked.status)
                 self.assertEqual(audit_result,locked.continuation)
@@ -715,7 +727,7 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                     ("NATIVE_SOURCE_INVENTORY_UNPROVEN",kw|{"verify_market_inventory":lambda *x:False}),
                     ("CURRENT_WRITER_CUSTODY_UNPROVEN",kw|{"snapshot_id":"not-current"})]
                 for status,options2 in cases:
-                    denied=read_locked_continuation(db,**options2)
+                    denied=run_locked(db,**options2)
                     self.assertEqual(status,denied.status);self.assertFalse(denied.order_authorized)
                 # Unlike the earlier known selected-anchor fixture controls, this
                 # independent generic closed-world audit rejects an unscoped
@@ -724,19 +736,19 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                     jcopy=dict(one(db,g.dispatch_journal,dict(attempt_id=proof.attempt_id)))
                     db.execute(g.dispatch_journal.insert().values(**(jcopy|{"attempt_id":"unscoped-common-orphan",
                         "action_key":"e"*64,"token_digest":"f"*64})))
-                    denied=read_locked_continuation(db,**kw)
-                    self.assertTrue(denied.status.startswith("ORPHAN_OR_MISSING_"),denied.status)
+                    denied=run_locked(db,**kw)
+                    self.assertEqual("ORPHAN_OR_MISSING_"+g.dispatch_journal.name.upper(),denied.status)
                     self.assertFalse(denied.order_authorized);sp.rollback()
                 with db.begin_nested() as sp:
                     rcopy=dict(one(db,g.receipts,dict(digest=part_receipt)))
                     db.execute(g.receipts.insert().values(**(rcopy|{"digest":"e"*64,"attempt_id":"unscoped-common-receipt","symbol":"OTHER"})))
-                    denied=read_locked_continuation(db,**kw)
+                    denied=run_locked(db,**kw)
                     self.assertEqual("ORPHAN_OR_UNRESOLVED_RECEIPT",denied.status);sp.rollback()
                 # Original selected evidence price/qty storage is checked exactly
                 # rather than only the expected latest application projection.
                 with db.begin_nested() as sp:
                     db.execute(settlement_evidence.update().where(settlement_evidence.c.client_order_key==proof.client_key).values(execution_qty=999))
-                    denied=read_locked_continuation(db,**kw)
+                    denied=run_locked(db,**kw)
                     self.assertEqual("EXACT_ECONOMIC_EVIDENCE_UNPROVEN",denied.status);sp.rollback()
                 # Fresh action reread after current market source callback:
                 # synthetic out-of-band mutation in this savepoint, not product.
@@ -747,7 +759,7 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                         c.execute(g.actions.update().where(g.actions.c.action_key==sell.action_key).values(remaining_target_qty=1))
                     return value
                 with db.begin_nested() as sp:
-                    denied=read_locked_continuation(db,**(kw|{"read_current":change_after_current}))
+                    denied=run_locked(db,**(kw|{"read_current":change_after_current}))
                     self.assertEqual(2,calls2[0]);self.assertEqual("CURRENT_CUSTODY_OR_DEBT_UNPROVEN",denied.status)
                     self.assertFalse(denied.order_authorized);sp.rollback()
                 # Actual current callback can return the old exact value while
@@ -761,7 +773,7 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                     return value
                 calls3=[0]
                 with db.begin_nested() as sp:
-                    denied=read_locked_continuation(db,**(kw|{"read_current":after_poll}))
+                    denied=run_locked(db,**(kw|{"read_current":after_poll}))
                     self.assertEqual(2,calls3[0]);self.assertEqual("CURRENT_CUSTODY_OR_DEBT_UNPROVEN",denied.status)
                     self.assertFalse(denied.order_authorized);sp.rollback()
                 def after_raw(c,rr,inventory):
@@ -773,7 +785,7 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                     return value
                 calls4=[0]
                 with db.begin_nested() as sp:
-                    denied=read_locked_continuation(db,**(kw|{"read_current":after_raw}))
+                    denied=run_locked(db,**(kw|{"read_current":after_raw}))
                     self.assertEqual(2,calls4[0]);self.assertEqual("CURRENT_CUSTODY_OR_DEBT_UNPROVEN",denied.status)
                     self.assertFalse(denied.order_authorized);sp.rollback()
                 # The same final no-callback compare must protect the original
@@ -789,7 +801,7 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                             c.execute(table.update().values(body=canonical,digest=dg(obj)))
                         return value
                     with db.begin_nested() as sp:
-                        denied=read_locked_continuation(db,**(kw|{"read_current":source}))
+                        denied=run_locked(db,**(kw|{"read_current":source}))
                         self.assertEqual(2,calls_local[0]);self.assertEqual("CURRENT_CUSTODY_OR_DEBT_UNPROVEN",denied.status)
                         self.assertFalse(denied.order_authorized);sp.rollback()
                 mutate_root_after_current(reg.targets,"decision_price")
@@ -800,7 +812,7 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                     if calls5[0]==2:c.execute(self.buy.cash_refreshes.delete().where(self.buy.cash_refreshes.c.attempt_id=="a"))
                     return value
                 with db.begin_nested() as sp:
-                    denied=read_locked_continuation(db,**(kw|{"read_current":after_refresh}))
+                    denied=run_locked(db,**(kw|{"read_current":after_refresh}))
                     self.assertEqual(2,calls5[0]);self.assertEqual("CURRENT_CUSTODY_OR_DEBT_UNPROVEN",denied.status)
                     self.assertFalse(denied.order_authorized);sp.rollback()
                 # Independent OUTER current callback occurs after market
@@ -817,12 +829,12 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                             rt._inbox.events.c.identity==distinct_first).values(digest="d"*64)).rowcount)
                     return value
                 with db.begin_nested() as sp:
-                    denied=read_locked_continuation(db,**(kw|{"read_current":after_outer_first_event}))
+                    denied=run_locked(db,**(kw|{"read_current":after_outer_first_event}))
                     self.assertEqual(2,calls6[0]);self.assertEqual("CURRENT_CUSTODY_OR_DEBT_UNPROVEN",denied.status)
                     self.assertFalse(denied.order_authorized);sp.rollback()
-                restored=read_locked_continuation(db,**kw)
+                restored=run_locked(db,**kw)
                 self.assertEqual(locked,restored)
-                exact_controls.append(variant)
+                exact_controls.append(variant);locked_results[variant]=locked
                 print("COMMON_LOCKED_CONTINUATION_ACTUAL_US",dict(load=n,variant=variant,stage_roots=2,selected_attempts=1,remaining=2,
                     diagnostic_qty=locked.continuation.diagnostic_qty,source_inventory_digest=locked.inventory_digest,
                     typed_incomplete_sources=4,unscoped_orphan_controls=2,exact_evidence_corruption_denied=True,
@@ -830,8 +842,11 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                     after_current_target_and_enrollment_rehash_denied=True,after_current_cash_refresh_removal_denied=True,after_outer_first_target_event_denied=True,
                     restored=True,order_authorized=False,stage_completed=False,
                     local_audit_ms=locked_ms,raw_source_authenticated=False),flush=True)
-            self.assertEqual(["ORIGINAL","PROJECTED"],exact_controls)
-            self.assertEqual(read_locked_continuation(db,**old_kw),read_locked_continuation(db,**new_kw))
+            fast_mode[0]=False
+            self.assertEqual(["ORIGINAL","PROJECTED","PROJECTED_FAST"],exact_controls)
+            self.assertEqual(locked_results["ORIGINAL"],locked_results["PROJECTED"])
+            self.assertEqual(locked_results["PROJECTED"],locked_results["PROJECTED_FAST"])
+            self.assertEqual(run_locked(db,**old_kw),run_locked(db,**new_kw))
             # Per-source projection parity in actual retained US BUY (not a
             # new native book or authority); exact independent old predicate.
             args=dict(runtime=rt,enrollment_table=reg.native_enrollment,identity=reg.buy_identity,
@@ -915,7 +930,7 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                 return ok
             with db.begin_nested() as sp:
                 with patch.object(reg,"verify_historical_buy",side_effect=mutate_after_verified):
-                    denied=read_locked_continuation(db,**new_kw)
+                    denied=run_locked(db,**new_kw)
                     self.assertNotEqual("REMAINDER_AUDIT_ONLY",denied.status);self.assertFalse(denied.order_authorized)
                 self.assertEqual(1,market_calls[0]);sp.rollback()
             self.assertEqual(expected_buy,native_read(True))
@@ -936,11 +951,11 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                 return common_market_inventory_projected(c,rr,prior,inventory,legs,
                     _current_reader=after_first_target if market_inventory_calls[0]==2 else build_current)
             with db.begin_nested() as sp:
-                denied=read_locked_continuation(db,**(new_kw|dict(verify_market_inventory=final_market)))
+                denied=run_locked(db,**(new_kw|dict(verify_market_inventory=final_market)))
                 self.assertEqual("CURRENT_CUSTODY_OR_DEBT_UNPROVEN",denied.status)
                 self.assertEqual((2,1),(market_inventory_calls[0],current_mutations[0]));self.assertFalse(denied.order_authorized)
                 sp.rollback()
-            self.assertEqual(read_locked_continuation(db,**old_kw),read_locked_continuation(db,**new_kw))
+            self.assertEqual(run_locked(db,**old_kw),run_locked(db,**new_kw))
             # Actual PG READ COMMITTED split snapshot demonstration. Original
             # writer/custody remain locked, separate fixture corruption writes
             # only two unlocked historical tables. No valid instant during
@@ -967,21 +982,56 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                 self.assertEqual(bad,native_read(True).status)
             finally:switch(price,cost)
             self.assertEqual(expected_buy,native_read());self.assertEqual(expected_buy,native_read(True))
-            exact_result=read_locked_continuation(db,**old_kw)
-            self.assertEqual(exact_result,read_locked_continuation(db,**new_kw))
+            exact_result=run_locked(db,**old_kw)
+            self.assertEqual(exact_result,run_locked(db,**new_kw))
             print("COMMON_US_TYPED_SINGLE_SNAPSHOT_PARITY",dict(load=n,controls=labels,restored=len(labels),seed_drift=True,
                 duplicate_physical_outcome_constraint_and_projected_fanout_denied=True,after_market_callback_mutation_denied=True,first_target_NO_ORDER_event_mutation_denied=True,old_split_wrong_audit=True,new_same_snapshot_denied=True,
                 no_authority=True,original_callbacks_preserved=True),flush=True)
+            # Deliberately mutate ONLY independent callback data copies,
+            # never actual underlying raw DB rows. Both candidate and old
+            # projected proof results and raw fingerprints must remain exact.
+            for fast in (False,True):
+                calls=[]
+                def mutate_link_copy(c,r,linked,prefix):
+                    got=common_leg(c,r,linked,prefix);calls.append("LEG")
+                    linked.attempt["requested_qty"]=999;return got
+                def mutate_current_copy(c,r,inventory):
+                    got=common_current(c,r,inventory);calls.append("CURRENT")
+                    inventory.linked[0].action["target_qty"]=999
+                    inventory.market_sources[0][1][0]["body"]="mutated-private-view"
+                    return got
+                def mutate_market_copy(c,r,prior,inventory,ll):
+                    got=common_market_inventory_projected(c,r,prior,inventory,ll);calls.append("MARKET")
+                    inventory.applications[0]["applied_qty"]=999
+                    return got
+                copied=with_fast(fast,lambda:run_locked(db,**(new_kw|dict(read_leg=mutate_link_copy,
+                    read_current=mutate_current_copy,verify_market_inventory=mutate_market_copy))))
+                self.assertEqual(exact_result,copied)
+                self.assertEqual((2,2,2),(calls.count("LEG"),calls.count("CURRENT"),calls.count("MARKET")))
             from tp1_locked_projection_benchmark_0102 import compare_exact_locked_reads
-            summary=compare_exact_locked_reads(db,lambda:read_locked_continuation(db,**old_kw),
-                lambda:read_locked_continuation(db,**new_kw),lambda v:self.assertEqual(exact_result,v))
-            print("COMMON_US_TYPED_PROJECTION_BENCHMARK",dict(load=n,**summary),flush=True)
+            projected_old=lambda:with_fast(False,lambda:run_locked(db,**new_kw))
+            projected_fast=lambda:with_fast(True,lambda:run_locked(db,**new_kw))
+            summary=compare_exact_locked_reads(db,projected_old,projected_fast,lambda v:self.assertEqual(exact_result,v))
+            print("COMMON_US_TYPED_PROJECTION_BENCHMARK",dict(load=n,comparison="PROJECTED_REBUILD_VS_CANONICAL_COPY",**summary),flush=True)
             # Separate allocation instrument; preserve original uninstrumented
             # benchmark and exact all old corruption controls unchanged.
             from tp1_common_allocation_profile_0102 import profile_exact_allocations
-            allocations=profile_exact_allocations(lambda:read_locked_continuation(db,**old_kw),
-                lambda:read_locked_continuation(db,**new_kw),lambda v:self.assertEqual(exact_result,v))
-            print("COMMON_US_TYPED_ALLOCATION_PROFILE",dict(load=n,**allocations),flush=True)
+            allocations=profile_exact_allocations(projected_old,projected_fast,lambda v:self.assertEqual(exact_result,v))
+            print("COMMON_US_TYPED_ALLOCATION_PROFILE",dict(load=n,comparison="PROJECTED_REBUILD_VS_CANONICAL_COPY",**allocations),flush=True)
+            counts=allocations["deterministic_path_counts"];co=counts["ORIGINAL"];cn=counts["PROJECTED"]
+            self.assertEqual((450,18),(co["extract_per_field_deepcopy_calls"],cn["extract_per_field_deepcopy_calls"]))
+            self.assertEqual((432,432),(co["extract_exact_immutable_leaf_calls"],cn["extract_exact_immutable_leaf_calls"]))
+            self.assertEqual((450,450),(co["extract_returned_columns"],cn["extract_returned_columns"]))
+            self.assertEqual(54,co["pure_dump_calls"]-cn["pure_dump_calls"])
+            for k in ("primitive_calls","row_digest_calls","row_digest_input_rows","outer_dump_calls",
+                    "outer_deepcopy_input_LinkedAttempt","outer_deepcopy_input_BoundedLinkedInventory","bridge_deepcopy_top_calls"):
+                self.assertEqual(co[k],cn[k],k)
+            self.assertEqual(summary["summary"]["ORIGINAL"]["select_count"],summary["summary"]["PROJECTED"]["select_count"])
+            print("COMMON_US_CANONICAL_COPY_PARITY",dict(load=n,controls=canonical_controls,
+                actual_immutable_field_copy_calls=[co["extract_per_field_deepcopy_calls"],cn["extract_per_field_deepcopy_calls"]],
+                same_callback_copies=True,callback_copy_mutation_isolated=True,all_outer_adversarial_statuses_equal=True,
+                actual_duplicate_row_serializations_removed=co["pure_dump_calls"]-cn["pure_dump_calls"],
+                exact_native_source_and_fingerprint=True,no_template_mix=True,order_authorized=False),flush=True)
         # Neither current dedicated first-claim route nor exact old generic
         # lower reserve can authorize continuation. The latter is diagnostic
         # only: direct original method on the same isolated schema, no arm.
