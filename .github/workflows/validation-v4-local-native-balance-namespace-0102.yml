@@ -1,0 +1,69 @@
+name: Validation-only V4 exact local account namespace and current writer source binding
+on:
+  push:
+    branches: ["validation-cc-v4-local-native-balance-namespace-0102"]
+permissions:
+  contents: read
+jobs:
+  local-binding:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact approved V4 and shared local namespace/legacy source
+        run: |
+          set -euo pipefail
+          BASE=d232515e7375610fc4e94e9bcbdd788dbb818827
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          git diff --exit-code "$BASE" HEAD -- trader migrations tests scripts
+          test "$(git hash-object trader/account_state.py)" = a0e471975294e1638ce0b41633e0e1019f995afb
+          test "$(git hash-object trader/us/data_provider.py)" = 68a1f97e526a5ca9de9231c76bccbc63b2e18eba
+          test "$(git hash-object trader/us/execution/kis_us_client.py)" = 2f96a8af1f41f228f1e3f24e3e05b5105ab4b438
+          test "$(git hash-object trader/compact_core_v4/decision_events.py)" = b8f8bffa6acec40ef7a073e54c9951a611df8091
+          test "$(git hash-object trader/compact_core_v4/balance_poll.py)" = 5cdc29b2ba2c5efd1d5b04f010524c174c2e5138
+          test "$(git hash-object validation/da_native_orderable_source_proof.py)" = 4132592828557377ee2c3360d38a05962822b360
+          test "$(git hash-object validation/v4_local_native_balance_namespace_0102.py)" = 6e741587a41368cdb347e74f131c7b41d06f9ff2
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1
+          mkdir -p "$RUNNER_TEMP/font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: NEW actual local synthetic account source and independent current writer, no order authority
+        run: |
+          set -euo pipefail
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" MPLCONFIGDIR="$RUNNER_TEMP/font" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice STRATEGY_ENV=practice CANO=00000000 ACNT_PRDT_CD=01 US_BALANCE_EXCHANGES="NASD,NYSE,AMEX" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 python - <<'PY' | tee "$RUNNER_TEMP/namespace.log"
+          import sys,runpy
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network or process")
+          sys.addaudithook(guard)
+          runpy.run_path("validation/v4_local_native_balance_namespace_0102.py",run_name="__main__")
+          PY
+          python - "$RUNNER_TEMP/namespace.log" <<'PY'
+          import json,sys
+          marker="V4_LOCAL_BALANCE_NAMESPACE "
+          rows=[json.loads(x.split(marker,1)[1]) for x in open(sys.argv[1]) if marker+"{" in x]
+          assert len(rows)==13 and len(set(r["case"] for r in rows))==13
+          assert all(not r["broker_authenticated"] and not r["order_authority"] and r["real_orders"]==0 for r in rows)
+          assert {r["case"] for r in rows if r["local_proof_only"]}=={"valid","fresh_term2"}
+          assert all(r["fake_gets"]==3 for r in rows if r["case"] in {"valid","fresh_term2","malformed_page","alias_conflict","missing_declared_venue","product_changed","rotate_term"})
+          assert all(r["fake_gets"]==0 for r in rows if r["case"] in {"wrong_cano","wrong_product","wrong_env","foreign_scope","stale_term","old_term1_after_rotation"})
+          old=[json.loads(x.split("V4_LOCAL_BALANCE_OLD_TERM ",1)[1]) for x in open(sys.argv[1]) if "V4_LOCAL_BALANCE_OLD_TERM {" in x]
+          assert len(old)==1 and old[0]["old_binding_denied"] and old[0]["new_independent_binding"] and not old[0]["broker_authenticated"]
+          print("V4_LOCAL_BALANCE_NAMESPACE_SUMMARY "+json.dumps(rows,sort_keys=True))
+          PY
