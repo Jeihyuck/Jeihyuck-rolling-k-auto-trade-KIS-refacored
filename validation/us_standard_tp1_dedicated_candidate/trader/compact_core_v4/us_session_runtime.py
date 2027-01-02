@@ -266,6 +266,29 @@ class IsolatedUSSessionRuntime:
             _us_standard_tp1_proof=proof)
         return USStandardTP1Outcome(result.status,attempt_id,proof.identity,proof.qty)
 
+    def reserve_native_standard_tp1_second(self,claim,*,holdings,position,evidence,risk_witness,runner_evidence,prior,
+                attempt_id,writer_term,custody_snapshot_id,verified_fresh_custody):
+        """Explicit isolated ordinal2 only; no generic retry or live policy."""
+        from .us_standard_tp1_native_fixture import USStandardTP1FixtureRoute
+        from .us_standard_tp1_second_fixture import USStandardTP1SecondFixture
+        authority=self._gateway._us_standard_tp1_fixture
+        blocked=lambda status:USStandardTP1Outcome(status,attempt_id)
+        if (type(authority) is not USStandardTP1FixtureRoute or authority.runtime is not self
+                or type(authority.second) is not USStandardTP1SecondFixture or authority.second.parent is not authority
+                or not self._valid_claim(claim) or claim.lane is not Lane.PB1_PROTECTION
+                or writer_term!=self._writer_term or not self._native_quote_fence.current(claim.item.event)):
+            return blocked("US_STANDARD_TP1_SECOND_FIXTURE_UNPROVEN")
+        try:
+            proof=authority.second.prepare(claim,holdings=holdings,position=position,evidence=evidence,
+                risk_witness=risk_witness,runner_evidence=runner_evidence,prior=prior,attempt_id=attempt_id,
+                writer_term=writer_term,custody_snapshot_id=custody_snapshot_id,verified_fresh_custody=verified_fresh_custody)
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):
+            return blocked("US_STANDARD_TP1_SECOND_TARGET_UNPROVEN")
+        result=self._sell.reserve_then_complete(claim,identity=proof.identity,attempt_id=attempt_id,
+            client_order_key=proof.client_key,qty=proof.qty,writer_term=writer_term,custody_snapshot_id=custody_snapshot_id,
+            verified_fresh_custody=verified_fresh_custody,_us_standard_tp1_proof=proof)
+        return USStandardTP1Outcome(result.status,attempt_id,proof.identity,proof.qty)
+
     def reserve_native_runner(self,claim,*,holdings,position,evidence,max_quote_age,native_price_field,
                           daily=None,attempt_id,writer_term,custody_snapshot_id,verified_fresh_custody):
         """Scoped native V3 Runner -> exact stage reader -> atomic gateway.

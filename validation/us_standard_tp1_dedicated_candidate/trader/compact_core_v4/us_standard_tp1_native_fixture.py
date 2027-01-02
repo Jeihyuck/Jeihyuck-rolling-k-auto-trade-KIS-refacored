@@ -128,7 +128,13 @@ class USStandardTP1FixtureRoute:
             and type(owner) is WSOwner and owner.scope==runtime._scope and _text(basis),"explicit exact fixture")
         self.runtime=runtime;self.registry=registry;self.g=runtime._gateway
         self.fence=runtime._native_quote_fence;self.gate=gate;self.owner=owner;self.basis=basis
-        self._contexts={};self._inside=ContextVar("tp1_native_fixture_gateway_invocation",default=None)
+        self.second=None;self._contexts={};self._inside=ContextVar("tp1_native_fixture_gateway_invocation",default=None)
+
+    def configure_second_fixture(self,authority):
+        from .us_standard_tp1_second_fixture import USStandardTP1SecondFixture
+        if type(authority) is not USStandardTP1SecondFixture or authority.parent is not self or self.second not in (None,authority):
+            return False
+        self.second=authority;return True
 
     def selected_action_allowed(self,identity,symbol):
         # Explicit configured candidate scope: no arbitrary generic stage
@@ -311,8 +317,11 @@ class USStandardTP1FixtureRoute:
 
     def validate_reservation(self,c,proof,inventory):
         try:
-            return (self._inside.get()==(c,proof) and type(proof) is USStandardTP1Proof
-                and self._validate(c,proof,inventory,own=False))
+            from .us_standard_tp1_second_fixture import USStandardTP1SecondProof,USStandardTP1SecondFixture
+            if self._inside.get()!=(c,proof):return False
+            if type(proof) is USStandardTP1SecondProof:
+                return type(self.second) is USStandardTP1SecondFixture and self.second.verify_reservation(c,proof,inventory)
+            return type(proof) is USStandardTP1Proof and self._validate(c,proof,inventory,own=False)
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):return False
 
     def _stored(self,c,identity,attempt):
@@ -330,6 +339,9 @@ class USStandardTP1FixtureRoute:
         """Return exact verified proof and retained context under writer lock."""
         try:
             proof=self._stored(c,identity,attempt)
+            if proof is None and self.second is not None:
+                from .us_standard_tp1_second_fixture import USStandardTP1SecondFixture
+                return self.second.verify_preio(c,identity,attempt,inventory) if type(self.second) is USStandardTP1SecondFixture else None
             ctx=None if proof is None else self._contexts.get(proof.event_id)
             if proof is not None and ctx is not None and self._validate(c,proof,inventory,own=True,ctx=ctx):
                 return (proof,ctx)

@@ -1,0 +1,449 @@
+"""Isolated validation-only US_STANDARD TP1 ordinal2 native proof.
+
+The original first target remains immutable and the common terminal audit is
+orderless. Only a verified exact same-writer continuation proof can select
+the original claim's entire remaining quantity in this fake fixture. No
+third leg, no source auth, no product/default/real order. Receipt accounting
+has a separate immutable prefix verifier; it never depends on current quote.
+"""
+from dataclasses import dataclass
+from copy import deepcopy
+from datetime import datetime,date,timedelta
+from decimal import Decimal
+from hashlib import sha256
+import json
+import sqlalchemy as sa
+from trader.execution_state import SemanticActionIdentity
+from trader.settlement.core import SettlementObservation,canonical_settlement_key,_evidence_id
+from trader.settlement.schema import applications,evidence as settlement_evidence
+from .decision_events import Scope,Lane,EventKind,ClockSource
+from .decision_payload import _dump,_scope,encode,decode,event_identity
+from .durable_decision_inbox import DurableDecisionClaim
+from .holding_ownership import HoldingProof
+from .native_quote_generation_fence import NativeQuoteGenerationFence
+from .balance_custody_evidence import account_balance_current,account_source_digest
+from .us_tp1_native_target import AppliedBuyFixture,_original_clear
+from .us_tp1_policy_review import ReviewScope,ReviewContract,verify_review
+from .us_standard_tp1_native_fixture import (USStandardTP1FixtureRoute,FixtureCurrent,tp1_identity,tp1_client,
+    _hash,_fixture_value,_sha,_text,_check,AGE,ACTION)
+from tp1_common_orderless_continuation import StageTargetRoot,StageAttemptTerminalAudit
+from tp1_common_locked_continuation import (PriorTerminalRoot,LinkedAttempt,read_locked_continuation,MODE)
+from us_tp1_native_cancel_fixture import FakeBook,verify_book,exact_original,exact_terminal_cancel,dg,dump
+from trader.us.data_provider import normalize_us_order_status_row
+from trader.us.utils.order_no import normalize_us_order_no
+
+KIND="US_STANDARD_TP1_CONTINUATION_VALIDATION_V1"
+MODE2="ISOLATED_ORDINAL2_FAKE_ONLY_NO_PRODUCT_AUTHORITY"
+
+def client2(identity,target,prior_chain):
+    _check(_sha(prior_chain),"terminal prefix")
+    return tp1_client(identity,target)+":R2:"+prior_chain
+
+@dataclass(frozen=True)
+class USStandardTP1SecondProof:
+    scope:Scope
+    identity:SemanticActionIdentity
+    event_id:str
+    event_digest:str
+    attempt_id:str
+    client_key:str
+    qty:int
+    body:str
+    digest:str
+    @property
+    def deadline(self):return datetime.fromisoformat(json.loads(self.body)["deadline"])
+    @property
+    def symbol(self):return json.loads(self.body)["symbol"]
+    def valid(self):
+        try:
+            d=json.loads(self.body);qty=self.qty;leg=d["prior_leg"]
+            return (type(self) is USStandardTP1SecondProof and self.identity==tp1_identity(self.scope,self.identity.lifecycle_id)
+                and self.identity.action_instance is None and _text(self.attempt_id) and _sha(self.event_id) and _sha(self.event_digest)
+                and type(qty) is int and qty>0 and _dump(d)==self.body and _hash(self.body)==self.digest
+                and d["kind"]==KIND and d["scope"]==_scope(self.scope) and d["fixture_only"] is True
+                and d["order_authorized"] is False and d["ordinal"]==2 and _text(d["symbol"]) and d["symbol"]!="TQQQ"
+                and d["action_key"]==self.identity.action_key and d["cycle"]==self.identity.lifecycle_id
+                and d["attempt_id"]==self.attempt_id and d["client_key"]==self.client_key
+                and d["event_id"]==self.event_id and d["event_digest"]==self.event_digest and d["qty"]==qty
+                and all(_sha(d[x]) for x in ("target_digest","legacy_sha","candidate_sha","original_buy_enrollment",
+                     "original_buy_receipt","original_buy_action","root_source_digest","terminal_chain_digest","inventory_digest",
+                     "current_context_digest","claim_token_digest","account_source_digest"))
+                and self.client_key==client2(self.identity,d["target_digest"],d["terminal_chain_digest"])
+                and d["target_qty"]==leg["requested_qty"] and type(d["target_qty"]) is int
+                and type(d["confirmed_prior"]) is int and 0<d["confirmed_prior"]<d["target_qty"]
+                and d["confirmed_prior"]==leg["filled_qty"] and qty==d["target_qty"]-d["confirmed_prior"]
+                and leg["ordinal"]==1 and leg["state"]=="CANCELLED_PARTIAL_FILL" and leg["attempt_id"]!=self.attempt_id
+                and leg["client_key"]!=self.client_key and leg["target_digest"]==d["target_digest"]
+                and d["holding"]==d["initial_holding"]-d["confirmed_prior"] and 0<qty<=d["orderable"]<=d["holding"]
+                and datetime.fromisoformat(leg["terminal_observed_at"])<datetime.fromisoformat(d["event_observed_at"])
+                <=datetime.fromisoformat(d["decision_at"])<=self.deadline)
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return False
+
+@dataclass(frozen=True)
+class USOrdinal2FixtureSource:
+    """Explicit market fixture callbacks; common audit returns NO authority."""
+    source_table:sa.Table
+    read_root:object
+    read_leg:object
+    read_current:object
+    verify_market_inventory:object
+
+class USStandardTP1SecondFixture:
+    def __init__(self,parent,*,source,mode):
+        _check(type(parent) is USStandardTP1FixtureRoute and type(source) is USOrdinal2FixtureSource and mode==MODE2
+            and type(source.source_table) is sa.Table and set(source.source_table.c.keys())=={"attempt","kind","body","digest"}
+            and source.source_table.name=="cc_v4_fixture_us_tp1_cancel_raw_source"
+            and all(callable(x) for x in (source.read_root,source.read_leg,source.read_current,source.verify_market_inventory)),
+            "explicit ordinal2 fixture")
+        self.parent=parent;self.source=source;self.runtime=parent.runtime;self.g=parent.g
+    def _one(self,c,t,key):return self.parent._one(c,t,key)
+    def _root(self,c,identity,symbol):
+        root,priors,root_source=self.source.read_root(c)
+        _check(type(root) is StageTargetRoot and root.valid() and root.identity==identity and root.symbol==symbol
+            and type(priors) is tuple and len(priors)==1 and type(priors[0]) is PriorTerminalRoot and priors[0].valid(root)
+            and priors[0].side=="BUY" and priors[0].original_proof_digest==root.original_buy_enrollment
+            and priors[0].terminal_receipt_digest==root.original_buy_receipt and priors[0].quantity==root.initial_holding
+            and _sha(root_source),"exact original single terminal BUY/root")
+        return root,priors[0],root_source
+    def _first_leg(self,c,root):
+        i=root.identity;g=self.g;a=self._one(c,g.actions,dict(action_key=i.action_key))
+        attempts=c.execute(sa.select(g.attempts).where(g.attempts.c.action_key==i.action_key,
+                           g.attempts.c.attempt_no==1).limit(2)).mappings().all()
+        _check(a is not None and len(attempts)==1,"one first attempt")
+        t=dict(attempts[0]);aid=t["attempt_id"];k=dict(attempt_id=aid)
+        rows=[self._one(c,tab,k) for tab in (self.runtime._cash_gate.reserved,g.reservations,g.ack_bindings,
+                                         g.dispatch_journal,self.runtime._buy.outcomes,self.runtime._sell.outcomes)]
+        link=LinkedAttempt(dict(a),t,*(None if r is None else dict(r) for r in rows))
+        leg=self.source.read_leg(c,root,link,None)
+        _check(type(leg) is StageAttemptTerminalAudit and leg.valid(root) and leg.ordinal==1
+            and leg.proof_kind==root.proof_kind and leg.state=="CANCELLED_PARTIAL_FILL" and leg.attempt_id==aid
+            and 0<leg.filled_qty<leg.requested_qty==root.target_qty and leg.client_key==t["client_order_key"]
+            and leg.filled_qty==t["cumulative_filled_qty"] and t["authoritative"] is True
+            and link.cash_reservation is None and link.buy_outcome is None and link.sell_reservation is not None
+            and link.ack is not None and link.journal is not None and link.sell_outcome is not None
+            and self._one(c,g.us_standard_tp1_proofs,k)["proof_digest"]==leg.stage_proof_digest,
+            "exact native ordinal1 cancelled prefix")
+        return leg
+    def _account(self,c,identity,inventory,*,ctx,now):
+        g=self.g;phys=dict(market="US",account=identity.account_id,symbol=ctx.claim.item.event.symbol)
+        source=inventory["account_source_proof"]
+        poll=self._one(c,g.balance_poll_state,dict(market="US",account=identity.account_id))
+        w=self._one(c,g.writer,dict(market="US",account=identity.account_id))
+        observed=datetime.fromisoformat(source["observed"])
+        digest=account_source_digest(ctx.claim.scope,ctx.term,source["source_token"],source["observed"],source["rows_sha256"])
+        _check(w is not None and w["epoch"]==identity.trading_epoch_id and w["term"]==ctx.term
+            and inventory["uncertain"] is False and inventory["snapshot_id"]==ctx.snapshot_id
+            and source["source_digest"]==digest and poll is not None and poll["verified_token"]==source["source_token"]
+            and poll["verified_source_digest"]==digest and poll["failures"]==0 and poll["next_ms"]==0 and poll["active_token"] is None
+            and account_balance_current(inventory,ctx.claim.scope,identity,ctx.term,lambda:now),
+            "exact current account source")
+        return digest,observed
+    def _current_signal(self,c,ctx,identity,root,leg,inventory,now):
+        target,d,buy,binding=self.parent._read(c,ctx.claim.scope,root.symbol,identity.lifecycle_id)
+        p=binding["candidate_payload"];base=binding["base_payload"];scope=ReviewScope(**p["scope"])
+        review=ReviewContract(json.dumps(p,sort_keys=True,separators=(",",":"),ensure_ascii=False,allow_nan=False),binding["candidate_sha"])
+        applied=AppliedBuyFixture(buy.verified_applied_qty,buy.verified_applied_notional,buy.receipt_digest,
+            identity.account_id,root.symbol,identity.lifecycle_id,self.parent.basis,buy.price_basis)
+        entry=applied.verified(scope);item=ctx.claim.item;h=[h for h in ctx.holdings.proven if h.symbol==root.symbol]
+        qty=root.target_qty-leg.filled_qty
+        _check(target.digest==root.target_digest and buy.enrollment_digest==root.original_buy_enrollment
+            and binding["candidate_sha"]==root.candidate_sha and verify_review(review,base_contract=base,scope=scope) is not None
+            and type(ctx.holdings) is HoldingProof and ctx.holdings.account_proven is True and ctx.holdings.scope==item.event.scope
+            and not any(x[0] in (root.symbol,"*") for x in ctx.holdings.blocked)
+            and len(h)==1 and h[0].owner=="US_STANDARD" and h[0].cycle_id==identity.lifecycle_id
+            and (h[0].quantity,h[0].orderable)==(inventory["holding"],inventory["orderable"])
+            and h[0].quantity==root.initial_holding-leg.filled_qty and 0<qty<=h[0].orderable<=h[0].quantity
+            and entry is not None and self.parent._quote_current(ctx,now)
+            and item.event.observed_at>leg.terminal_observed_at and 100*(item.quote.bid-entry)>=3*entry
+            and _original_clear(item,ctx.holdings,ctx.position,ctx.evidence,ctx.risk,ctx.runner,now,AGE,entry,scope,
+                       binding["candidate_portfolio_epoch_id"],base),"fresh original threshold/priority/residual ownership")
+        # Frozen target remains; no new classification/prior daily query.
+        return qty
+    def _build(self,c,ctx,identity,inventory,attempt):
+        root,buy,src=self._root(c,identity,ctx.claim.item.event.symbol);leg=self._first_leg(c,root)
+        g=self.g;now=self.runtime._gate.clock();qty=self._current_signal(c,ctx,identity,root,leg,inventory,now)
+        audit=read_locked_continuation(c,runtime=self.runtime,identity=identity,symbol=root.symbol,writer_term=ctx.term,
+            snapshot_id=ctx.snapshot_id,market_proof_table=g.us_standard_tp1_proofs,
+            market_source_tables=(self.source.source_table,),market_root_tables=(self.parent.registry.native_enrollment,self.parent.registry.targets),read_root=self.source.read_root,read_leg=self.source.read_leg,
+            read_current=self.source.read_current,verify_market_inventory=self.source.verify_market_inventory,mode=MODE)
+        result=audit.continuation
+        _check(audit.status=="REMAINDER_AUDIT_ONLY" and result is not None and result.order_authorized is False
+            and result.stage_completed is False and result.terminal_chain_digest==leg.terminal_chain_digest(root)
+            and result.confirmed_stage_fill==leg.filled_qty and result.remaining_target==result.diagnostic_qty==root.target_qty-leg.filled_qty
+            and _sha(audit.inventory_digest) and not c.execute(sa.select(g.us_standard_tp1_second_proofs.c.attempt_id).limit(1)).first(),
+            "same-writer common terminal audit (not authority)")
+        _check(dict(self._one(c,g.custody,dict(market="US",account=identity.account_id,symbol=root.symbol)))==dict(inventory),"final exact custody after common audit")
+        now=self.runtime._gate.clock();source_digest,observed=self._account(c,identity,inventory,ctx=ctx,now=now)
+        _check(observed>leg.terminal_observed_at and inventory["revision"]>leg.terminal_custody_revision
+            and _text(attempt) and attempt not in (leg.attempt_id,buy.attempt_id),"distinct current generation/attempt")
+        ev=ctx.claim.item.event;ed=encode(ctx.claim.item)[1];chain=leg.terminal_chain_digest(root)
+        client=client2(identity,root.target_digest,chain)
+        _check(client not in (leg.client_key,buy.client_key),"distinct client")
+        body=_dump(dict(kind=KIND,scope=_scope(ctx.claim.scope),symbol=root.symbol,cycle=identity.lifecycle_id,
+          action_key=identity.action_key,attempt_id=attempt,client_key=client,ordinal=2,qty=qty,target_qty=root.target_qty,
+          confirmed_prior=leg.filled_qty,initial_holding=root.initial_holding,holding=inventory["holding"],orderable=inventory["orderable"],
+          snapshot_id=ctx.snapshot_id,custody_revision=inventory["revision"],term=ctx.term,account_source_digest=source_digest,
+          account_source_observed_at=observed.isoformat(),target_digest=root.target_digest,legacy_sha=root.legacy_sha,
+          candidate_sha=root.candidate_sha,original_buy_enrollment=root.original_buy_enrollment,
+          original_buy_receipt=root.original_buy_receipt,original_buy_action=buy.identity.action_key,
+          root_source_digest=src,terminal_chain_digest=chain,prior_leg=leg.payload(),inventory_digest=audit.inventory_digest,
+          current_context_digest=_hash(_dump(_fixture_value(ctx))),claim_token_digest=_hash(ctx.claim.token),
+          event_id=ctx.claim.identity,event_digest=ed,event_observed_at=ev.observed_at.isoformat(),
+          source_generation=ev.generation,source_sequence=ev.sequence,current_bid=str(ctx.claim.item.quote.bid),
+          current_ask=str(ctx.claim.item.quote.ask),decision_at=ctx.now.isoformat(),
+          deadline=(min(ev.source_at,ev.observed_at)+AGE).isoformat(),fixture_only=True,order_authorized=False))
+        proof=USStandardTP1SecondProof(ctx.claim.scope,identity,ctx.claim.identity,ed,attempt,client,qty,body,_hash(body))
+        _check(proof.valid(),"exact ordinal2 canonical proof")
+        return proof
+    def prepare(self,claim,*,holdings,position,evidence,risk_witness,runner_evidence,prior,attempt_id,
+                 writer_term,custody_snapshot_id,verified_fresh_custody):
+        _check(type(claim) is DurableDecisionClaim and claim.lane is Lane.PB1_PROTECTION and claim.scope==self.runtime._scope
+            and event_identity(claim.item)==claim.identity and claim.term==writer_term==self.runtime._writer_term
+            and verified_fresh_custody is True,"exact current claim")
+        ctx=FixtureCurrent(claim,deepcopy(holdings),deepcopy(position),deepcopy(evidence),deepcopy(risk_witness),
+                            deepcopy(runner_evidence),deepcopy(prior),self.runtime._gate.clock(),custody_snapshot_id,writer_term)
+        sym=claim.item.event.symbol;h=[p for p in holdings.proven if p.symbol==sym]
+        _check(len(h)==1,"owned holding");identity=tp1_identity(claim.scope,h[0].cycle_id)
+        with self.g.engine.begin() as c:
+            key=dict(market="US",account=identity.account_id);phys=dict(**key,symbol=sym)
+            w=self.g._locked(c,self.g.writer,key,"term");inv=self.g._locked(c,self.g.custody,phys,"holding")
+            _check(w is not None and inv is not None,"same writer/custody")
+            proof=self._build(c,ctx,identity,inv,attempt_id)
+        self.parent._contexts[proof.event_id]=ctx
+        return proof
+    def verify_reservation(self,c,proof,inventory):
+        try:
+            ctx=self.parent._contexts.get(proof.event_id)
+            if ctx is None or not proof.valid():return False
+            expected=self._build(c,ctx,proof.identity,inventory,proof.attempt_id)
+            ev=self._one(c,self.runtime._inbox.events,dict(identity=proof.event_id))
+            return expected==proof and ev is not None and (ev["payload"],ev["digest"])==encode(ctx.claim.item) and ev["state"]=="CLAIMED" and ev["token"]==ctx.claim.token and ev["term"]==ctx.term
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):return False
+    def stored(self,c,identity,attempt):
+        row=self._one(c,self.g.us_standard_tp1_second_proofs,dict(attempt_id=attempt))
+        if row is None:return None
+        d=json.loads(row["payload"]);scope=self.runtime._scope
+        proof=USStandardTP1SecondProof(scope,identity,d["event_id"],d["event_digest"],attempt,d["client_key"],d["qty"],row["payload"],row["proof_digest"])
+        if (not proof.valid() or row["market"]!="US" or row["account"]!=identity.account_id or row["cycle"]!=identity.lifecycle_id
+            or row["stage"]!="TP1" or row["ordinal"]!=2 or row["prior_chain_digest"]!=d["terminal_chain_digest"]):return None
+        return proof
+    def _prefix(self,c,proof):
+        d=json.loads(proof.body);root,buy,src=self._root(c,proof.identity,proof.symbol);leg=self._first_leg(c,root)
+        _check((root.target_digest,root.legacy_sha,root.candidate_sha,root.original_buy_enrollment,root.original_buy_receipt,
+                 buy.identity.action_key,src,leg.terminal_chain_digest(root),leg.payload())==
+             (d["target_digest"],d["legacy_sha"],d["candidate_sha"],d["original_buy_enrollment"],d["original_buy_receipt"],
+              d["original_buy_action"],d["root_source_digest"],d["terminal_chain_digest"],d["prior_leg"]),"exact retained ordinal1 prefix")
+        # Native raw source rows must still be exactly the same independently
+        # retained source after the market callback. No opaque prefix hash.
+        tab=self.source.source_table;pr=self._one(c,tab,dict(attempt=leg.attempt_id,kind="PARTIAL_BOOK"))
+        cr=self._one(c,tab,dict(attempt=leg.attempt_id,kind="CANCEL_SOURCE"))
+        _check(pr is not None and cr is not None and _hash(pr["body"])==pr["digest"]
+            and cr["body"]==dump(leg.cancel.payload()) and cr["digest"]==leg.cancel.sha256,"retained exact raw first source")
+        raw=json.loads(pr["body"]);rows=[r for p in raw["pages"] for r in p["response"]["output"]]
+        book=FakeBook(proof.scope,datetime.fromisoformat(raw["observed_at"]),pr["body"],pr["digest"],raw["query"]["query_id"],
+               len(raw["pages"]),tuple(normalize_us_order_status_row(r) for r in rows))
+        pp=exact_original(book,symbol=root.symbol,broker_order_no=leg.broker_order_no,requested=leg.requested_qty,
+                filled=leg.filled_qty,open_qty=leg.cancel.cancelled,price=leg.cumulative_notional/leg.filled_qty,
+                submitted_at=leg.submitted_at,status="PARTIALLY_FILLED")
+        _check(pp is not None and dg(dict(kind="US_ORIGINAL_NATIVE_ACK_FAKE_BOOK_FIXTURE_V1",attempt_id=leg.attempt_id,
+            client_key=leg.client_key,action_key=root.identity.action_key,broker_order_no=leg.broker_order_no,symbol=root.symbol,
+            side="SELL",exchange=leg.exchange,book_digest=book.raw_pages_digest,raw=pp["raw"],source_authenticated=False))==leg.ack_digest,
+            "exact original partial source ACK")
+        terminal_raw=json.loads(leg.cancel.raw_pages_json)
+        rows=[r for p in terminal_raw["pages"] for r in p["response"]["output"]]
+        terminal=FakeBook(proof.scope,leg.terminal_observed_at,leg.cancel.raw_pages_json,leg.cancel.raw_pages_digest,
+              leg.cancel.query_id,leg.cancel.pages,tuple(normalize_us_order_status_row(r) for r in rows))
+        _check(exact_terminal_cancel(terminal,symbol=root.symbol,broker_order_no=leg.broker_order_no,
+              cancel_order_no=leg.cancel.cancel_order_no,requested=leg.requested_qty,filled=leg.filled_qty,
+              cancelled=leg.cancel.cancelled,price=leg.cumulative_notional/leg.filled_qty,submitted_at=leg.submitted_at) is not None,
+              "exact retained first terminal source")
+        return root,buy,leg
+
+    def _active_inventory(self,c,proof,*,phase,receipt=None,observation=None):
+        """Exact selected fixture inventory; the common terminal audit is never
+        called on an active action. Only the own ordinal2 envelope is added.
+        All native source/market-specific economics re-read under caller lock.
+        """
+        d=json.loads(proof.body);i=proof.identity;g=self.g;rt=self.runtime
+        root,buy,leg=self._prefix(c,proof)
+        stored=self.stored(c,i,proof.attempt_id)
+        _check(stored==proof,"exact durable second proof")
+        pri=leg.attempt_id;aid=proof.attempt_id;ids=(buy.attempt_id,pri,aid)
+        clients=(buy.client_key,leg.client_key,proof.client_key)
+        phys=dict(market="US",account=i.account_id,symbol=proof.symbol)
+        b=g.binding
+        owners=c.execute(sa.select(b.c.owner,b.c.lifecycle).where(g._where(b,dict(**phys,epoch=i.trading_epoch_id))).limit(2)).all()
+        _check(owners==[("US_STANDARD",i.lifecycle_id)],"current exact ownership")
+        def closed(table,columns,expected):
+            rows=c.execute(sa.select(*(table.c[x] for x in columns)).limit(len(expected)+1)).all()
+            _check(len(rows)==len(expected) and set(tuple(r) for r in rows)==set(expected),"closed selected fixture "+table.name)
+        # Selected validation database contains only this cycle's economics
+        # (other holdings do not have order rows). Global closure is not a
+        # production history policy. Reject orphan rows, not hide own active.
+        a=g.actions;t=g.attempts;r=g.reservations;br=rt._cash_gate.reserved;k=g.ack_bindings;j=g.dispatch_journal
+        closed(a,("action_key",),((buy.identity.action_key,),(i.action_key,)))
+        closed(t,("attempt_id","action_key","client_order_key","attempt_no"),
+            ((buy.attempt_id,buy.identity.action_key,buy.client_key,1),(pri,i.action_key,leg.client_key,1),(aid,i.action_key,proof.client_key,2)))
+        closed(r,("attempt_id","client_key","requested","terminal"),((pri,leg.client_key,root.target_qty,True),(aid,proof.client_key,proof.qty,False)))
+        closed(br,("attempt_id","client_key","terminal","filled_qty"),((buy.attempt_id,buy.client_key,True,buy.quantity),))
+        closed(rt._buy.outcomes,("attempt_id","action_key","client_key","qty"),((buy.attempt_id,buy.identity.action_key,buy.client_key,buy.quantity),))
+        closed(rt._sell.outcomes,("attempt_id","action_key","client_key","qty"),((pri,i.action_key,leg.client_key,root.target_qty),(aid,i.action_key,proof.client_key,proof.qty)))
+        closed(g.us_standard_tp1_proofs,("attempt_id","proof_digest"),((pri,leg.stage_proof_digest),))
+        closed(g.us_standard_tp1_second_proofs,("attempt_id","proof_digest"),((aid,proof.digest),))
+        closed(self.parent.registry.native_enrollment,("attempt_id","digest"),((buy.attempt_id,root.original_buy_enrollment),))
+        closed(self.parent.registry.targets,("digest","symbol"),((root.target_digest,root.symbol),))
+        closed(rt._cash_gate.cash_refreshes,("attempt_id",),((buy.attempt_id,),))
+        closed(g.cancel_proofs,("attempt_id","cancel_order_no","proof_digest"),((pri,leg.cancel.cancel_order_no,leg.terminal_native_witness_digest),))
+        for tab in (g.local_no_send,g.tqqq_cancel_proofs,g.tqqq_exit_proofs,g.us_runner_proofs):
+            closed(tab,("attempt_id",),())
+        act=self._one(c,a,dict(action_key=i.action_key));trow=self._one(c,t,dict(attempt_id=aid));res=self._one(c,r,dict(attempt_id=aid))
+        event=self._one(c,rt._inbox.events,dict(identity=proof.event_id));out=self._one(c,rt._sell.outcomes,dict(identity=proof.event_id))
+        _check(all(x is not None for x in (act,trow,res,event,out))
+            and act["target_qty"]==root.target_qty and act["filled_qty_before_attempt"]==leg.filled_qty and act["active_attempt_id"]==aid
+            and act["action_instance"] is None and act["action"]==ACTION and act["trade_date"]==i.trade_date
+            and all(res[x]==v for x,v in phys.items()) and res["writer_term"]==d["term"] and res["action_key"]==i.action_key
+            and res["filled"]==0 and res["terminal"] is False and res["client_key"]==proof.client_key
+            and trow["requested_qty"]==proof.qty and trow["attempt_no"]==2 and trow["client_order_key"]==proof.client_key
+            and event["state"]=="DONE" and event["digest"]==proof.event_digest and event["symbol"]==proof.symbol
+            and out["digest"]==event["digest"] and out["attempt_id"]==aid and out["action_key"]==i.action_key and out["client_key"]==proof.client_key
+            and out["qty"]==proof.qty and out["native_quote_deadline"]==proof.deadline.isoformat()
+            and out["native_quote_deadline_digest"]==NativeQuoteGenerationFence.deadline_digest(proof.event_id,proof.event_digest,
+                         i.action_key,aid,proof.deadline.isoformat()),"exact own ordinal2 linked native action")
+        item=decode(event["payload"],event["digest"])
+        _check(encode(item)[1]==proof.event_digest and item.event.scope==proof.scope and item.event.symbol==proof.symbol
+            and item.event.kind is EventKind.QUOTE and item.lane is Lane.PB1_PROTECTION and item.event.clock_source is ClockSource.NATIVE_EXCHANGE
+            and item.event.generation==d["source_generation"] and item.event.sequence==d["source_sequence"]
+            and item.event.observed_at.isoformat()==d["event_observed_at"] and item.event.observed_at>leg.terminal_observed_at
+            and str(item.quote.bid)==d["current_bid"] and str(item.quote.ask)==d["current_ask"],"linked original ordinal2 native quote")
+        # Original ACK and journal identity of prior root plus exact first
+        # terminal are independently verified by source callbacks.
+        ack=self._one(c,k,dict(attempt_id=aid));journal=self._one(c,j,dict(attempt_id=aid))
+        prior_ack=self._one(c,k,dict(attempt_id=buy.attempt_id));_check(prior_ack is not None,"original BUY ACK")
+        ack_expected=((buy.attempt_id,buy.client_key,prior_ack["broker_order_no"]), (pri,leg.client_key,leg.broker_order_no))
+        journal_expected=((buy.attempt_id,buy.identity.action_key),(pri,i.action_key))
+        if journal is not None:
+            _check(journal["action_key"]==i.action_key and journal["writer_term"]==d["term"] and journal["snapshot_id"]==d["snapshot_id"]
+                and _sha(journal["token_digest"]) and journal["kr_native_intent"] is None,"own journal")
+            journal_expected+=((aid,i.action_key),)
+        closed(j,("attempt_id","action_key"),journal_expected)
+        original_receipts=c.execute(sa.select(g.receipts).where(g.receipts.c.attempt_id==buy.attempt_id).limit(33)).mappings().all()
+        _check(1<=len(original_receipts)<=32 and sum(x["digest"]==buy.terminal_receipt_digest for x in original_receipts)==1
+            and all(x["state"]=="APPLIED" and all(x[z]==v for z,v in phys.items()) for x in original_receipts),"BUY receipt inventory")
+        original_keys=tuple((buy.attempt_id,x["digest"],"APPLIED") for x in original_receipts)+((pri,leg.receipt_digest,"APPLIED"),)
+        econ=applications;evd=settlement_evidence
+        prior_apps=((buy.client_key,"BUY",buy.quantity,buy.notional),(leg.client_key,"SELL",leg.filled_qty,leg.cumulative_notional))
+        # All original BUY evidence rows are retained and bound one-to-one to
+        # original receipts. No orphan old or other stage evidence can appear.
+        original_evidence=[]
+        for rr in original_receipts:
+            body=rr["body"];ob=body["observation"]
+            _check(_hash(_dump(body))==rr["digest"] and ob["client_order_key"]==buy.client_key and ob["side"]=="BUY"
+                and ob["broker_order_no"]==prior_ack["broker_order_no"],"original BUY receipt body")
+            original_evidence.append((buy.client_key,"BUY",ob["cumulative_qty"],Decimal(ob["execution_price"]),ob["evidence_digest"]))
+        original_evidence.append((leg.client_key,"SELL",leg.filled_qty,leg.cumulative_notional/leg.filled_qty,
+                                  self._one(c,g.receipts,dict(digest=leg.receipt_digest))["body"]["observation"]["evidence_digest"]))
+        source=self.source.source_table
+        first_raw=((pri,"PARTIAL_BOOK"),(pri,"CANCEL_SOURCE"))
+        if phase=="PREIO":
+            _check(ack is None and trow["attempt_state"] in ("CREATED","UNRESOLVED") and trow["cumulative_filled_qty"] in (None,0)
+                and act["action_state"] in ("IN_FLIGHT","UNCERTAIN") and act["cumulative_filled_qty"] is None
+                and act["remaining_target_qty"] is None and (journal is None or journal["status"]=="POSSIBLE_SEND"),
+                "own unarmed or possible-send state")
+            closed(k,("attempt_id","client_key","broker_order_no"),ack_expected)
+            closed(g.receipts,("attempt_id","digest","state"),original_keys)
+            closed(econ,("client_order_key","side","applied_qty","applied_notional"),prior_apps)
+            closed(evd,("client_order_key","side","confirmed_cumulative_qty","execution_price","evidence_digest"),tuple(original_evidence))
+            closed(source,("attempt","kind"),first_raw)
+        elif phase=="RECEIPT":
+            obs=observation
+            custody=self._one(c,g.custody,phys)
+            _check(custody is not None and custody["holding"]==d["holding"]==root.initial_holding-leg.filled_qty
+                and custody["revision"]==d["custody_revision"] and custody["snapshot_id"]==d["snapshot_id"],
+                "exact local pre-delta residual custody, no live freshness")
+            _check(type(obs) is SettlementObservation and receipt is not None and receipt["attempt_id"]==aid and receipt["state"]=="PENDING"
+                and obs.requested_qty==obs.cumulative_qty==proof.qty and obs.client_order_key==proof.client_key
+                and obs.side=="SELL" and obs.currency=="USD" and obs.evidence_type=="KIS_ORDER_CUMULATIVE_ACTUAL"
+                and ack is not None and ack["side"]=="SELL" and ack["client_key"]==proof.client_key and ack["broker_order_no"]==obs.broker_order_no
+                and ack["trade_date"]==obs.broker_trade_date==i.trade_date and ack["exchange"]==obs.exchange=="NASD"
+                and all(ack[x]==v for x,v in phys.items()) and journal is not None and journal["status"] in ("POSSIBLE_SEND","FAKE_ACK_LOST","FAKE_ACK_OBSERVED")
+                and trow["attempt_state"]=="ACKED" and trow["authoritative"] is True and trow["cumulative_filled_qty"] in (None,0)
+                and act["action_state"]=="IN_FLIGHT" and act["cumulative_filled_qty"] is None and act["remaining_target_qty"] is None,
+                "exact own full native receipt before economic application")
+            from .original_ack_identity import receipt_ack_matches,receipt_order_identity
+            _check(receipt_ack_matches(ack,obs) and receipt_order_identity("US","US_STANDARD",obs.broker_order_no) not in
+                 {receipt_order_identity("US","US_STANDARD",x) for x in (prior_ack["broker_order_no"],leg.broker_order_no,leg.cancel.cancel_order_no)},
+                "distinct native order identity")
+            closed(k,("attempt_id","client_key","broker_order_no"),ack_expected+((aid,proof.client_key,obs.broker_order_no),))
+            closed(g.receipts,("attempt_id","digest","state"),original_keys+((aid,receipt["digest"],"PENDING"),))
+            # settle_atomic inserted this new app zero watermark and native
+            # evidence inside the same transaction before the callback.
+            ap=self._one(c,econ,dict(settlement_key=canonical_settlement_key(obs)))
+            ee=self._one(c,evd,dict(evidence_id=_evidence_id(obs)))
+            _check(ap is not None and ee is not None and (ap["applied_qty"],ap["applied_notional"],ap["priced_qty"])==(0,Decimal(0),0)
+                and ap["last_evidence_id"] is None and ap["requested_qty"]==proof.qty
+                and ap["price_status"]=="PRICE_PENDING" and ap["settlement_status"]=="QUANTITY_PENDING"
+                and ee["settlement_key"]==ap["settlement_key"] and ee["evidence_digest"]==obs.evidence_digest
+                and ee["confirmed_cumulative_qty"]==proof.qty and ee["execution_price"]==obs.execution_price
+                and ee["broker_order_no"]==obs.broker_order_no and ee["evidence_type"]==obs.evidence_type and ee["execution_qty"] is None
+                and all(ap[f]==ee[f]==getattr(obs,f) for f in ("env","market","account_scope","trading_epoch_id","strategy_owner",
+                    "position_cycle_id","client_order_key","broker_trade_date","exchange","side","currency")),
+                "exact transaction-provisional receipt economics")
+            closed(econ,("client_order_key","side","applied_qty","applied_notional"),prior_apps+((proof.client_key,"SELL",0,Decimal(0)),))
+            closed(evd,("client_order_key","side","confirmed_cumulative_qty","execution_price","evidence_digest"),
+                   tuple(original_evidence)+((proof.client_key,"SELL",proof.qty,obs.execution_price,obs.evidence_digest),))
+            closed(source,("attempt","kind"),first_raw+((aid,"SECOND_BOOK"),))
+            raw=self._one(c,source,dict(attempt=aid,kind="SECOND_BOOK"))
+            _check(raw is not None and _hash(raw["body"])==raw["digest"],"retained second complete fake raw source")
+            bookdata=json.loads(raw["body"]);rows=[row for page in bookdata["pages"] for row in page["response"]["output"]]
+            book=FakeBook(proof.scope,datetime.fromisoformat(bookdata["observed_at"]),raw["body"],raw["digest"],
+                         bookdata["query"]["query_id"],len(bookdata["pages"]),tuple(normalize_us_order_status_row(row) for row in rows))
+            parsed=verify_book(book)
+            _check(parsed is not None and exact_terminal_cancel(book,symbol=proof.symbol,broker_order_no=leg.broker_order_no,
+                cancel_order_no=leg.cancel.cancel_order_no,requested=leg.requested_qty,filled=leg.filled_qty,
+                cancelled=leg.cancel.cancelled,price=leg.cumulative_notional/leg.filled_qty,submitted_at=leg.submitted_at) is not None,
+                "second source retains exact prior cancel")
+            candidates=[x for x in parsed if x["canonical_order_no"]==normalize_us_order_no(obs.broker_order_no)]
+            _check(len(candidates)==1,"one exact second source row")
+            at=datetime.fromisoformat(candidates[0]["submitted_at_utc"])
+            row=exact_original(book,symbol=proof.symbol,broker_order_no=obs.broker_order_no,requested=proof.qty,
+                  filled=proof.qty,open_qty=0,price=obs.execution_price,submitted_at=at,status="FILLED")
+            _check(row is not None and item.event.observed_at<=at<book.observed_at and at>leg.terminal_observed_at
+                and dg(dict(kind="US_ORIGINAL_NATIVE_SECOND_CANDIDATE_FAKE_BOOK_V1",attempt_id=aid,
+                    client_key=proof.client_key,book=book.raw_pages_digest,raw=row["raw"]))==ack["proof_digest"]==obs.evidence_digest,
+                "exact retained own native source, no live quote required")
+        else:raise ValueError("unknown exact active phase")
+        return root,buy,leg
+
+    def verify_preio(self,c,identity,attempt,inventory):
+        try:
+            proof=self.stored(c,identity,attempt)
+            if proof is None:return None
+            ctx=self.parent._contexts.get(proof.event_id)
+            if ctx is None:return None
+            d=json.loads(proof.body)
+            root,buy,leg=self._active_inventory(c,proof,phase="PREIO")
+            _check((inventory["snapshot_id"],inventory["revision"],inventory["holding"],inventory["orderable"])==
+                (d["snapshot_id"],d["custody_revision"],d["holding"],d["orderable"]) and inventory["uncertain"] is False
+                and _hash(_dump(_fixture_value(ctx)))==d["current_context_digest"],"current active custody/context")
+            now=self.runtime._gate.clock()
+            dig,observed=self._account(c,identity,inventory,ctx=ctx,now=now)
+            _check(dig==d["account_source_digest"] and observed.isoformat()==d["account_source_observed_at"]
+                and ctx.now<=now<=proof.deadline and self._current_signal(c,ctx,identity,root,leg,inventory,now)==proof.qty,
+                "current active native source/priority")
+            fresh=self._active_inventory(c,proof,phase="PREIO")
+            _check(fresh==(root,buy,leg) and dict(self._one(c,self.g.custody,dict(market="US",account=identity.account_id,symbol=proof.symbol)))==dict(inventory),"final exact active prefix/custody")
+            dig2,observed2=self._account(c,identity,inventory,ctx=ctx,now=self.runtime._gate.clock())
+            _check((dig2,observed2)==(dig,observed),"final original account source")
+            return proof,ctx
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):return None
+
+    def receipt_base(self,c,identity,attempt,receipt,observation):
+        """Only exact ordinary second full receipt (selected fixture); no third
+        leg, no new order authority. Current live quote is irrelevant.
+        """
+        try:
+            proof=self.stored(c,identity,attempt)
+            if proof is None:return None
+            root,buy,leg=self._active_inventory(c,proof,phase="RECEIPT",receipt=receipt,observation=observation)
+            return leg.filled_qty
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):return None

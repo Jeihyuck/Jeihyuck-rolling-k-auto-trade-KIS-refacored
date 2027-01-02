@@ -113,12 +113,14 @@ class IsolatedDecisionReservationHandoff:
                 or claim.item.lane is not claim.lane or event_identity(claim.item)!=claim.identity):
             return blocked("ADVISORY_IDENTITY_UNPROVEN")
         from .us_standard_tp1_native_fixture import is_standard_tp1_family,USStandardTP1Proof,USStandardTP1FixtureRoute
+        from .us_standard_tp1_second_fixture import USStandardTP1SecondProof
         native_tp1=is_standard_tp1_family(identity);tp1_authority=self.gateway._us_standard_tp1_fixture
+        native_second=type(_us_standard_tp1_proof) is USStandardTP1SecondProof
         if (type(tp1_authority) is USStandardTP1FixtureRoute and not tp1_authority.selected_action_allowed(identity,claim.item.event.symbol)
                 and not native_tp1):return blocked("US_STANDARD_TP1_GENERIC_ACTION_UNPROVEN")
         if native_tp1 or _us_standard_tp1_proof is not None:
             p=_us_standard_tp1_proof
-            if (not native_tp1 or type(p) is not USStandardTP1Proof or not p.valid()
+            if (not native_tp1 or type(p) not in (USStandardTP1Proof,USStandardTP1SecondProof) or not p.valid()
                     or type(tp1_authority) is not USStandardTP1FixtureRoute or p.identity!=identity
                     or p.scope!=claim.scope or p.symbol!=claim.item.event.symbol or p.event_id!=claim.identity or p.event_digest!=encode(claim.item)[1]
                     or p.qty!=qty or p.attempt_id!=attempt_id or p.client_key!=client_order_key
@@ -241,7 +243,7 @@ class IsolatedDecisionReservationHandoff:
                 if old is not None:
                     if event["state"]=="DONE" and all(old[k]==v for k,v in dict(digest=digest,action_key=identity.action_key,attempt_id=attempt_id,client_key=client_order_key,qty=qty,native_kr_proof=native_payload,native_kr_proof_digest=native_digest,native_quote_deadline=deadline_text,native_quote_deadline_digest=deadline_digest).items()):
                         if native_tp1:
-                            table=self.gateway.us_standard_tp1_proofs
+                            table=self.gateway.us_standard_tp1_second_proofs if native_second else self.gateway.us_standard_tp1_proofs
                             prior=c.execute(sa.select(table.c.payload,table.c.proof_digest).where(table.c.attempt_id==attempt_id)).one_or_none()
                             if prior!=(_us_standard_tp1_proof.body,_us_standard_tp1_proof.digest):return blocked("ADVISORY_OUTCOME_CONFLICT")
                         if native_runner:
