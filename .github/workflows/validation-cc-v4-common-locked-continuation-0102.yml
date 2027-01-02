@@ -1,7 +1,7 @@
-name: Validation only exact common continuation diagnostic profile
+name: Validation only common US native BUY proof snapshot projection
 on:
   push:
-    branches: ["validation-cc-v4-common-locked-profile-0102"]
+    branches: ["validation-cc-v4-common-us-native-snapshot-0102"]
 permissions:
   contents: read
 jobs:
@@ -37,21 +37,24 @@ jobs:
       - name: Exact original and validation files only; ephemeral candidate copy
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 4549fe1807933e369dae0baef841dcc94a53a568
-          test "$(git rev-parse HEAD^^)" = 359de573856299c66596aa7deed7c5821ac62f62
-          test "$(git rev-parse HEAD^^^)" = 3e2a0d095def0b3329ccb561fe1ac1333f4aad55
-          test "$(git rev-parse HEAD^^^^)" = 468ca9f568a2d9dafe2c3003c46378f0e550cceb
-          test "$(git rev-parse HEAD^^^^^)" = 62a5be4c77c19da882140b233de67b203c4cb7f1
-          test "$(git rev-parse HEAD^^^^^^)" = 0f9fde6b4d3e1b16ac0ea5d298d4c6bece5d8dd1
-          test "$(git rev-parse HEAD^^^^^^^)" = 7973ecbb6817c33b9dc063f537257b4c4632167a
-          test "$(git rev-parse HEAD^^^^^^^^)" = 409f695cdfc24f33affd1f9ce209616f05a6beae
-          test "$(git rev-parse HEAD^^^^^^^^^)" = 093e57fa8b04ce71b70962e27df60b828335bd36
-          test "$(git rev-parse HEAD^^^^^^^^^^)" = be078d8e07c389e170f12c618d2aa98f0b58b0a8
-          test "$(git rev-parse HEAD^^^^^^^^^^^)" = c07b5a1cfa06d2ac97da84df37af7b653cbbee37
-          test "$(git rev-parse HEAD^^^^^^^^^^^^)" = 31afae041a738c6d1be66b6697cad6348e531675
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^)" = 3b495f3e0eebc9fc9d625c62f5a76ede470dcdcd
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^)" = bc31dd9393b4f0becef502a94949a5525c1f57fe
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^)" = 59c798930aa691f14ee84b0f4021d3ceee58c81a
+          test "$(git rev-parse HEAD^)" = 330c21d2aece8afe8d2245c2bb813db22958baf8
+          test "$(git rev-parse HEAD^^)" = 875fbe319148031744a63644cc7429065c862055
+          test "$(git rev-parse HEAD^^^)" = 8346b0dc8dd139d8b5a76932cfae8ef0e0ec97d2
+          test "$(git rev-parse HEAD^^^^)" = 4549fe1807933e369dae0baef841dcc94a53a568
+          test "$(git rev-parse HEAD^^^^^)" = 359de573856299c66596aa7deed7c5821ac62f62
+          test "$(git rev-parse HEAD^^^^^^)" = 3e2a0d095def0b3329ccb561fe1ac1333f4aad55
+          test "$(git rev-parse HEAD^^^^^^^)" = 468ca9f568a2d9dafe2c3003c46378f0e550cceb
+          test "$(git rev-parse HEAD^^^^^^^^)" = 62a5be4c77c19da882140b233de67b203c4cb7f1
+          test "$(git rev-parse HEAD^^^^^^^^^)" = 0f9fde6b4d3e1b16ac0ea5d298d4c6bece5d8dd1
+          test "$(git rev-parse HEAD^^^^^^^^^^)" = 7973ecbb6817c33b9dc063f537257b4c4632167a
+          test "$(git rev-parse HEAD^^^^^^^^^^^)" = 409f695cdfc24f33affd1f9ce209616f05a6beae
+          test "$(git rev-parse HEAD^^^^^^^^^^^^)" = 093e57fa8b04ce71b70962e27df60b828335bd36
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^)" = be078d8e07c389e170f12c618d2aa98f0b58b0a8
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^)" = c07b5a1cfa06d2ac97da84df37af7b653cbbee37
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^)" = 31afae041a738c6d1be66b6697cad6348e531675
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^)" = 3b495f3e0eebc9fc9d625c62f5a76ede470dcdcd
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^)" = bc31dd9393b4f0becef502a94949a5525c1f57fe
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^)" = 59c798930aa691f14ee84b0f4021d3ceee58c81a
           git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests migrations scripts
           test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = ef880405bdcae2e2d039238459074cd029978af9
           test "$(git hash-object trader/compact_core_v4/decision_reservation_handoff.py)" = d3eec09a685d3b22bf03e6dd334fb5f1c48b9b59
@@ -72,8 +75,10 @@ jobs:
           test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/preio_fence.py)" = 14cf06a17075e688011a2189ed381b94905b4c9c
           test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_session_runtime.py)" = 3dcfc247fa1e0bbb7f8c864ea0e256de7a77f9aa
           test "$(git hash-object validation/us_tp1_native_cancel_fixture.py)" = fe37d69da8875098feb3cd45f1ab41a6345ff841
-          test "$(git hash-object validation/test_us_tp1_partial_cancel_0102.py)" = dd05666ee2d8b0e6eaade320a74d4bacb59ba115
+          test "$(git hash-object validation/test_us_tp1_partial_cancel_0102.py)" = 0d34c5f30da5594664b0070a63137800e2fe9201
           test "$(git hash-object validation/tp1_common_orderless_continuation.py)" = 982842064182c667f9d368618ef3ec686af42889
+          test "$(git hash-object validation/tp1_common_us_read_projection.py)" = dc5f9df18aca7dd37c25ab5da5da7eae4b023878
+          test "$(git hash-object validation/tp1_locked_projection_benchmark_0102.py)" = ef2e2cfedff489bc107a410008db35d1f0e42e6c
           test "$(git hash-object validation/tp1_locked_profile_0102.py)" = 0b09e2f00f9d8e4b5d992d0f20984e180f4608f9
           test "$(git hash-object validation/tp1_common_locked_continuation.py)" = 3390fe5cbf713ecdc74db10a5efa967033497c77
           test "$(git hash-object validation/us_tp1_original_reservation_gateway.py)" = ef880405bdcae2e2d039238459074cd029978af9
@@ -89,7 +94,7 @@ jobs:
           test "$(git hash-object validation/test_us_tp1_prior_daily_0102.py)" = 8e652f71d837e20d45820b24d83098812bb20a5f
           test "$(git hash-object validation/tp1_native_buy_enrollment_probe.py)" = f7af3a5ac8f4fab6d2833edceec230f0406f9d5f
           test "$(git hash-object validation/tp1_common_target_fixture_registry.py)" = 3cc7202538baa33d050948849c6d4f9f43cde33e
-          test "$(git hash-object validation/tp1_common_typed_contract_bridge.py)" = 0a536fa1417e578c509266a7cd6560b5158bf3c2
+          test "$(git hash-object validation/tp1_common_typed_contract_bridge.py)" = faafb06a6cf36c98ff649533808632dea697e36c
           cp validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_standard_tp1_native_fixture.py trader/compact_core_v4/us_standard_tp1_native_fixture.py
           test "$(git hash-object trader/compact_core_v4/us_standard_tp1_native_fixture.py)" = 596bf5a4788c7cebafebe5ee943b54c842a2e5a2
           cp validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/reservation_gateway.py trader/compact_core_v4/reservation_gateway.py
@@ -143,9 +148,11 @@ jobs:
               ("test_us_tp1_prior_daily_0102","validation/test_us_tp1_prior_daily_0102.py","8e652f71d837e20d45820b24d83098812bb20a5f"),
               ("tp1_native_buy_enrollment_probe","validation/tp1_native_buy_enrollment_probe.py","f7af3a5ac8f4fab6d2833edceec230f0406f9d5f"),
               ("tp1_common_target_fixture_registry","validation/tp1_common_target_fixture_registry.py","3cc7202538baa33d050948849c6d4f9f43cde33e"),
-              ("tp1_common_typed_contract_bridge","validation/tp1_common_typed_contract_bridge.py","0a536fa1417e578c509266a7cd6560b5158bf3c2"),
+              ("tp1_common_typed_contract_bridge","validation/tp1_common_typed_contract_bridge.py","faafb06a6cf36c98ff649533808632dea697e36c"),
               ("us_tp1_native_cancel_fixture","validation/us_tp1_native_cancel_fixture.py","fe37d69da8875098feb3cd45f1ab41a6345ff841"),
               ("tp1_common_orderless_continuation","validation/tp1_common_orderless_continuation.py","982842064182c667f9d368618ef3ec686af42889"),
+              ("tp1_common_us_read_projection","validation/tp1_common_us_read_projection.py","dc5f9df18aca7dd37c25ab5da5da7eae4b023878"),
+              ("tp1_locked_projection_benchmark_0102","validation/tp1_locked_projection_benchmark_0102.py","ef2e2cfedff489bc107a410008db35d1f0e42e6c"),
               ("tp1_locked_profile_0102","validation/tp1_locked_profile_0102.py","0b09e2f00f9d8e4b5d992d0f20984e180f4608f9"),
               ("tp1_common_locked_continuation","validation/tp1_common_locked_continuation.py","3390fe5cbf713ecdc74db10a5efa967033497c77"),
               ("trader.us.execution.kis_us_client","trader/us/execution/kis_us_client.py","2f96a8af1f41f228f1e3f24e3e05b5105ab4b438"),
@@ -163,9 +170,11 @@ jobs:
           result=unittest.TextTestRunner(verbosity=2).run(suite)
           assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
           PY
-          test "$(grep -Fc COMMON_LOCKED_CONTINUATION_PROFILE "$RUNNER_TEMP/tp1_partial_cancel.log")" = 1
+          test "$(grep -Fc COMMON_LOCKED_CONTINUATION_ACTUAL_US "$RUNNER_TEMP/tp1_partial_cancel.log")" = 2
+          test "$(grep -Fc COMMON_US_TYPED_SINGLE_SNAPSHOT_PARITY "$RUNNER_TEMP/tp1_partial_cancel.log")" = 1
+          test "$(grep -Fc COMMON_US_TYPED_PROJECTION_BENCHMARK "$RUNNER_TEMP/tp1_partial_cancel.log")" = 1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: common-locked-profile-${{ matrix.load }}
+          name: common-us-native-snapshot-${{ matrix.load }}
           path: ${{ runner.temp }}/tp1_partial_cancel.log
