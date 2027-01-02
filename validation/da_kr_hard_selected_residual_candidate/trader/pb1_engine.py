@@ -15556,6 +15556,8 @@ class PB1Engine:
         _selected_plan = None
         _selected_claim = None
         _selected_permit = None
+        _selected_ack_digest = None
+        _selected_ack_order_id = None
         if callable(getattr(_selected_mode, "choose_second", None)):
             try:
                 _selected_plan = _selected_mode.choose_second(
@@ -16030,6 +16032,8 @@ class PB1Engine:
                 return exit_eval_payload
         try:
             resp = self.kis.sell_stock_market(code, requested_qty)
+            if _selected_plan is not None:
+                _selected_ack_digest = _selected_mode.capture_ack(self, _selected_permit, resp)
             kis_odno = (resp.get("output") or {}).get("ODNO") if isinstance(resp, dict) else None
         except Exception as exc:
             submit_exc = exc
@@ -16137,15 +16141,20 @@ class PB1Engine:
         execution_meta = (resp.get("_order_execution") if isinstance(resp, dict) and isinstance(resp.get("_order_execution"), dict) else {})
         submitted_qty = int(execution_meta.get("submitted_qty") or requested_qty)
         try:
-            _selected_submit_result = self.orders_repo.mark_submitted(
-                self.env,
-                client_key,
-                kis_odno,
-                resp if isinstance(resp, dict) else {"resp": resp},
-                submitted_qty=submitted_qty,
-            )
             if _selected_plan is not None:
-                _selected_mode.verify_submitted(self, _selected_permit, kis_odno, resp, _selected_submit_result)
+                _selected_ack_order_id = _selected_mode.commit_ack(
+                    self, _selected_permit, _selected_ack_digest, kis_odno, resp, submitted_qty,
+                )
+                if _selected_ack_order_id != str(order_id):
+                    raise RuntimeError("selected ACK order identity mismatch")
+            else:
+                self.orders_repo.mark_submitted(
+                    self.env,
+                    client_key,
+                    kis_odno,
+                    resp if isinstance(resp, dict) else {"resp": resp},
+                    submitted_qty=submitted_qty,
+                )
         except Exception as _persist_exc:
             if _selected_plan is not None:
                 exit_eval_payload.update(order_result="DA_SELECTED_SECOND_ACK_UNPROVEN", submitted=0, api_called=1, reconcile_required=1)
@@ -16155,10 +16164,11 @@ class PB1Engine:
             raise
         ok = bool(resp and isinstance(resp, dict) and resp.get("rt_cd") == "0")
         if ok:
-            self._record_pb1_submit_observation(
-                client_key, state="ACKED", filled_qty=None, authoritative=False,
-                integrity_status=exit_eval_payload,
-            )
+            if _selected_plan is None:
+                self._record_pb1_submit_observation(
+                    client_key, state="ACKED", filled_qty=None, authoritative=False,
+                    integrity_status=exit_eval_payload,
+                )
         elif isinstance(resp, dict) and str(resp.get("rt_cd") or "").strip() not in {"", "0"}:
             self._record_pb1_submit_observation(
                 client_key, state="REJECTED_EXPLICIT", filled_qty=0, authoritative=True,
@@ -16232,7 +16242,8 @@ class PB1Engine:
             # The snapshot is immutable for the lifetime of this engine/tick.
             # The next engine obtains a fresh snapshot and reconciles the ACK.
             try:
-                _persisted_ack_order_id = self.orders_repo.mark_acked(self.env, kis_odno, resp)
+                _persisted_ack_order_id = (_selected_ack_order_id if _selected_plan is not None
+                                           else self.orders_repo.mark_acked(self.env, kis_odno, resp))
                 logger.info("[ORDER][DB_ACK][OK][SELL] code=%s kis_odno=%s", code, kis_odno)
                 from trader.kr.exit_ack_probe_batch import dispatch_sell_ack_probe
                 dispatch_sell_ack_probe(

@@ -44,6 +44,13 @@ leg_arms=sa.Table("validation_da_hard_second_arms",_META,
     sa.Column("action_key",sa.String(64),primary_key=True),sa.Column("attempt_id",sa.String,nullable=False),
     sa.Column("leg_sha",sa.String(64),nullable=False),sa.Column("token",sa.String,nullable=False,unique=True),
     sa.Column("state",sa.String,nullable=False),sa.CheckConstraint("state='POSSIBLE_SEND'"))
+ack_receipts=sa.Table("validation_da_hard_second_ack_receipts",_META,
+    sa.Column("digest",sa.String(64),primary_key=True),sa.Column("scope",sa.String(64),nullable=False),
+    sa.Column("token",sa.String,nullable=False),sa.Column("action_key",sa.String(64),nullable=False),
+    sa.Column("attempt_id",sa.String,nullable=False),sa.Column("order_id",sa.String,nullable=False),
+    sa.Column("client_key",sa.String,nullable=False),sa.Column("raw_body",sa.Text,nullable=False),
+    sa.Column("normalized_body",sa.Text,nullable=False),sa.Column("observed_at",sa.String,nullable=False),sa.Column("status",sa.String,nullable=False),
+    sa.Column("broker_odno",sa.String),sa.CheckConstraint("status IN ('PENDING','APPLIED')"))
 _READ=ContextVar("validation_da_native_read",default=None)
 _SECOND=ContextVar("validation_da_second_invocation",default=None)
 
@@ -127,6 +134,7 @@ class Permit:
     order_id:str
     token:str
     used:bool=False
+    ack_captured:bool=False
 
 class SelectedResidual(SelectedInitial):
     def __init__(self,engine,*,scratch_root,position,account,book):
@@ -135,6 +143,7 @@ class SelectedResidual(SelectedInitial):
         self.book=book
         _META.create_all(engine)
         book.selected_mode=self
+        self.validation_fault=None
 
     def recognizes(self,identity):
         # All alternate SELL actions in this explicitly selected scratch cycle
@@ -345,7 +354,7 @@ class SelectedResidual(SelectedInitial):
             inserted=c.execute(sa.insert(s.orders).values(**vals).returning(s.orders.c.order_id)).scalar_one()
             need(str(inserted)==str(oid),"SECOND_INTENT_INSERT")
             attempt=uuid4().hex
-            body=dict(kind="VALIDATION_SECOND_ONLY",scope=self.scope_sha,root_sha=root["body_sha"],first_order=first_body["order_id"],
+            body=dict(kind="VALIDATION_SECOND_ACK_ATOMIC_V1",scope=self.scope_sha,root_sha=root["body_sha"],first_order=first_body["order_id"],
                 action=plan.identity.action_key,ordinal=2,client=plan.client,order_id=str(oid),attempt=attempt,
                 prior_sha=stable,prior_read_sha=prior.proof_sha,source=asdict(plan.proof),request_sha=_digest(request),
                 target=10,physical=7,run_id=str(runtime.run_id),price=plan.price,nonce=plan.nonce)
@@ -402,7 +411,7 @@ class SelectedResidual(SelectedInitial):
         row=rowone(c,sa.select(legs).where(legs.c.action_key==key),"SECOND_LEG")
         body=json.loads(row["body"])
         need(row["scope"]==self.scope_sha and _digest(body)==row["body_sha"] and body["action"]==key and body["ordinal"]==2
-            and body["target"]==10 and body["physical"]==7 and body["prior_sha"]==row["prior_sha"] and body["root_sha"]==row["root_sha"]
+            and body["kind"]=="VALIDATION_SECOND_ACK_ATOMIC_V1" and body["target"]==10 and body["physical"]==7 and body["prior_sha"]==row["prior_sha"] and body["root_sha"]==row["root_sha"]
             and body["attempt"]==row["attempt_id"] and body["client"]==row["client_key"] and body["order_id"]==row["order_id"],"SECOND_LEG_BODY")
         if plan is not None:need(row["client_key"]==plan.client and body["source"]==json.loads(_canonical(asdict(plan.proof))),"SECOND_SOURCE_BODY")
         return row,body
@@ -545,6 +554,15 @@ class SelectedResidual(SelectedInitial):
             need(ref.client==leg["client_key"] and ref.order_id==leg["order_id"],"NATIVE_SECOND_BIND")
             arm=rowone(c,sa.select(leg_arms).where(leg_arms.c.action_key==identity.action_key),"NATIVE_SECOND_ARM")
             need(arm["attempt_id"]==attempt and arm["leg_sha"]==leg["body_sha"] and arm["state"]=="POSSIBLE_SEND","NATIVE_SECOND_ARM_BIND")
+            ack_rows=c.execute(sa.select(ack_receipts).where(ack_receipts.c.scope==self.scope_sha,
+                ack_receipts.c.attempt_id==attempt)).mappings().all()
+            need(len(ack_rows)==1,"NATIVE_SECOND_ACK_INVENTORY")
+            ack=ack_rows[0];ack_body=json.loads(ack["normalized_body"]);ack_raw=json.loads(ack["raw_body"])
+            need(ack["status"]=="APPLIED" and ack["token"]==arm["token"] and ack["action_key"]==identity.action_key
+                and ack["order_id"]==ref.order_id and ack["client_key"]==ref.client and ack["broker_odno"]==order["kis_odno"]
+                and _digest((self.scope_sha,arm["token"],ack["raw_body"]))==ack["digest"]
+                and _canonical(json_sanitize(ack_raw))==ack["normalized_body"]
+                and all(order["response_json"].get(k)==v for k,v in ack_body.items()),"NATIVE_SECOND_ACK_LINEAGE")
             stable,_,_,_=self._stable_first(c,identity,lock_prior=True)
             need(stable==leg["prior_sha"],"NATIVE_PRIOR_CHANGED")
         need(order["qty"]==physical and raw.get("ord_qty")==str(physical) and raw.get("pdno")==self.code
@@ -638,20 +656,95 @@ class SelectedResidual(SelectedInitial):
             # Original active UNCERTAIN/POSSIBLE_SEND already durable.
             return False
 
-    def verify_submitted(self,runtime,permit,odno,response,result):
-        need(permit.mode is self and permit.used and result=="SUBMITTED" and type(odno) is str
-            and odno.isascii() and odno.isdigit() and int(odno)>0 and type(response) is dict
-            and response.get("rt_cd")=="0" and type(response.get("output")) is dict and response["output"].get("ODNO")==odno,"SECOND_ACK_SHAPE")
-        s=schema_for_engine(self.engine)
+    def capture_ack(self,runtime,permit,response):
+        # Capture actual returned local fake response immediately at original
+        # callback return; no current source reauthorization needed. Raw receipt
+        # retained PENDING independently of any later selected writer failure.
+        need(type(permit) is Permit and permit.mode is self and permit.plan.runtime is runtime
+            and permit.used and not permit.ack_captured,"ACK_CAPTURE_PERMIT")
+        permit.ack_captured=True
+        receipt_body=_canonical(response)
+        normalized_body=_canonical(json_sanitize(response))
+        need(len(receipt_body)<=65536 and len(normalized_body)<=65536,"ACK_CAPTURE_SIZE")
+        digest=_digest((self.scope_sha,permit.token,receipt_body))
+        with self.engine.begin() as c:
+            self.writer_budget(c)
+            result=c.execute(pg_insert(ack_receipts).values(digest=digest,scope=self.scope_sha,token=permit.token,
+                action_key=permit.identity.action_key,attempt_id=permit.claim.attempt_id,order_id=permit.order_id,
+                client_key=permit.plan.client,raw_body=receipt_body,normalized_body=normalized_body,observed_at=datetime.now(timezone.utc).isoformat(),
+                status="PENDING").on_conflict_do_nothing(index_elements=[ack_receipts.c.digest]))
+            need(result.rowcount==1,"ACK_CAPTURE_DUPLICATE")
+        return digest
+
+    def _ack_fault(self,c,point):
+        # Explicit isolated fixture actual SQL failure, no arbitrary callback.
+        if self.validation_fault==point:c.exec_driver_sql("SELECT 1/0")
+
+    def commit_ack(self,runtime,permit,digest,odno,response,submitted_qty):
+        need(type(permit) is Permit and permit.mode is self and permit.plan.runtime is runtime and permit.used and permit.ack_captured
+            and type(digest) is str and submitted_qty==7 and type(odno) is str and odno.isascii() and odno.isdigit()
+            and len(odno)==10 and int(odno)>0 and type(response) is dict and type(response.get("rt_cd")) is str and response.get("rt_cd")=="0"
+            and type(response.get("output")) is dict and response["output"].get("ODNO")==odno
+            and all(k not in response or type(response[k]) is str for k in ("msg_cd","msg1")),"SECOND_ACK_SHAPE")
+        normalized=json_sanitize(response)
+        need(type(normalized) is dict and normalized.get("rt_cd")=="0" and normalized["output"].get("ODNO")==odno,"SECOND_ACK_NORMALIZED_SHAPE")
+        s=schema_for_engine(self.engine);repo=runtime.orders_repo._execution_claim_repo
         with self.engine.begin() as c:
             self._scope_locks(c,permit.identity);self._lock_rows(c,permit.identity,permit.order_id)
             leg,body=self._leg(c,permit.plan)
             arm=rowone(c,sa.select(leg_arms).where(leg_arms.c.action_key==permit.identity.action_key),"SECOND_ACK_ARM")
             row=self._second_inventory(c,permit.identity,leg,body,before_send=True)
-            need(arm["token"]==permit.token and arm["leg_sha"]==leg["body_sha"] and arm["state"]=="POSSIBLE_SEND"
-                and row["status"]=="SUBMITTED" and row["qty"]==7 and row["client_order_key"]==permit.plan.client
-                and row["kis_odno"]==odno and row["broker_order_id"]==odno
-                and row["response_json"]==json_sanitize(response) and _digest(row["request_json"])==body["request_sha"],"SECOND_ACK_DURABLE")
+            raw=rowone(c,sa.select(ack_receipts).where(ack_receipts.c.digest==digest).with_for_update(nowait=True),"SECOND_RAW_ACK")
+            need(raw["scope"]==self.scope_sha and raw["token"]==permit.token and raw["action_key"]==permit.identity.action_key
+                and raw["attempt_id"]==permit.claim.attempt_id and raw["order_id"]==permit.order_id
+                and raw["client_key"]==permit.plan.client and raw["status"]=="PENDING" and raw["broker_odno"] is None
+                and raw["raw_body"]==_canonical(response) and raw["normalized_body"]==_canonical(normalized)
+                and _digest((self.scope_sha,permit.token,raw["raw_body"]))==digest,"SECOND_RAW_ACK_BIND")
+            need(c.execute(sa.select(ack_receipts.c.digest).where(ack_receipts.c.scope==self.scope_sha,
+                ack_receipts.c.attempt_id==permit.claim.attempt_id,ack_receipts.c.digest!=digest).limit(1)).scalar_one_or_none() is None,"SECOND_ACK_DEBT")
+            need(arm["token"]==permit.token and arm["attempt_id"]==permit.claim.attempt_id and arm["leg_sha"]==leg["body_sha"]
+                and arm["state"]=="POSSIBLE_SEND" and row["status"]=="CREATED" and row["qty"]==7
+                and all(row[k] is None for k in ("kis_odno","broker_order_id","submitted_at","acked_at")),"SECOND_ACK_CREATED")
             a=rowone(c,sa.select(s.execution_claims).where(s.execution_claims.c.action_key==permit.identity.action_key),"SECOND_ACK_ACTION")
-            need(a["action_state"]=="UNCERTAIN" and a["active_attempt_id"]==permit.claim.attempt_id,"SECOND_ACK_CLAIM")
-        return True
+            t=rowone(c,sa.select(s.execution_attempts).where(s.execution_attempts.c.attempt_id==permit.claim.attempt_id),"SECOND_ACK_ATTEMPT")
+            need((a["target_qty"],a["filled_qty_before_attempt"],a["active_attempt_id"],a["cumulative_filled_qty"],a["remaining_target_qty"],a["action_state"])
+                ==(10,3,permit.claim.attempt_id,None,None,"UNCERTAIN"),"SECOND_ACK_CLAIM")
+            need((t["action_key"],t["client_order_key"],t["attempt_no"],t["requested_qty"],t["attempt_state"],t["cumulative_filled_qty"],t["authoritative"])
+                ==(permit.identity.action_key,permit.plan.client,2,7,"UNRESOLVED",None,False),"SECOND_ACK_ATTEMPT_STATE")
+            # Exact final ordinary original mark_submitted+mark_acked row shape
+            # and actual common ACK observation in one selected transaction.
+            # Prior/source current truth is not required to retain historical
+            # ACK; later selected economics still require immutable prior.
+            changed=c.execute(sa.update(s.orders).where(idcol(s.orders.c.order_id,permit.order_id),
+                s.orders.c.env=="practice",s.orders.c.client_order_key==permit.plan.client,s.orders.c.status=="CREATED",
+                s.orders.c.kis_odno.is_(None),s.orders.c.broker_order_id.is_(None),s.orders.c.submitted_at.is_(None),
+                s.orders.c.acked_at.is_(None)).values(status="ACKED",kis_odno=odno,broker_order_id=odno,
+                    response_json=normalized,qty=7,submitted_at=sa.func.now(),acked_at=sa.func.now(),updated_at=sa.func.now()))
+            need(changed.rowcount==1,"SECOND_ACK_ORDER_CAS")
+            self._ack_fault(c,"ack_after_order")
+            snap=repo.record_observation(permit.identity,attempt_id=permit.claim.attempt_id,state="ACKED",
+                cumulative_filled_qty=None,authoritative=False,_conn=c)
+            need(snap.action_state=="IN_FLIGHT" and snap.active_attempt_id==permit.claim.attempt_id and snap.cumulative_filled_qty is None
+                and snap.remaining_target_qty is None and snap.target_qty==10,"SECOND_ACK_SNAPSHOT")
+            self._ack_fault(c,"ack_after_claim")
+            mark=c.execute(sa.update(ack_receipts).where(ack_receipts.c.digest==digest,ack_receipts.c.status=="PENDING",
+                ack_receipts.c.broker_odno.is_(None)).values(status="APPLIED",broker_odno=odno))
+            need(mark.rowcount==1,"SECOND_ACK_RECEIPT_CAS")
+            self._ack_fault(c,"ack_after_receipt")
+            saved=rowone(c,sa.select(s.orders).where(idcol(s.orders.c.order_id,permit.order_id)),"SECOND_ACK_READBACK")
+            actual_response=saved["response_json"]
+            if type(actual_response) is not dict or _canonical(actual_response)!=_canonical(normalized):
+                # Exact comparison, never normalize a different persisted
+                # representation into an authority. Field-only diagnostics.
+                keys=set(actual_response) if type(actual_response) is dict else set()
+                expect=set(response)
+                print("DA_ATOMIC_ACK_DIFF "+_canonical(dict(actual_type=type(actual_response).__name__,
+                    expected_type=type(response).__name__,added=sorted(keys-expect),missing=sorted(expect-keys),
+                    changed=sorted(k for k in keys&expect if actual_response[k]!=response[k]))))
+                raise SelectedDenied("SECOND_ACK_RESPONSE_READBACK")
+            need(saved["status"]=="ACKED" and saved["kis_odno"]==odno and saved["broker_order_id"]==odno
+                and saved["submitted_at"] is not None and saved["acked_at"] is not None,"SECOND_ACK_READBACK")
+            self._second_order_exact(saved,body)
+        # Test-only lost return after actual commit, not a real source failure.
+        if self.validation_fault=="ack_commit_unknown":raise SelectedDenied("SECOND_ACK_COMMIT_RESULT_UNKNOWN")
+        return permit.order_id

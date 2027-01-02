@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 import json,os,hashlib,time,ipaddress
 from dataclasses import replace
 from trader.kr.hard_exit_logical_initial_fixture import SelectedInitial,roots,arms
-from trader.kr.hard_exit_residual_fixture import SelectedResidual,receipts,legs,leg_arms
+from trader.kr.hard_exit_residual_fixture import SelectedResidual,receipts,legs,leg_arms,ack_receipts
 from trader.execution_state import SemanticActionIdentity
 from uuid import uuid4
 from trader.pb1_runner import get_balance_state,BALANCE_STATE_OK
@@ -295,6 +295,9 @@ def test_actual_selected_second_native_leg(monkeypatch,tmp_path):
         decision=r.get("decision_reason"),selected_type=r.get("selected_denial_type"),claim=claim(db,cycle),boundaries=boundaries),sort_keys=True,default=str))
     assert r["decision_reason"]=="EXIT_HARD_STOP" and r.get("submitted")==1,r
     assert [(z["code"],z["qty"]) for z in book.orders]==[(TARGET,3),(TARGET,7)]
+    with db.connect() as c:
+        ack_rows=[dict(z) for z in c.execute(sa.select(ack_receipts)).mappings()]
+        assert len(ack_rows)==1 and ack_rows[0]["status"]=="APPLIED" and ack_rows[0]["broker_odno"]==book.orders[-1]["odno"]
     pre_second=claim(db,cycle)
     assert pre_second["target"]==10 and len(pre_second["attempts"])==2 and pre_second["attempts"][0]==(3,3,"FILLED",True)
     assert pre_second["attempts"][1]==(7,None,"ACKED",False) and pre_second["state"]=="IN_FLIGHT" and pre_second["cum"] is None and pre_second["remaining"] is None
@@ -320,10 +323,12 @@ def test_actual_selected_second_native_leg(monkeypatch,tmp_path):
     assert actual_position(db,SIBLING)["qty"]==0 and actual_economics(db,SIBLING)[0]==10
     assert actual_economics(db,TARGET)[0]==10 and Decimal(actual_economics(db,TARGET)[1])==940 and claim(db,cycle)==terminal
     assert total_gets==6 and len(book.calls)==12 and marker_read()==initial_markers and receipt_projection()==all_target_receipts
+    with db.connect() as c:
+        assert [dict(z) for z in c.execute(sa.select(ack_receipts)).mappings()]==ack_rows
     print("DA_SELECTED_SECOND_ACTUAL "+json.dumps(dict(window=residual_window,holds=n,marks=source_marks,boundaries=boundaries,
         initial=first,second_pre=pre_second,terminal=terminal,target_econ=actual_economics(db,TARGET),target_holding=0,
         sibling_econ=actual_economics(db,SIBLING),fakes=[(x["code"],x["qty"]) for x in book.orders],
-        first_native_amount="282",second_native_amount="658",applied_receipts=4,leg_key=leg["client_key"],
+        first_native_amount="282",second_native_amount="658",applied_receipts=4,atomic_ack_applied=1,leg_key=leg["client_key"],
         get_count=total_gets,native_ccdl=len(book.calls),host_elapsed_ms=(datetime.now(KST)-host_start).total_seconds()*1000,
         source_auth=False,production=False),sort_keys=True,default=str))
     db.dispose()
