@@ -1,0 +1,47 @@
+name: Validation-only DA matched native source-pin setup diagnostic
+on:
+  push:
+    branches: ["validation-da-pg-jsonb-native-pin-diagnostic-0102"]
+permissions:
+  contents: read
+jobs:
+  pins:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Label exact original source hash and HEAD pins (no test or timing)
+        run: |
+          set -euo pipefail
+          BASE=206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          FIX=beb67c6fe731bd85c22548da0e1b35d1362a3968
+          test -z "$(git diff --name-only "$BASE" HEAD -- trader tests migrations scripts)"
+          fixture=validation/test_da_original_pg_native_compiler_0102.py
+          actual=$(git hash-object "$fixture")
+          echo "PIN fixture expected=64c0fab53f13e9c021e4144e6ec16f85cd347c1d actual=$actual"
+          test "$actual" = 64c0fab53f13e9c021e4144e6ec16f85cd347c1d
+          tree="$RUNNER_TEMP/compiler-perf-old"
+          git worktree add --detach "$tree" "$BASE"
+          actual=$(git -C "$tree" rev-parse HEAD)
+          echo "PIN HEAD expected=$BASE actual=$actual"
+          test "$actual" = "$BASE"
+          status=0
+          while read -r path expected; do
+            committed=$(git -C "$tree" rev-parse "HEAD:$path")
+            prior=$(git hash-object "$tree/$path")
+            actual=$(git -C "$tree" hash-object "$path")
+            unfiltered=$(git -C "$tree" hash-object --no-filters "$path")
+            echo "PIN $path expected=$expected committed=$committed prior=$prior actual=$actual unfiltered=$unfiltered"
+            if [ "$committed" != "$expected" ] || [ "$prior" != "$expected" ] || [ "$actual" != "$expected" ]; then status=1; fi
+          done <<'PINS'
+          trader/db/repos.py 4194fc7b59eba19894773162fafbbb13c371c3e7
+          trader/pb1_engine.py fee878c4333fa162957da17343cb6cde6bfc9a7c
+          trader/reconcile_kis.py b43816a03812e76fc25d9e3e4b5ec2109c8c3958
+          trader/execution_claims.py 169e0a28f98cd4044376d0cdf0ae99f3bdb68d36
+          tests/kr/execution_claim_fixtures.py d1ebf5cd73071b24248f8cd9d8ba6d1449f62e8d
+          trader/db/schema.py 08387225f10ce49d543b48c66ffa171ec2264d4b
+          PINS
+          exit "$status"
