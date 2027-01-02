@@ -1,0 +1,61 @@
+name: Validation-only paired DA KR native balance source whole local workload timings
+on:
+  push:
+    branches: ["validation-da-kr-hard-balance-source-perf-0102"]
+permissions:
+  contents: read
+jobs:
+  paired:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original and selected source trees with same actual fake transport workload
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 9cbe373d0befe1b4a18046f677fb9a41a67d7c93
+          git diff --exit-code HEAD^ HEAD -- trader tests migrations scripts
+          test "$(git hash-object validation/da_kr_hard_source_perf_worker_0102.py)" = d3f5ad03d82a6bf6e6fcf785592ad7ecdd8aa59a
+          test "$(git hash-object validation/da_kr_hard_source_perf_driver_0102.py)" = 91748183046503ed32a94e25a5cc269faed26392
+          for arm in old selected; do
+            git worktree add --detach "$RUNNER_TEMP/$arm" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+            test "$(git hash-object "$RUNNER_TEMP/$arm/trader/kis_wrapper.py")" = fbfe63b2456f7a2f247a36d0921ed003fd65f42a
+            test "$(git hash-object "$RUNNER_TEMP/$arm/trader/pb1_runner.py")" = c0392780930e0ba7b5a27634023be38298e69176
+            test "$(git hash-object "$RUNNER_TEMP/$arm/tests/kr/test_kr_balance_retry_bound.py")" = c1e55e8a4ddf5d03592472d98d88feb75801d1e8
+            test ! -e "$RUNNER_TEMP/$arm/trader/kr/hard_exit_balance_source.py"
+            git -C "$RUNNER_TEMP/$arm" diff --exit-code HEAD -- trader tests migrations scripts
+            cp validation/da_kr_hard_source_perf_worker_0102.py "$RUNNER_TEMP/$arm/tests/kr/"
+          done
+          test "$(git hash-object validation/da_kr_hard_balance_source_candidate/trader/kr/hard_exit_balance_source.py)" = f50897632e93e3835b3b1b4aa7ee7076d1b72704
+          cp validation/da_kr_hard_balance_source_candidate/trader/kr/hard_exit_balance_source.py "$RUNNER_TEMP/selected/trader/kr/hard_exit_balance_source.py"
+          test "$(git hash-object validation/da_kr_hard_balance_source_candidate/trader/kis_wrapper.py)" = aaf478c783e1831cd0bd535308075830a3d5ccef
+          cp validation/da_kr_hard_balance_source_candidate/trader/kis_wrapper.py "$RUNNER_TEMP/selected/trader/kis_wrapper.py"
+          test "$(git hash-object validation/da_kr_hard_balance_source_candidate/trader/pb1_runner.py)" = bae22fa66be7073828428bc132a32be3d0b8e6d2
+          cp validation/da_kr_hard_balance_source_candidate/trader/pb1_runner.py "$RUNNER_TEMP/selected/trader/pb1_runner.py"
+          cd "$RUNNER_TEMP/old"
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 pytest
+          mkdir -p "$RUNNER_TEMP/font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: Actual native source 2 warmups and 20 balanced pairs, strict wall/CPU mean P95 max
+        run: |
+          set -euo pipefail
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" RUNNER_TEMP="$RUNNER_TEMP" SOURCE_LOAD="${{ matrix.load }}" python validation/da_kr_hard_source_perf_driver_0102.py | tee "$RUNNER_TEMP/source-performance.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: source-performance-${{ matrix.load }}
+          path: |
+            ${{ runner.temp }}/source-performance.log
+            ${{ runner.temp }}/source-performance.json
+            ${{ runner.temp }}/source-performance-partial.json
