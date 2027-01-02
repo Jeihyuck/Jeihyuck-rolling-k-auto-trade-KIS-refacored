@@ -44,6 +44,13 @@ class KRSnapshotProfile(SnapshotMode,KRThirdNativeProfile):
             with self.assertRaisesRegex(ValueError,"KR_RAW_WINDOW_DML_DENIED"):
                 with self.engine.begin() as c:m.initial(c,claim)
         self.assertEqual(before,self.exact_third_snapshot())
+        def wrong_scope_lock(c,m,phase):
+            writer=m.g.writer
+            c.execute(writer.update().where(m.g._where(writer,{"market":"US","account":m.identity.account_id})).values(term=writer.c.term))
+        with inject_fault(wrong_scope_lock):
+            with self.assertRaisesRegex(ValueError,"KR_RAW_WINDOW_DML_DENIED"):
+                with self.engine.begin() as c:m.initial(c,claim)
+        self.assertEqual(before,self.exact_third_snapshot())
         with inject_fault(self.raw_change):
             with self.assertRaises(ValueError):
                 with self.engine.begin() as c:m.initial(c,claim)

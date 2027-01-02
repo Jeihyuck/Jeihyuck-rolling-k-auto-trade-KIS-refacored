@@ -89,7 +89,9 @@ class RawWindow:
                 compiled=getattr(context,"compiled",None);stmt=getattr(compiled,"statement",None)
                 original_lock=(conn is self.c and conn.dialect.name=="sqlite" and not executemany
                     and getattr(stmt,"is_update",False) is True
+                    and type(getattr(context,"compiled_parameters",None)) is list and len(context.compiled_parameters)==1
                     and any(getattr(stmt,"table",None) is t and stmt.compare(expected,compare_values=True)
+                        and context.compiled_parameters[0]==expected.compile(dialect=conn.dialect).params
                         for t,expected in self.sqlite_locks))
                 if not original_lock:
                     self.mutation_seen=True
