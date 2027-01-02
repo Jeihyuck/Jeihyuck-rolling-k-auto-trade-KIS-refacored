@@ -1,0 +1,100 @@
+# Atomic selected advisory owner guard: exact original default24 PASS, NO-START product
+
+Exact [actual run53283609532](https://github.com/Jeihyuck/Jeihyuck-rolling-k-auto-trade-KIS-refacored/actions/runs/53283609532) at `f4a36a5600b96bcb06f63b59d82de29655094c28`: **24/24 actual named default original PG16 controls PASS/no skip**. Candidate same exact four source blocks6c594 unchanged and no selected guard attachment. 7 original durable inbox,5 KRBridge/3 USBridge,2 KRdriver/1 USdriver,6 original owned native minute controls. Prior exact selected23/23 run53283147272 raw evidence d986b1e5b3f1cdd016f847809515f55006425d8f, no selected rerun. Default legacy old bridge still retires newer advisory as actual residual in selected default-bypass case; no mixed-version, source auth, order authority, deployment or migration. Actual work-bearing two SHARE reads/no empty registry queries, row-only NOWAIT and owner-lost CLAIMED debt retained. Product NO-START due old/direct/urgent and final-order gaps, no operating change.
+
+- 165011738318 exact-default-native-contracts (inbox, test_backpressure_does_not_drop_new_input): success
+  - 2027-01-02T10:19:10.6913333Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:19:12.6616058Z Ran 1 test in 0.097s
+  - 2027-01-02T10:19:12.6616894Z OK
+- 165011738374 exact-default-native-contracts (inbox, test_competing_claim_one_wins_and_payload_conflict): success
+  - 2027-01-02T10:19:14.3543439Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:19:15.8400145Z Ran 1 test in 0.062s
+  - 2027-01-02T10:19:15.8400679Z OK
+- 165011738070 exact-default-native-contracts (inbox, test_corrupted_payload_does_not_claim_or_substitute_price): success
+  - 2027-01-02T10:19:13.6055679Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:19:15.4010600Z Ran 1 test in 0.058s
+  - 2027-01-02T10:19:15.4010992Z OK
+- 165011738378 exact-default-native-contracts (inbox, test_entry_row_lock_does_not_block_protection_pg): success
+  - 2027-01-02T10:20:21.3778777Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:20:22.8872101Z Ran 1 test in 0.077s
+  - 2027-01-02T10:20:22.8872387Z OK
+- 165011738271 exact-default-native-contracts (inbox, test_lane_independence_and_pending_entry_capacity): success
+  - 2027-01-02T10:18:56.7673660Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:18:57.8991826Z Ran 1 test in 0.053s
+  - 2027-01-02T10:18:57.8992036Z OK
+- 165011738444 exact-default-native-contracts (inbox, test_native_kr_volume_evidence_survives_durable_restart_wi...: success
+  - 2027-01-02T10:20:19.6669154Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:20:21.3349658Z Ran 1 test in 0.080s
+  - 2027-01-02T10:20:21.3350068Z OK
+- 165011738328 exact-default-native-contracts (inbox, test_restart_and_old_completion_fenced): success
+  - 2027-01-02T10:19:02.6182239Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:19:03.8672341Z Ran 1 test in 0.060s
+  - 2027-01-02T10:19:03.8672554Z OK
+- 165011738305 exact-default-native-contracts (krbridge, test_disconnect_after_journal_old_generation_retired_no...: success
+  - 2027-01-02T10:19:16.7197231Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:19:19.3744448Z Ran 1 test in 0.366s
+  - 2027-01-02T10:19:19.3745299Z OK
+- 165011738457 exact-default-native-contracts (krbridge, test_kodex_native_add_current_generation_fake_submission): success
+  - 2027-01-02T10:19:08.5131800Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:19:10.6562415Z Ran 1 test in 0.377s
+  - 2027-01-02T10:19:10.6562968Z OK
+- 165011738376 exact-default-native-contracts (krbridge, test_kr_native_stop_disconnect_during_reserve_rolls_back): success
+  - 2027-01-02T10:19:02.4564901Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:19:04.1027580Z Ran 1 test in 0.290s
+  - 2027-01-02T10:19:04.1028024Z OK
+- 165011738263 exact-default-native-contracts (krbridge, test_kr_native_urgent_6pct_stop_survives_overflow_and_s...: success
+  - 2027-01-02T10:19:09.2084048Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:19:11.3156026Z Ran 1 test in 0.381s
+  - 2027-01-02T10:19:11.3156377Z OK
+- 165011738309 exact-default-native-contracts (krbridge, test_non_native_claim_is_returned_not_silently_retired): success
+  - 2027-01-02T10:19:12.4261636Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:19:16.1253170Z Ran 1 test in 1.736s
+  - 2027-01-02T10:19:16.1256426Z OK
+- 165011738458 exact-default-native-contracts (krdriver, test_owned_kr_dedicated_kodex_lane_hold_and_sell_or_add): success
+  - 2027-01-02T10:19:10.2450902Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:19:13.6903900Z Ran 1 test in 1.670s
+  - 2027-01-02T10:19:13.6904284Z OK
+- 165011738519 exact-default-native-contracts (krdriver, test_owned_kr_native_protection_parallel_buy_and_blocke...: success
+  - 2027-01-02T10:20:19.4343693Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:20:22.8813542Z Ran 1 test in 1.670s
+  - 2027-01-02T10:20:22.8814598Z OK
+- 165011738322 exact-default-native-contracts (minute, test_eight_sources_one_blocked_native_protection_and_vali...: success
+  - 2027-01-02T10:19:24.3894623Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:19:26.6688837Z Ran 1 test in 0.695s
+  - 2027-01-02T10:19:26.6689263Z OK
+- 165011738426 exact-default-native-contracts (minute, test_eight_sources_unproved_older_head_remains_visible_an...: success
+  - 2027-01-02T10:20:12.8735163Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:20:15.4980652Z Ran 1 test in 0.768s
+  - 2027-01-02T10:20:15.4981312Z OK
+- 165011738421 exact-default-native-contracts (minute, test_kr_missing_partial_future_correction_remain_unverified): success
+  - 2027-01-02T10:20:14.2239852Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:20:16.6615919Z Ran 1 test in 0.671s
+  - 2027-01-02T10:20:16.6616260Z OK
+- 165011738474 exact-default-native-contracts (minute, test_kr_original_source_owned_entry_and_protection): success
+  - 2027-01-02T10:19:39.1809106Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:19:41.7334518Z Ran 1 test in 0.794s
+  - 2027-01-02T10:19:41.7334849Z OK
+- 165011738451 exact-default-native-contracts (minute, test_us_missing_partial_future_correction_remain_unverified): success
+  - 2027-01-02T10:19:28.7729444Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:19:31.7710351Z Ran 1 test in 1.450s
+  - 2027-01-02T10:19:31.7710574Z OK
+- 165011738349 exact-default-native-contracts (minute, test_us_original_source_owned_entry_and_protection): success
+  - 2027-01-02T10:19:27.3776414Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:19:30.3048420Z Ran 1 test in 1.173s
+  - 2027-01-02T10:19:30.3048807Z OK
+- 165011738394 exact-default-native-contracts (usbridge, test_native_urgent_hard_stop_survives_fifo_overflow_and...: success
+  - 2027-01-02T10:19:12.2906879Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:19:14.5996177Z Ran 1 test in 0.368s
+  - 2027-01-02T10:19:14.5996581Z OK
+- 165011738406 exact-default-native-contracts (usbridge, test_pb1_tqqq_independent_quote_lanes_no_entry_wakeup): success
+  - 2027-01-02T10:19:10.9571887Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:19:12.6106188Z Ran 1 test in 0.269s
+  - 2027-01-02T10:19:12.6106451Z OK
+- 165011738384 exact-default-native-contracts (usbridge, test_us_native_stop_disconnect_during_reserve_rolls_back): success
+  - 2027-01-02T10:18:59.8092372Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:19:01.2609002Z Ran 1 test in 0.238s
+  - 2027-01-02T10:19:01.2609570Z OK
+- 165011738466 exact-default-native-contracts (usdriver, test_owned_native_workers_with_blocked_stage4): success
+  - 2027-01-02T10:20:18.1301257Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:20:22.1667078Z Ran 1 test in 2.028s
+  - 2027-01-02T10:20:22.1667887Z OK
