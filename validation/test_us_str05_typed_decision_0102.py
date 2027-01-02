@@ -206,7 +206,7 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
         binding=json.loads(original_buy.binding_json);self.assertEqual(base,binding["base_payload"])
         with self.engine.begin() as db:
             local_witness=SelectedTerminalBuyLocalWitness.capture(db,self.runtime,enrollment_table=probe.table,buy_identity=ident,
-                receipt_digest=rec,symbol=symbol,verify_historical_buy=verify_historical,snapshot="postbuy-holding",term=1)
+                receipt_digest=rec,symbol=symbol,verify_historical_buy=verify_historical,snapshot="postbuy-holding",term=1,cash_proof=cashproof)
         terminal_observed_at=local_witness.observed_at # actual local verified receipt observation, not exchange fill timestamp
         self.now+=timedelta(minutes=2)
         roster=dict(identity=ident,symbol=symbol,attempt_id="a",client_key="a",receipt_digest=rec,
@@ -314,6 +314,7 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
                 self.assertEqual((peak_cap.digest,current_cap.digest),(data["peak_source"],data["current_source"]))
                 self.assertEqual("ACTUAL_BUY_FILL_NOTIONAL_BEFORE_FEE",data["gross_price_basis"])
                 self.assertFalse(data["source_authenticated"]);self.assertFalse(data["stage_completed"])
+                self.assertEqual(D(".25"),D(data["actual_fixture_buy_fee"]))
             self.assertEqual(prior_state,snapshot())
             # Same source payload but coherent wrong scope, retrospective
             # peak substitution, duplicates/forming/gap native raw rows.
@@ -321,7 +322,9 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
             altered=json.loads(local_witness.seal.body)
             altered["terminal_local_observed_at"]=(terminal_observed_at-timedelta(minutes=1)).isoformat()
             forged_text=dump(altered);forged_seal=TerminalBuyLocalSeal(forged_text,sha256(forged_text.encode()).hexdigest())
-            bad_sources=[dict(current=bad_scope),dict(peak=current_cap),dict(local_seal=forged_seal)]
+            bad_sources=[dict(current=bad_scope),dict(peak=current_cap),dict(local_seal=forged_seal),
+                         dict(local_witness=replace(local_witness,seal=forged_seal),local_seal=forged_seal),
+                         dict(local_witness=replace(local_witness))]
             for raw in ([first_raw,first_raw,current_raw],[first_raw,held_row(self.us,first_start+timedelta(minutes=2),close_px)],
                         [current_raw]):
                 cap=capture_held(self.us,symbol=symbol,now=self.now,rows=raw)
@@ -387,6 +390,6 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
                 first_observed_peak=True,current_completed_native=True,actual_buy_qty=4,actual_buy_cost=str(cost),
                 gross_cost_basis="ACTUAL_BUY_FILL_NOTIONAL_BEFORE_FEE",native_source_observations=2,
                 old_contract_preserved=True,original_tp_priority_checked=True,source_mutation_denied=len(bad_sources),context_priority_denied=len(neg),
-                stale_denied=True,actual_conflict_quarantine_denied=True,coherent_local_observation_time_denied=True,
+                stale_denied=True,actual_conflict_quarantine_denied=True,coherent_local_observation_time_denied=True,cloned_local_witness_denied=True,
                 coherent_orphan_roots_denied=3,all_pg_state_unchanged=True,
                 fake_buy=1,fake_sell=0,actual_orders=0,order_authorized=False,stage_completed=False),sort_keys=True),flush=True)
