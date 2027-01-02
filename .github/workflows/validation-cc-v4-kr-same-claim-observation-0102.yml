@@ -1,7 +1,7 @@
 name: Validation-only exact KR same-claim manual continuation observation
 on:
   push:
-    branches: ["validation-cc-v4-kr-same-claim-observation-0102"]
+    branches: ["validation-cc-v4-kr-same-claim-observation-alias-0102"]
 permissions:
   contents: read
 jobs:
@@ -48,11 +48,11 @@ jobs:
           test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_owned_kr_session_driver.py")" = 57f5151047289609896d56424926cfbb6c2d447a
           test "$(git hash-object validation/test_kr_native_source_debt_baseline_0102.py)" = f29f300f7515867b053755c0ce20e22705e7aa95
           git -C "$RUNNER_TEMP/held" diff --exit-code HEAD -- trader tests migrations
-          test "$(git rev-parse HEAD^)" = 079427c41b1308fe9b72d6f9b7223367946ef3b0
+          test "$(git rev-parse HEAD^)" = e2617643c75409ae9da89d7edffcbc361f0d786c
           git diff --exit-code HEAD^ HEAD -- trader tests migrations scripts
           test "$(git hash-object "$RUNNER_TEMP/held/trader/kis_wrapper.py")" = 3453cdb170ee390b9c2adc4dff08692279080d0d
           test "$(git hash-object validation/test_kr_durable_source_debt_0102.py)" = 893b2bc0325811df423bba4a06eebe4f5c5c2134
-          test "$(git hash-object validation/test_kr_exact_same_claim_observation_0102.py)" = fb6eea59d8bc491e9629bfc22e235ab0840c7168
+          test "$(git hash-object validation/test_kr_exact_same_claim_observation_0102.py)" = cc71800b033e0410c9a682f464d99ad156f28c51
           test "$(git hash-object validation/kr_source_debt_candidate/trader/compact_core_v4/native_minute_source_debt_diagnostic.py)" = 3084d34ed6b3d6c08afe1b7a76bc9f7cae7e022d
           cp validation/kr_source_debt_candidate/trader/compact_core_v4/native_minute_source_debt_diagnostic.py "$RUNNER_TEMP/held/trader/compact_core_v4/native_minute_source_debt_diagnostic.py"
           test "$(git hash-object validation/kr_source_debt_candidate/trader/compact_core_v4/native_minute_overlap_diagnostic.py)" = 3522b4f07495222bc2c145a26bd68145796cce60
