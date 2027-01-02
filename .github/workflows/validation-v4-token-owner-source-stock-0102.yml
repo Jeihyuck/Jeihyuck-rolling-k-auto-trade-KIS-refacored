@@ -1,0 +1,149 @@
+name: Validation-only V4 candidate token owner, actual independent local source and full isolated core stock
+on:
+  push:
+    branches: ["validation-cc-v4-token-owner-source-stock-0102"]
+permissions:
+  contents: read
+jobs:
+  actual-local-source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact independent source old/candidate
+        run: |
+          set -euo pipefail
+          BASE=d232515e7375610fc4e94e9bcbdd788dbb818827
+          test "$(git rev-parse HEAD^)" = 594b8091561a18a65361fb3ec2218dfaf3ab6747
+          git diff --exit-code "$BASE" HEAD -- trader migrations tests scripts
+          test "$(git hash-object validation/token_owner_candidate/kis_us_client.py)" = 5995ec38e6c729df9a4ba6ad0aad9d7727d758a5
+          test "$(git hash-object validation/v4_token_owner_local_namespace.py)" = 2e632710b4a5fe6fb5b5d8eb50d9e313f5131886
+          test "$(git hash-object validation/da_native_orderable_source_proof.py)" = 4132592828557377ee2c3360d38a05962822b360
+          for arm in old fixed; do
+            git worktree add --detach "$RUNNER_TEMP/source-$arm" "$BASE"
+            test "$(git hash-object "$RUNNER_TEMP/source-$arm/trader/us/execution/kis_us_client.py")" = 2f96a8af1f41f228f1e3f24e3e05b5105ab4b438
+            test "$(git hash-object "$RUNNER_TEMP/source-$arm/trader/account_state.py")" = a0e471975294e1638ce0b41633e0e1019f995afb
+            test "$(git hash-object "$RUNNER_TEMP/source-$arm/trader/us/data_provider.py")" = 68a1f97e526a5ca9de9231c76bccbc63b2e18eba
+            mkdir -p "$RUNNER_TEMP/v4-local-token-$arm"
+          done
+          cp validation/token_owner_candidate/kis_us_client.py "$RUNNER_TEMP/source-fixed/trader/us/execution/kis_us_client.py"
+          test "$(git hash-object "$RUNNER_TEMP/source-fixed/trader/us/execution/kis_us_client.py")" = 5995ec38e6c729df9a4ba6ad0aad9d7727d758a5
+          test "$(git -C "$RUNNER_TEMP/source-fixed" diff --name-only HEAD -- trader migrations tests)" = "trader/us/execution/kis_us_client.py"
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1
+          mkdir -p "$RUNNER_TEMP/font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: Actual NEW local source requests/current writer and native token endpoint, no auth
+        run: |
+          set -euo pipefail
+          for arm in old fixed; do
+            if [ "$arm" = old ]; then blob=2f96a8af1f41f228f1e3f24e3e05b5105ab4b438; else blob=5995ec38e6c729df9a4ba6ad0aad9d7727d758a5; fi
+            cd "$RUNNER_TEMP/v4-local-token-$arm"
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$RUNNER_TEMP/source-$arm" MPLCONFIGDIR="$RUNNER_TEMP/font" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice STRATEGY_ENV=practice CANO=00000000 ACNT_PRDT_CD=01 US_BALANCE_EXCHANGES="NASD,NYSE,AMEX" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 RUNNER_TEMP="$RUNNER_TEMP" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" V4_TOKEN_ARM="$arm" TOKEN_SOURCE_ROOT="$RUNNER_TEMP/source-$arm" TOKEN_SOURCE_BLOB="$blob" python - <<'PY' | tee -a "$RUNNER_TEMP/source-token.log"
+          import sys,runpy,os
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          runpy.run_path(os.environ["GITHUB_WORKSPACE"]+"/validation/v4_token_owner_local_namespace.py",run_name="__main__")
+          PY
+          done
+          python - "$RUNNER_TEMP/source-token.log" <<'PY'
+          import json,sys
+          text=open(sys.argv[1]).read()
+          p="V4_LOCAL_BALANCE_TOKEN_NAMESPACE "
+          rows=[json.loads(x.split(p,1)[1]) for x in text.splitlines() if p+"{" in x]
+          assert len(rows)==30 and all(not x["broker_authenticated"] and not x["order_authority"] and x["real_orders"]==0 for x in rows)
+          by={a:{x["case"]:x for x in rows if x["arm"]==a} for a in ("old","fixed")}
+          assert set(by["old"])==set(by["fixed"]) and all(len(v)==15 for v in by.values())
+          for k in by["old"]:
+              a,b=by["old"][k],by["fixed"][k]
+              assert a["fake_gets"]==b["fake_gets"]
+              if k=="different_credential":
+                  assert not a["all_current_dummy_headers_match"] and not a["local_proof_only"] and not a["generic_complete"]
+                  assert b["all_current_dummy_headers_match"] and b["local_proof_only"] and b["generic_complete"]
+              else:
+                  assert a["status"]==b["status"] and a["typed_digest"]==b["typed_digest"] and a["generic_complete"]==b["generic_complete"]
+          assert sum(x["token_issuances"] for x in by["old"].values())==1 and sum(x["token_issuances"] for x in by["fixed"].values())==2
+          assert sum(x["fake_gets"] for x in by["old"].values())==sum(x["fake_gets"] for x in by["fixed"].values())==27
+          assert all(v not in text for v in ("fixture-v4-app-","fixture-v4-secret-","fixture-v4-token-","kis_token_us_practice_v2_"))
+          print("V4_LOCAL_BALANCE_TOKEN_NAMESPACE_SUMMARY "+json.dumps(rows,sort_keys=True))
+          PY
+  full-core-pg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact isolated candidate transport legacy source only
+        run: |
+          set -euo pipefail
+          BASE=d232515e7375610fc4e94e9bcbdd788dbb818827
+          git worktree add --detach "$RUNNER_TEMP/core" "$BASE"
+          test "$(git hash-object "$RUNNER_TEMP/core/tests/compact_core_v4_db/run_isolated.py")" = c61e2056596781dbf21a42ef35a3574355fa4253
+          test "$(git hash-object validation/token_owner_candidate/kis_us_client.py)" = 5995ec38e6c729df9a4ba6ad0aad9d7727d758a5
+          cp validation/token_owner_candidate/kis_us_client.py "$RUNNER_TEMP/core/trader/us/execution/kis_us_client.py"
+          test "$(git hash-object "$RUNNER_TEMP/core/trader/us/execution/kis_us_client.py")" = 5995ec38e6c729df9a4ba6ad0aad9d7727d758a5
+          test "$(git -C "$RUNNER_TEMP/core" diff --name-only HEAD -- trader migrations tests)" = "trader/us/execution/kis_us_client.py"
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11
+      - name: Entire exact current V4 isolated PG core stock, token source not an authenticated consumer
+        run: |
+          cd "$RUNNER_TEMP/core"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 python tests/compact_core_v4_db/run_isolated.py
+  full-core-sqlite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact isolated candidate transport legacy source only
+        run: |
+          set -euo pipefail
+          BASE=d232515e7375610fc4e94e9bcbdd788dbb818827
+          git worktree add --detach "$RUNNER_TEMP/core" "$BASE"
+          test "$(git hash-object "$RUNNER_TEMP/core/tests/compact_core_v4_db/run_isolated.py")" = c61e2056596781dbf21a42ef35a3574355fa4253
+          test "$(git hash-object validation/token_owner_candidate/kis_us_client.py)" = 5995ec38e6c729df9a4ba6ad0aad9d7727d758a5
+          cp validation/token_owner_candidate/kis_us_client.py "$RUNNER_TEMP/core/trader/us/execution/kis_us_client.py"
+          test "$(git -C "$RUNNER_TEMP/core" diff --name-only HEAD -- trader migrations tests)" = "trader/us/execution/kis_us_client.py"
+          python -m pip install SQLAlchemy==2.0.44
+      - name: Entire exact current V4 isolated SQLite core stock
+        run: |
+          cd "$RUNNER_TEMP/core"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" python tests/compact_core_v4_db/run_isolated.py
