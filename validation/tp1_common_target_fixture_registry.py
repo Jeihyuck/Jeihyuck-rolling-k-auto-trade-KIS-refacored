@@ -170,7 +170,7 @@ class FixtureRegistry:
             c.execute(self.enrollments.insert().values(**key,symbol=symbol,contract_sha=contract_sha,body=dump(body),digest=digest(body)))
         return "FIXTURE_ENROLLED_NO_AUTHORITY"
 
-    def _verified_target(self,c,row,key,enrollment):
+    def _verified_target(self,c,row,key,enrollment,*,_us_source=None):
         try:
             body=json.loads(row["body"]);en=self._enrollment(enrollment,key)
             if (en is None or dump(body)!=row["body"] or digest(body)!=row["digest"] or body["key"]!=key
@@ -183,7 +183,11 @@ class FixtureRegistry:
                 body["classification"],body["reason"],body["classifier_evidence"],body["classifier_digest"])
             if not cls.valid(body["holding"]) or cls.classification not in MODES[en["mode"]][1]:return None
             e=self.inbox.events
-            er=c.execute(sa.select(e).where(e.c.identity==body["event_id"])).mappings().one_or_none()
+            if _us_source is not None:
+                from tp1_common_us_read_projection import USNativeReadProjection
+                if type(_us_source) is not USNativeReadProjection:return None
+                er=_us_source.target_event(c,self.targets,key,row,e,body["event_id"])
+            else:er=c.execute(sa.select(e).where(e.c.identity==body["event_id"])).mappings().one_or_none()
             if (er is None or er["digest"]!=body["event_digest"] or er["symbol"]!=body["symbol"]
                     or er["state"] not in ("CLAIMED","NO_ORDER","DONE")):return None
             item=decode(er["payload"],er["digest"]);scope=item.event.scope
