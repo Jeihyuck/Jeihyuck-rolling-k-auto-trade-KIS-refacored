@@ -372,9 +372,14 @@ class IsolatedSettlementInbox:
         from trader.settlement.core import canonical_settlement_key,_evidence_id
         from trader.settlement.schema import applications as app_table,evidence as ev_table
         auth=getattr(self.g,"_us_standard_tp1_fixture",None)
+        cold=getattr(self,"_cold_selected_history_receipt",None)
+        if cold is not None:
+            from us_tp1_cold_history_receipt_0102 import ColdSelectedUSReceiptValidator
+            if type(cold) is not ColdSelectedUSReceiptValidator or cold.bound_inbox is not self or cold.g is not self.g or auth is not None:
+                raise SettlementConflict("US_STANDARD_TP1_THIRD_RECEIPT_PREFIX_UNPROVEN")
         observe_inserts=(identity.market=="US" and identity.strategy_owner=="US_STANDARD"
             and identity.action=="SELL:TAKE_PROFIT_TP1" and (getattr(getattr(auth,"second",None),"partial_mode",False) is True
-                or getattr(auth,"third",None) is not None))
+                or getattr(auth,"third",None) is not None or cold is not None))
         witness_conn=[];insert_writes=[]
         def tracked_prepare(conn):
             witness_conn.append(conn)
@@ -443,10 +448,17 @@ class IsolatedSettlementInbox:
                 from .us_standard_tp1_third_fixture import USStandardTP1ThirdFixture
                 authority=getattr(self.g,"_us_standard_tp1_fixture",None)
                 reason="US_STANDARD_TP1_THIRD_RECEIPT_PREFIX_UNPROVEN" if needs_second==3 else "US_STANDARD_TP1_SECOND_RECEIPT_PREFIX_UNPROVEN"
-                selected=getattr(authority,"third" if needs_second==3 else "second",None)
-                if (type(authority) is not USStandardTP1FixtureRoute
-                        or type(selected) is not (USStandardTP1ThirdFixture if needs_second==3 else USStandardTP1SecondFixture)):
-                    raise SettlementConflict(reason)
+                if cold is not None:
+                    # Explicit receipt-only isolated historical validation; no
+                    # reservation/preIO/gateway route is attached. Exact selected
+                    # third only, same original INSERT1/1+writer transaction.
+                    if needs_second!=3 or authority is not None:raise SettlementConflict(reason)
+                    selected=cold
+                else:
+                    selected=getattr(authority,"third" if needs_second==3 else "second",None)
+                    if (type(authority) is not USStandardTP1FixtureRoute
+                            or type(selected) is not (USStandardTP1ThirdFixture if needs_second==3 else USStandardTP1SecondFixture)):
+                        raise SettlementConflict(reason)
                 base_qty=selected.receipt_base(conn,identity,attempt,receipt,observation,first_insert_witness=exact_first_inserts(conn))
                 if type(base_qty) is not int or base_qty<=0 or needs_second==3 and base_qty!=2:
                     raise SettlementConflict(reason)
