@@ -1,0 +1,105 @@
+name: Validation-only DA exact KR minute receipt v2 paired source observer workload
+on:
+  push:
+    branches: ["validation-da-kr-minute-receipt-v2-observer-pairs-0102"]
+permissions:
+  contents: read
+jobs:
+  isolated-source-pairs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        holds: [5,10,15]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original and detached candidate artifact only
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 2e33e3a4597c178af5c8e6f010c02c13b0943f1d
+          git diff --exit-code 206e2604104f1d5dd9d1e824fb200cf9ad9238f2 HEAD -- trader tests migrations scripts
+          git worktree add --detach "$RUNNER_TEMP/fixed" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git hash-object "$RUNNER_TEMP/fixed/trader/kis_wrapper.py")" = fbfe63b2456f7a2f247a36d0921ed003fd65f42a
+          test "$(git hash-object "$RUNNER_TEMP/fixed/trader/kr/opening_bar_contract.py")" = 2552bb70dec99c203e52a7469bc4f2287254c447
+          test "$(git hash-object validation/kr_minute_receipt_candidate/trader/kr/native_minute_receipt.py)" = b722bcd754dc1021b01e3247538ad7ec3f2be2ee
+          test "$(git hash-object validation/kr_minute_receipt_candidate/trader/kis_wrapper.py)" = ff2e4ab82d09341825e019a8a5ce49bfa5aa7a6c
+          test "$(git hash-object validation/kr_minute_receipt_candidate/trader/kr/opening_bar_contract.py)" = 80a720e826b36d0ef160c989abc8dbc612b4005f
+          cp validation/kr_minute_receipt_candidate/trader/kr/native_minute_receipt.py "$RUNNER_TEMP/fixed/trader/kr/native_minute_receipt.py"
+          cp validation/kr_minute_receipt_candidate/trader/kis_wrapper.py "$RUNNER_TEMP/fixed/trader/kis_wrapper.py"
+          cp validation/kr_minute_receipt_candidate/trader/kr/opening_bar_contract.py "$RUNNER_TEMP/fixed/trader/kr/opening_bar_contract.py"
+          test "$(git -C "$RUNNER_TEMP/fixed" status --short --untracked-files=all -- trader tests migrations | wc -l)" = 3
+          cd "$RUNNER_TEMP/fixed"
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1 pytest
+          mkdir -p "$RUNNER_TEMP/font" "$RUNNER_TEMP/receipt"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+          git worktree add --detach "$RUNNER_TEMP/old" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+      - name: Actual original observer hot/warm source and durable non-authorizing events
+        run: |
+          set -euo pipefail
+          test "$(git hash-object validation/test_kr_minute_receipt_v2_observer_pairs.py)" = da6230ec680d86379b3d5b2ffb85f506526c52dc
+          for pair in {0..11}; do
+            # Two fixed warmups then ten independent balanced AB/BA pairs.
+            if [ "$((pair % 2))" = 0 ]; then arms="old fixed"; else arms="fixed old"; fi
+            for arm in $arms; do
+              cd "$RUNNER_TEMP/$arm"
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" MPLCONFIGDIR="$RUNNER_TEMP/font" GITHUB_ACTIONS=true KIS_HTTP_BLOCK=1 ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice STRATEGY_ENV=practice CANO=00000000 ACNT_PRDT_CD=01 PYTHON_DOTENV_DISABLED=1 KR_SOURCE_ARM="$arm" KR_SOURCE_HOLDS="${{ matrix.holds }}" KR_SOURCE_BASE=206e2604104f1d5dd9d1e824fb200cf9ad9238f2 KR_SOURCE_ROOT="$RUNNER_TEMP/work-$pair-$arm" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" SOURCE_ROOT="$PWD" python - <<'PY' | tee -a "$RUNNER_TEMP/paired-source.log"
+          import os,sys,runpy,hashlib,requests
+          from pathlib import Path
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          requests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError("no real HTTP"))
+          from trader import kis_wrapper as k
+          from trader.kr import opening_bar_contract as p
+          fixed=os.environ["KR_SOURCE_ARM"]=="fixed"
+          pins=[(k,"trader/kis_wrapper.py","ff2e4ab82d09341825e019a8a5ce49bfa5aa7a6c" if fixed else "fbfe63b2456f7a2f247a36d0921ed003fd65f42a"),(p,"trader/kr/opening_bar_contract.py","80a720e826b36d0ef160c989abc8dbc612b4005f" if fixed else "2552bb70dec99c203e52a7469bc4f2287254c447")]
+          if fixed:
+              from trader.kr import native_minute_receipt as m
+              pins.append((m,"trader/kr/native_minute_receipt.py","b722bcd754dc1021b01e3247538ad7ec3f2be2ee"))
+          for mod,path,blob in pins:
+              actual=Path(mod.__file__).resolve();assert actual==Path(os.environ["SOURCE_ROOT"])/path
+              b=actual.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()==blob
+          runpy.run_path(os.environ["GITHUB_WORKSPACE"]+"/validation/test_kr_minute_receipt_v2_observer_pairs.py",run_name="__main__")
+          PY
+            done
+          done
+          python - "$RUNNER_TEMP/paired-source.log" <<'PY'
+          import json,sys,statistics,math
+          rows=[json.loads(x.split(" ",1)[1]) for x in open(sys.argv[1]) if x.startswith("KR_MINUTE_OBSERVER_PAIR ")]
+          assert len(rows)==24
+          grouped={"cold":{"wall":[],"cpu":[]},"warm":{"wall":[],"cpu":[]}}
+          def p95(a):return sorted(a)[math.ceil(.95*len(a))-1]
+          for i in range(12):
+              pair=rows[2*i:2*i+2];by={x["arm"]:x for x in pair}
+              assert set(by)=={"old","fixed"} and [x["arm"] for x in pair]==(["old","fixed"] if i%2==0 else ["fixed","old"])
+              a,b=by["old"],by["fixed"]
+              assert (a["holds"],a["hot"],a["warm_count"])==(b["holds"],b["hot"],b["warm_count"]) and a["hot"]+a["warm_count"]==8
+              for phase in ("cold","warm"):
+                  assert all(a[phase][k]==b[phase][k] for k in ("digest","trace","states")),(i,phase,a[phase],b[phase])
+                  if i>=2:
+                      for k in ("wall","cpu"):grouped[phase][k].append((a[phase][k],b[phase][k]))
+          report={};passed=True
+          for phase,fields in grouped.items():
+              report[phase]={}
+              for k,pairs in fields.items():
+                  a,b=([p[x] for p in pairs] for x in (0,1))
+                  old=[statistics.mean(a),p95(a),max(a)];fixed=[statistics.mean(b),p95(b),max(b)]
+                  gate=[x<=y for x,y in zip(fixed,old)]
+                  passed=passed and all(gate)
+                  report[phase][k]=dict(old=old,fixed=fixed,strict=gate)
+          print("KR_MINUTE_OBSERVER_STRICT "+json.dumps(dict(holds=rows[0]["holds"],pairs=10,warmups=2,report=report,passed=passed),sort_keys=True))
+          assert passed,"strict matched source workload nonregression not proven"
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kr-minute-source-pairs-${{ matrix.holds }}
+          path: ${{ runner.temp }}/paired-source.log
