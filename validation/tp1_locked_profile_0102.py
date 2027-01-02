@@ -36,7 +36,7 @@ def profile_exact_locked_read(connection,call,expected,assert_exact):
             if f.f_code.co_name in wanted:names.append(f.f_code.co_name)
             f=f.f_back
         key=">".join(reversed(names)) or "other"
-        shape=re.sub(r"\\s+"," ",statement).strip()
+        shape=re.sub(r"\s+"," ",statement).strip()
         dig=hashlib.sha256(shape.encode("utf-8")).hexdigest()[:12]
         pending[id(context)]=(perf_counter_ns(),key,dig)
     def after(conn,cursor,statement,parameters,context,executemany):
