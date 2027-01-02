@@ -1,7 +1,7 @@
-name: V4 exact old orderless regression after actual ordinal2 source extension
+name: V4 exact common KR pure fingerprint and actual fixture tuple comparator regression
 on:
   push:
-    branches: [validation-cc-v4-common-kr-actual-third-regression-0102]
+    branches: [validation-cc-v4-common-kr-pure-fingerprint-0102]
     paths: ['.github/workflows/v4-tp1-common-orderless-continuation.yml']
 permissions:
   contents: read
@@ -36,20 +36,25 @@ jobs:
         run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11
       - name: test unchanged exact approved runtime only
         run: |
-          test "$(git rev-parse HEAD^)" = 68f4df557ab14800185842e36e0f2c2834f1aa70
-          test "$(git rev-parse HEAD^^)" = 546baada8ce04c0ba5c2d30d478bb22f35441842
-          test "$(git rev-parse HEAD^^^)" = eff2e86976b37d4a1e997dc20646d334e55a2ace
-          test "$(git rev-parse HEAD^^^^)" = bf73b3bacf497510f6536d3bff66138ad0122678
-          test "$(git rev-parse HEAD^^^^^)" = 32793e00621c5ab230865ff92f1f52708f863148
-          test "$(git rev-parse HEAD^^^^^^)" = 187d48c0236556d9d03b3e64a34190a9a722bde6
-          test "$(git rev-parse HEAD^^^^^^^)" = 077ee4a3dc9fd74546821aaf033b0cf940449591
-          test "$(git rev-parse HEAD^^^^^^^^)" = 9618ba0353a1f76741eef0eb3157bc60aaa473c1
-          test "$(git rev-parse HEAD^^^^^^^^^)" = 8021a910463916bd35ba6f5b033c89bb871786f6
-          test "$(git rev-parse HEAD^^^^^^^^^^)" = a59bbeeb2c5692ae72f4bca5add9496c4291d01a
-          test "$(git rev-parse HEAD^^^^^^^^^^^)" = d232515e7375610fc4e94e9bcbdd788dbb818827
+          test "$(git rev-parse HEAD^)" = 242a722a09a50ee66edb5aad50e22d8227fd8472
+          test "$(git rev-parse HEAD^^)" = 594823dbcaa361f0838b23a26ac31e83456dd486
+          test "$(git rev-parse HEAD^^^)" = 68f4df557ab14800185842e36e0f2c2834f1aa70
+          test "$(git rev-parse HEAD^^^^)" = 546baada8ce04c0ba5c2d30d478bb22f35441842
+          test "$(git rev-parse HEAD^^^^^)" = eff2e86976b37d4a1e997dc20646d334e55a2ace
+          test "$(git rev-parse HEAD^^^^^^)" = bf73b3bacf497510f6536d3bff66138ad0122678
+          test "$(git rev-parse HEAD^^^^^^^)" = 32793e00621c5ab230865ff92f1f52708f863148
+          test "$(git rev-parse HEAD^^^^^^^^)" = 187d48c0236556d9d03b3e64a34190a9a722bde6
+          test "$(git rev-parse HEAD^^^^^^^^^)" = 077ee4a3dc9fd74546821aaf033b0cf940449591
+          test "$(git rev-parse HEAD^^^^^^^^^^)" = 9618ba0353a1f76741eef0eb3157bc60aaa473c1
+          test "$(git rev-parse HEAD^^^^^^^^^^^)" = 8021a910463916bd35ba6f5b033c89bb871786f6
+          test "$(git rev-parse HEAD^^^^^^^^^^^^)" = a59bbeeb2c5692ae72f4bca5add9496c4291d01a
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^)" = d232515e7375610fc4e94e9bcbdd788dbb818827
           test "$(git hash-object tests/compact_core_v4_validation/tp1_common_orderless_continuation.py)" = 1179e4f47aa3bc834d4b4aa6e85eec7fbbcd5d49
           test "$(git hash-object tests/compact_core_v4_validation/test_tp1_common_orderless_continuation.py)" = 65f96c5eb3d0efc8f5e40c81e6686104edf983bf
           test "$(git hash-object tests/compact_core_v4_db/test_tp1_common_original_baseline.py)" = 34b810137e311f6acd35b8eb2a55a0de40333764
+          test "$(git hash-object tests/compact_core_v4_validation/tp1_common_exact_raw_fingerprint.py)" = 97564594310fc90bebdd545daa356a399eba68a9
+          test "$(git hash-object tests/compact_core_v4_validation/tp1_common_verified_kr_fixture_tuple.py)" = 30fc96419f913ca296c491d21a843b104d07234a
+          test "$(git hash-object tests/compact_core_v4_validation/test_tp1_common_exact_raw_fingerprint.py)" = 898b139f9f9d5a3004e12fde7c47a30dd023ba41
           git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 -- trader/ migrations/ scripts/
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/tests/compact_core_v4_validation" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=${{ matrix.pg }} python - <<'PY'
           import os
@@ -64,8 +69,8 @@ jobs:
               if event=="socket.getaddrinfo" and args[0] not in {"127.0.0.1","localhost"}:
                   raise RuntimeError("No external DNS")
           sys.addaudithook(guard)
-          suite=unittest.defaultTestLoader.loadTestsFromNames(["test_tp1_common_orderless_continuation.PureContinuationContractTests","test_tp1_common_orderless_continuation.LegacyNativeCancelBoundary.test_native_tp_partial_then_exact_cancel_preserves_target_but_no_standard_retry"])
-          assert suite.countTestCases()==6
+          suite=unittest.defaultTestLoader.loadTestsFromNames(["test_tp1_common_orderless_continuation.PureContinuationContractTests","test_tp1_common_orderless_continuation.LegacyNativeCancelBoundary.test_native_tp_partial_then_exact_cancel_preserves_target_but_no_standard_retry","test_tp1_common_exact_raw_fingerprint.ExactExtractedRawFingerprintTests"])
+          assert suite.countTestCases()==10
           result=unittest.TextTestRunner(verbosity=2).run(suite)
-          raise SystemExit(0 if result.wasSuccessful() and result.testsRun==6 and not result.skipped else 1)
+          raise SystemExit(0 if result.wasSuccessful() and result.testsRun==10 and not result.skipped else 1)
           PY
