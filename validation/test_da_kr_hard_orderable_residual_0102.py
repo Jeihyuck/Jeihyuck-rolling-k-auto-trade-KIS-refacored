@@ -1,0 +1,137 @@
+"""Validation-only exact current Dual-Agent PB1 hard-exit orderable/semantic baseline.
+Original route, native-shaped local fake KIS book and original reconcile; no
+operating credentials, broker request, claim synthesis or position restamp."""
+from datetime import datetime,timezone,timedelta
+from decimal import Decimal
+from pathlib import Path
+from zoneinfo import ZoneInfo
+import json,os
+import pandas as pd
+import pytest
+import sqlalchemy as sa
+from trader.account_state import get_account_key
+from trader.db.repos import OrdersRepo,PositionsRepo,FillsRepo,LedgerEventsRepo
+from trader.db.schema import schema_for_engine
+from trader.pb1_engine import PB1Engine
+from trader.reconcile_kis import reconcile_today
+from trader.run_context import RunContext
+from trader.window_router import WindowDecision
+from tests.kr.execution_claim_fixtures import create_schema_with_active_test_epoch
+KST=ZoneInfo("Asia/Seoul")
+TARGET="123450";SIBLING="123451"
+class NativeFixtureBook:
+    CANO="12345678";ACNT_PRDT_CD="01"
+    def __init__(self,market_clock):
+        self.clock=market_clock;self.orders=[];self.rows={};self.calls=[]
+    def sell_stock_market(self,code,qty):
+        assert type(qty) is int and qty>0
+        odno=f"{700+len(self.orders)+1:010d}"
+        self.orders.append(dict(code=code,qty=qty,odno=odno,market_at=self.clock.isoformat(),host_at=datetime.now(timezone.utc).isoformat()))
+        return {"rt_cd":"0","msg_cd":"0","msg1":"accepted","output":{"ODNO":odno}}
+    def invalidate_balance_cache(self,**kwargs):pass
+    def set_fill(self,order,cum):
+        stamp=datetime.fromisoformat(order["market_at"]);qty=order["qty"]
+        self.rows[order["odno"]]=dict(pdno=order["code"],sll_buy_dvsn_cd="01",ord_qty=str(qty),tot_ccld_qty=str(cum),
+            tot_ccld_amt=str(cum*94),avg_prvs="94",odno=order["odno"],ord_dt=stamp.strftime("%Y%m%d"),
+            ord_tmd=stamp.strftime("%H%M%S"),ord_stat_cd="FILLED" if cum==qty else "PARTIAL_FILLED",market="J",cncl_yn="N")
+    def inquire_daily_ccld(self,**kwargs):
+        assert kwargs["start_date"]==kwargs["end_date"]==self.clock.strftime("%Y%m%d")
+        self.calls.append(dict(kwargs));return {"rt_cd":"0","output1":[dict(x) for x in self.rows.values()],"output2":[]}
+def config(monkeypatch):
+    monkeypatch.setenv("CANO","12345678");monkeypatch.setenv("ACNT_PRDT_CD","01");monkeypatch.setenv("TRADING_EPOCH_ENFORCE","1")
+    monkeypatch.setattr("trader.pb1_engine.validate_tradeable",lambda *_:(True,"ok"))
+    monkeypatch.setattr("trader.pb1_engine._position_policy_missing_contract",lambda *_:False)
+    monkeypatch.setattr("trader.pb1_engine._resolve_position_horizon",lambda *a,**k:"SWING")
+    monkeypatch.setattr("trader.pb1_engine._resolve_position_book",lambda *a,**k:"SWING_BOOK")
+    monkeypatch.setattr("trader.pb1_engine._horizon_to_exit_family",lambda *a,**k:"SWING_STAGED_EXIT")
+    monkeypatch.setattr("trader.pb1_engine._resolve_swing_staged_exit",lambda *a,**k:dict(exit_ok=False,reason="NO_SWING_EXIT",qty=0,sell_pct=None,update_meta={}))
+    for k,v in dict(KR_MARKET_STATE_OVERLAY_ENABLE="0",PB1_EXIT_ROUTER_ENABLED="1",PB1_SWING_STAGED_EXIT_ENABLED="1",
+        KR_PB1_PAPER_STOP36_ENABLED="1",KR_SWING_BLOCK_SAME_DAY_SOFT_EXIT="0").items():monkeypatch.setenv(k,v)
+def engine(db,kis,clock,rows,window="day"):
+    e=PB1Engine(universe_repo=object(),orders_repo=OrdersRepo(db),fills_repo=FillsRepo(db),positions_repo=PositionsRepo(db),
+        ledger_repo=LedgerEventsRepo(db),kis=kis,window=WindowDecision(name=window,phase="manage"),window_label=window,phase="manage",
+        dry_run=False,intended_live=True,env="practice",run_id="isolated-hard-residual-"+window,order_allowed=True,trading_day=True,
+        now_kst_value=clock,balance_snapshot={"output1":[dict(pdno=s,hldg_qty=str(h),ord_psbl_qty=str(o),pchs_avg_pric="100") for s,h,o in rows],"output2":[{}]},balance_source="api")
+    e._resolve_price_with_fallback=lambda *a,**k:(94.0,"test");return e
+def pos_input(row,holding,orderable):
+    assert int(row["qty"])==holding
+    p=dict(row);p.update(qty=holding,kis_qty=holding,orderable_qty=orderable,avg_buy_price=100.,last_price=94.,holding_source="kis_balance",
+        strategy="pb1_pullback_close",trade_horizon="SWING",entry_style_selected="ENTRY_PULLBACK",exit_policy_family="SWING_STAGED_EXIT",
+        stop_price_at_entry=92.,initial_stop=92.,entry_exit_plan_json=dict(exit_policy_family="SWING_STAGED_EXIT",risk_plan=dict(risk_R=8.,initial_stop=92.)))
+    return p
+def tick(e,p,window="day"):
+    return e._plan_exit_event(p,{"close":94.0,"ma20":78.0,"ma50":70.0},pd.DataFrame(),window)
+def actual_position(db,code):
+    s=schema_for_engine(db)
+    with db.connect() as c:return dict(c.execute(sa.select(s.positions).where(s.positions.c.code==code)).mappings().one())
+def actual_economics(db,code):
+    s=schema_for_engine(db)
+    with db.connect() as c:
+        fs=c.execute(sa.select(s.fills).where(s.fills.c.code==code,s.fills.c.side=="SELL")).mappings().all()
+        return (sum(int(f["qty"]) for f in fs),str(sum((Decimal(str(f["price"]))*int(f["qty"]) for f in fs),Decimal(0))),len(fs))
+def claim(db,cycle):
+    s=schema_for_engine(db)
+    with db.connect() as c:
+        a=c.execute(sa.select(s.execution_claims).where(s.execution_claims.c.lifecycle_id==cycle)).mappings().one()
+        t=c.execute(sa.select(s.execution_attempts).where(s.execution_attempts.c.action_key==a["action_key"])).mappings().all()
+        return dict(key=a["action_key"],target=a["target_qty"],cum=a["cumulative_filled_qty"],remaining=a["remaining_target_qty"],
+            state=a["action_state"],active=a["active_attempt_id"],attempts=[(z["requested_qty"],z["cumulative_filled_qty"],z["attempt_state"],z["authoritative"]) for z in t])
+def settle(db,kis,order,clock,expected_before):
+    ctx=RunContext(run_id=None,env="practice",strategy="pb1_pullback_close",started_at=clock,dry_run=True)
+    previous_qty=actual_economics(db,order["code"])[0]
+    for q in (1,order["qty"]):
+        kis.set_fill(order,q)
+        out=reconcile_today(engine=db,kis=kis,ctx=ctx,trade_date=clock.date())
+        assert out["ok"],out
+        assert int(actual_position(db,order["code"])["qty"])==expected_before-q
+        assert actual_economics(db,order["code"])[0]==previous_qty+q
+        duplicate=actual_economics(db,order["code"])
+        assert reconcile_today(engine=db,kis=kis,ctx=ctx,trade_date=clock.date())["ok"]
+        assert duplicate==actual_economics(db,order["code"])
+def test_actual_da_hard_orderable_residual(monkeypatch,tmp_path):
+    config(monkeypatch)
+    n=int(os.environ["DA_HARD_RESIDUAL_LOAD"])
+    # Same native fake broker market date as actual durable host DB day. Market
+    # clock explicit synthetic regular decision; host submission observed separately.
+    host_start=datetime.now(KST);clock=host_start.replace(hour=13,minute=0,second=0,microsecond=0)
+    url="sqlite:///"+str(tmp_path/"hard-residual.db");db=sa.create_engine(url)
+    create_schema_with_active_test_epoch(db)
+    with db.begin() as c:
+        c.exec_driver_sql("CREATE TABLE kr_infinite_state(strategy_id TEXT, symbol TEXT, cycle_id TEXT, trading_epoch_id TEXT, status TEXT)")
+        c.exec_driver_sql("CREATE TABLE kr_infinite_order_intents(id INTEGER PRIMARY KEY, strategy_id TEXT, symbol TEXT, cycle_id TEXT, side TEXT, broker_order_id TEXT, trade_date DATE, trading_epoch_id TEXT, requested_qty INTEGER, filled_qty INTEGER, status TEXT)")
+    symbols=(TARGET,SIBLING)+tuple(f"{123452+i:06d}" for i in range(n-2))
+    for code in symbols:
+        row,_=PositionsRepo(db).get_or_create_imported_cycle_for_kis_holding(env="practice",strategy="pb1_pullback_close",account_id=get_account_key(env="practice"),
+            sid=1,mode=1,code=code,market="J",qty=10,avg_price=100.)
+        assert row is not None and int(row["qty"])==10
+    kis=NativeFixtureBook(clock);p0=actual_position(db,TARGET);cycle=str(p0["position_cycle_id"])
+    source1=[(s,10,3 if s==TARGET else 10) for s in symbols]
+    e=engine(db,kis,clock,source1);r=tick(e,pos_input(p0,10,3))
+    assert r["decision_reason"]=="EXIT_HARD_STOP" and r.get("submitted")==1,r
+    assert [(x["code"],x["qty"]) for x in kis.orders]==[(TARGET,3)]
+    initial=claim(db,cycle);assert initial["target"]==3 and initial["attempts"][0][0]==3
+    settle(db,kis,kis.orders[0],clock,10)
+    first=claim(db,cycle);assert first["state"]=="SATISFIED" and first["cum"]==3 and first["remaining"]==0,first
+    actual=actual_position(db,TARGET);assert int(actual["qty"])==7 and actual["status"]=="OPEN"
+    assert actual_economics(db,TARGET)[0]==3 and Decimal(actual_economics(db,TARGET)[1])==282
+    db.dispose();db=sa.create_engine(url)
+    assert claim(db,cycle)==first and actual_position(db,TARGET)==actual
+    kis.clock=clock+timedelta(seconds=15);now=kis.clock;source2=[(s,7,7) if s==TARGET else (s,10,10) for s in symbols]
+    statuses=[]
+    for window in ("day","close"):
+        resumed=engine(db,kis,now,source2,window);r=tick(resumed,pos_input(actual_position(db,TARGET),7,7),window)
+        assert r["decision_reason"]=="EXIT_HARD_STOP",r
+        statuses.append(dict(window=window,result=r.get("order_result"),skip=r.get("order_skip_reasons"),submitted=r.get("submitted",0)))
+        if r.get("submitted",0):
+            assert len(kis.orders)==2 and kis.orders[-1]["qty"]==7
+            settle(db,kis,kis.orders[-1],now,7)  # original positive is permitted if actual source allows
+            break
+        assert len(kis.orders)==1 and claim(db,cycle)==first and int(actual_position(db,TARGET)["qty"])==7
+    peer=engine(db,kis,now,source2);r=tick(peer,pos_input(actual_position(db,SIBLING),10,10));assert r["decision_reason"]=="EXIT_HARD_STOP" and r.get("submitted")==1,r
+    assert kis.orders[-1]["code"]==SIBLING and kis.orders[-1]["qty"]==10;settle(db,kis,kis.orders[-1],now,10)
+    assert int(actual_position(db,SIBLING)["qty"])==0 and actual_economics(db,SIBLING)[0]==10
+    print("DA_KR_HARD_RESIDUAL "+json.dumps(dict(holds=n,first=first,remaining=int(actual_position(db,TARGET)["qty"]),
+        outcomes=statuses,fakes=[(x["code"],x["qty"]) for x in kis.orders],target_economics=actual_economics(db,TARGET),
+        sibling_economics=actual_economics(db,SIBLING),native_gets=len(kis.calls),market_clock=clock.isoformat(),host_started=host_start.isoformat(),
+        actual_orders=0,source_auth=False,production=False),sort_keys=True,default=str))
+    db.dispose()
