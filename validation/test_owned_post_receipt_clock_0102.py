@@ -496,13 +496,26 @@ class OwnedClockFixture(OwnedDriverTest):
                 buyfake=FakeTransport("lost_ack")
                 self.assertEqual("FAKE_ACK_LOST",rt.dispatch_buy_fake(permit,buyfake,**checks))
                 self.assertEqual("PERMIT_INVALID_OR_SPENT",rt.dispatch_buy_fake(permit,buyfake,**checks));self.assertEqual(["a"],buyfake.requests)
+                age_wait_heartbeats=0
                 if mode=="age_forward":
-                    # Actual continuous market-domain elapsed, not re-anchor:
-                    # create a source that is newer than prior native watermark
-                    # but older than the five-second executable freshness.
+                    # Exact same natural elapsed age threshold. The retained
+                    # e133 final age-only case physically disconnected on
+                    # socket.recv TimeoutError during this deliberate idle.
+                    # Use only the original native control path to keep the
+                    # same owner alive; never touch target native watermark.
                     deadline=time.monotonic()+12
                     while c.now-old.event.source_at<timedelta(seconds=10):
-                        self.assertLess(time.monotonic(),deadline);time.sleep(.05)
+                        self.assertLess(time.monotonic(),deadline)
+                        heartbeat=json.dumps(dict(header=dict(tr_id="PINGPONG")))
+                        before=len(cap.records);self.send(queues[0],heartbeat)
+                        self.until(lambda:any(r["frame"]==heartbeat for r in cap.records[before:]),seconds=1)
+                        hr=next(r for r in cap.records[before:] if r["frame"]==heartbeat)
+                        self.assertEqual(("HEARTBEAT",None,False),(hr["status"],hr["observed"],hr["trade"]))
+                        self.assertTrue(self.gate.is_current(old_owner));self.assertIs(old_owner,coord.supervisor.owner)
+                        age_wait_heartbeats+=1
+                        time.sleep(.5)
+                    self.assertGreater(age_wait_heartbeats,0)
+                    self.assertEqual(old,self.read_quote(target,fresh=60))
                     self.source_refresh()
                 # Healthy sibling claim admitted before the target physical
                 # read; release inside the actual existing supervisor guard.
@@ -619,7 +632,7 @@ class OwnedClockFixture(OwnedDriverTest):
                 print("OWNED_POST_RECEIPT_CLOCK "+json.dumps(dict(n=n,mode=mode,slot=slot,subscriptions=len(keys),candidate_ready=8,
                     first_status=first["status"],second_status=second["status"] if second else "NOT_ATTEMPTED_AGE_CONTROL",first_captured=first["observed"] is not None,coherent_unsealed_restamp_denied=first["unsealed_would_pass"],typed_fault_denied=first["typed_fault_denied"],
                     same_frame_second=second_frame==cross["frame"],old_preserved=not clean and not aged,raw_serial=raw.serial,second_serial=second["physical"].serial if second else None,
-                    age_forward_published_deny=aged,aged_event_state=aged_state,old_policy_ttl_denied=True,new_current_synthetic_policy=True,ttl_wait_heartbeats=heartbeat_wait_count,
+                    age_forward_published_deny=aged,aged_event_state=aged_state,old_policy_ttl_denied=True,new_current_synthetic_policy=True,ttl_wait_heartbeats=heartbeat_wait_count,age_wait_heartbeats=age_wait_heartbeats,
                     native_source= cross["source"].isoformat(),pre_market=first["preclock"].isoformat(),post_market=domain.at(raw.physical_return).isoformat(),
                     actual_host_before=raw.host_start.isoformat(),actual_host_after=raw.host_return.isoformat(),physical_ms=(raw.physical_return-raw.physical_start)/1e6,
                     receiver_guard_ms=(raw.physical_return-cross["guard_entered"])/1e6,sibling_receipts_admitted_in_guard_before_physical_read=True,
