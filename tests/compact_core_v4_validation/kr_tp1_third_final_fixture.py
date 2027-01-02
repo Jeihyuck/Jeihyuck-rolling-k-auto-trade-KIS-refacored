@@ -1,6 +1,7 @@
 """Isolated KR TP1 third final2 only: same immutable target, prior actual
 two terminal canceled fake legs. No fourth, stage authority or real order.
 """
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass,fields
 from datetime import datetime,timedelta
@@ -13,10 +14,12 @@ from trader.compact_core_v4.kr_pb1_native_proposal import KRProtectionProof,prop
 from trader.compact_core_v4.decision_events import Lane
 from trader.compact_core_v4.decision_payload import encode,event_identity
 from trader.compact_core_v4.holding_ownership import BrokerHolding,OwnershipWitness,verify_holdings
-from trader.settlement.core import SettlementConflict,preview_decision,canonical_settlement_key,_evidence_id
+from trader.settlement.core import SettlementConflict,preview_decision,canonical_settlement_key,_evidence_id,ExactKRCumulativeSellObservation
+from trader.compact_core_v4.kr_sell_native_amount import NativeKRSellBook,raw_rows_digest,native_kr_book_proof
 from trader.settlement.schema import applications,evidence
+from trader.execution_state import SemanticActionIdentity
 from kr_tp1_selective_fake_execution_fixture import need,TypedFixtureSettlement,TypedFixturePreIO
-from kr_tp1_selected_cancel_fixture import ATTEMPT,one
+from kr_tp1_selected_cancel_fixture import ATTEMPT,one,q,cancel_qty
 from kr_tp1_selected_retry_fixture import (SPEC,KRRetryProof,KRSelectedRetryFixture,SelectedRetryReceipt,StageSpec)
 from kr_tp1_second_partial_cancel_fixture import KRSecondPartialCancelFixture,KRSecondPartialProof
 from tp1_common_orderless_continuation import (dump,digest,hash_text,StageTargetRoot,StageAttemptTerminalAudit,
@@ -104,6 +107,30 @@ class SelectedThirdGuard(KRStageGuard):
     """Separate exact ordinal3 guard, no ordinary stage authority."""
 
 class SelectedThirdSettlement(TypedFixtureSettlement):
+    def bind_kr_original_ack(self,**kw):
+        if not self.x.retention_matches("ACK",kw):
+            raise SettlementConflict("FIXTURE_THIRD_ACK_CONTEXT_UNPROVEN")
+        return super().bind_kr_original_ack(**kw)
+
+    def receive(self,**kw):
+        x=self.x
+        try:
+            need(x.retention_matches("RECEIVE",kw) and kw.get("authoritative_fill") is True)
+            book=x.retention.get()[1];obs=kw["observation"];raw=book.rows[-1];i=x.identity
+            need(type(book) is NativeKRSellBook and book==x.books.get(THIRD_SPEC.stage)
+                and list(book.rows[:-1])==x.cutoff.rows and len(book.rows)==7
+                and book.rows_sha256==raw_rows_digest(book.rows) and raw["odno"]==THIRD_SPEC.odno
+                and q(raw,"ord_qty")==q(raw,"tot_ccld_qty")==2 and q(raw,"rmn_qty")==q(raw,"rjct_qty")==cancel_qty(raw)==0)
+            notional=Decimal(raw["tot_ccld_amt"])
+            expected=ExactKRCumulativeSellObservation("practice","KR",i.account_id,i.trading_epoch_id,
+                i.strategy_owner,i.lifecycle_id,THIRD_SPEC.client,i.trade_date,"KRX",THIRD_SPEC.odno,"SELL",2,2,
+                "KIS_ORDER_CUMULATIVE_ACTUAL",raw_rows_digest((raw,)),"KRW",execution_price=notional/2,cumulative_notional=notional)
+            need(type(obs) is ExactKRCumulativeSellObservation and obs==expected
+                and kw.get("_native_kr_book_proof")==native_kr_book_proof(identity=i,symbol=x.symbol,obs=expected,book=book,raw=None))
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError) as exc:
+            raise SettlementConflict("FIXTURE_THIRD_RECEIVE_CONTEXT_UNPROVEN") from exc
+        return super().receive(**kw)
+
     def _kr_pb1_attempt_filled_base(self,c,*,identity,physical,attempt,observation,decision,reservation,custody):
         x=self.x
         try:
@@ -130,6 +157,12 @@ class SelectedThirdReceipt(SelectedRetryReceipt):
     def __init__(self,x):
         super().__init__(x);self.sell=SelectedThirdSettlement(x)
 
+    def bind_sell_ack(self,**kw):
+        with self.x.retain_own("ACK",kw):return super().bind_sell_ack(**kw)
+
+    def receive_sell(self,**kw):
+        with self.x.retain_own("RECEIVE",kw):return super().receive_sell(**kw)
+
 class KRThirdFinalFixture(KRSelectedRetryFixture):
     proof_type=KRThirdFinalProof
     guard_type=SelectedThirdGuard
@@ -153,8 +186,90 @@ class KRThirdFinalFixture(KRSelectedRetryFixture):
         self.explicit=ContextVar("selected_kr_tp1_third_explicit",default=None)
         self.legacy=ContextVar("selected_kr_tp1_third_original_safety",default=None)
         self.atomic_apply=ContextVar("selected_kr_tp1_third_atomic_apply",default=None)
+        self.retention=ContextVar("selected_kr_tp1_third_retention_only",default=None)
+        self.admission=None
         self.closed={};self.acks={};self.books={};self._installed=False
         self.preio=TypedFixturePreIO(self);self.receipts=SelectedThirdReceipt(self);self.manager=self
+
+    def denial_selected(self,i,s):
+        # Canonical action aliasing is used only to enlarge the denial fence;
+        # all positive original native branches still require exact identity.
+        try:
+            return (isinstance(i,SemanticActionIdentity) and (i.action_key==self.identity.action_key
+                or (str(s).strip()==self.symbol and i.market.strip().upper()=="KR"
+                    and i.account_id.strip()==self.identity.account_id and i.strategy_owner.strip().upper()=="PB1"
+                    and i.lifecycle_id.strip()==self.identity.lifecycle_id)))
+        except (ValueError,TypeError,AttributeError):return False
+
+    def reserve(self,*args,**kw):
+        result=super().reserve(*args,**kw)
+        if result.status=="LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED":
+            # Capture what the actual original committed new attempt bound,
+            # only when the full independent prior proof still verifies.
+            # Deliberately in-process fixture retention, not production auth.
+            with self.g.engine.begin() as c:
+                _,_,live,_=self.chain(c,current=False)
+                self.admission=(dump(live["p"]),kr_proof_digest(live["p"]))
+        return result
+
+    def retention_matches(self,mode,kw):
+        ctx=self.retention.get()
+        return (ctx is not None and ctx[0]==mode and kw.get("identity")==self.identity and kw.get("symbol")==self.symbol
+            and kw.get("attempt_id")==THIRD_SPEC.attempt and (mode=="RECEIVE" or kw.get("client_key")==THIRD_SPEC.client)
+            and (mode!="ACK" or kw.get("receipt")==ctx[1]))
+
+    @contextmanager
+    def retain_own(self,mode,kw):
+        try:
+            need(self._installed and self.admission is not None and self.retention.get() is None
+                and kw.get("identity")==self.identity and kw.get("symbol")==self.symbol
+                and kw.get("attempt_id")==THIRD_SPEC.attempt and kw.get("client_key")==THIRD_SPEC.client)
+            if mode=="ACK":
+                raw=kw.get("receipt");need(raw is not None and raw==self.acks.get(THIRD_SPEC.stage))
+            else:
+                need(mode=="RECEIVE" and kw.get("broker_order_no")==THIRD_SPEC.odno)
+                raw=kw.get("book");need(raw is not None and raw==self.books.get(THIRD_SPEC.stage))
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError) as exc:
+            raise SettlementConflict("FIXTURE_THIRD_ORIGINAL_RETENTION_CONTEXT_UNPROVEN") from exc
+        token=self.retention.set((mode,raw))
+        try:yield
+        finally:self.retention.reset(token)
+
+    def active_matrix(self,c,r,t):
+        ctx=self.retention.get()
+        if ctx is None or (t["attempt_state"]=="FILLED" and r["terminal"] is True):
+            return super().active_matrix(c,r,t)
+        a=self.root_action(c);mode=ctx[0]
+        need(r["terminal"] is False and r["filled"]==0 and a["active_attempt_id"]==THIRD_SPEC.attempt)
+        if mode=="ACK":
+            # Original ACK mutates the aggregate. Do not allow it to
+            # overwrite a contradictory known prior claim observation.
+            for attempt,qty in ((ATTEMPT,2),(SPEC.attempt,1)):
+                old=one(c,self.g.attempts,attempt_id=attempt)
+                need(old is not None and old["attempt_state"]=="CANCELLED_PARTIAL_FILL"
+                    and old["authoritative"] is True and old["cumulative_filled_qty"]==qty)
+            need(t["attempt_state"] in ("UNRESOLVED","ACKED"))
+            return super().active_matrix(c,r,t)
+        # Original receipt retention only sets native mode and writes PENDING.
+        # Do not erase a novel late previous fill or require its economic
+        # recovery before authentic own book evidence can be retained.
+        need(mode=="RECEIVE" and t["attempt_state"]=="ACKED" and t["authoritative"] is True
+            and t["cumulative_filled_qty"]==0 and a["action_state"] in ("IN_FLIGHT","UNCERTAIN")
+            and r["native_economics_mode"] in (None,"KR_EXACT_CUMULATIVE_V1"))
+        return a
+
+    def link(self,c,identity,symbol,attempt,*,require_journal):
+        ctx=self.retention.get()
+        if ctx is None:return super().link(c,identity,symbol,attempt,require_journal=require_journal)
+        need(identity==self.identity and symbol==self.symbol and attempt==THIRD_SPEC.attempt and require_journal is True)
+        self.locked(c)
+        live=self.local_retry(c,terminal=THIRD_SPEC.stage in self.closed)
+        p=live["p"]
+        need(self.admission==(dump(p),kr_proof_digest(p)) and live["j"] is not None and self._installed)
+        if live["t"]["attempt_state"]=="FILLED":
+            # Existing terminal same-digest uses the full historical proof.
+            return super().link(c,identity,symbol,attempt,require_journal=True)
+        return live["projected"],live["item"],live["r"],live["j"]
 
     def current(self,item,deadline,custody=None):
         try:

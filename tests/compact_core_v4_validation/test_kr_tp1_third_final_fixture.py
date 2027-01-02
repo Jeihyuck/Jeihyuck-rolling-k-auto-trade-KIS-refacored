@@ -89,6 +89,16 @@ class KRActualThirdFinal(KRActualSecondPartialCancel):
             self.assertEqual("FIXTURE_SELECTED_ORDINAL3_ONLY",self.g.reserve_sell(**direct).status)
             self.assertFalse(self.g.claims.acquire(e.identity,attempt_id=THIRD_SPEC.attempt,requested_qty=2,
                 client_order_key=THIRD_SPEC.client,fresh_validation=True,allow_partial_retry=False).acquired)
+            alias=replace(e.identity,market=" kr ",strategy_owner="pb1",account_id=" "+e.identity.account_id+" ",
+                action=e.identity.action.lower(),lifecycle_id=" "+e.identity.lifecycle_id+" ")
+            self.assertEqual(e.identity.action_key,alias.action_key)
+            for candidate in (alias,replace(e.identity,trade_date=e.identity.trade_date-timedelta(days=1))):
+                self.assertFalse(self.g.claims.acquire(candidate,attempt_id="alias-third",requested_qty=2,
+                    client_order_key="alias-third",fresh_validation=True,allow_partial_retry=False).acquired)
+                with self.engine.begin() as c:
+                    self.assertFalse(self.g.claims.acquire(candidate,attempt_id="alias-third",requested_qty=2,
+                        client_order_key="alias-third",fresh_validation=True,allow_partial_retry=False,_conn=c).acquired)
+                self.assertEqual("FIXTURE_SELECTED_ORDINAL3_ONLY",self.g.reserve_sell(**(direct|{"identity":candidate})).status)
             self.assertEqual("FIXTURE_RETRY_NATIVE_PRIORITY_OR_THRESHOLD:KR_OTHER_NATIVE_PROTECTION_ROUTE_REQUIRED",
                 m.reserve(claim,hp,snapshot,other=True).status)
             raw=json.loads(cutoff.raw_pages_json);raw["pages"][0]["rows"].pop(-1);changed=dump(raw)
@@ -147,10 +157,48 @@ class KRActualThirdFinal(KRActualSecondPartialCancel):
             self.assertEqual("PERMIT_INVALID_OR_SPENT",m.preio.dispatch_selected(permit,self.transport))
             ack,book=self.third_sources(m,2,26);m.acks[THIRD_SPEC.stage]=ack;m.books[THIRD_SPEC.stage]=book
             bound=dict(identity=e.identity,symbol=self.symbol,attempt_id=THIRD_SPEC.attempt,client_key=THIRD_SPEC.client)
+            with self.assertRaisesRegex(SettlementConflict,"FIXTURE_THIRD_ACK_CONTEXT_UNPROVEN"):
+                m.receipts.sell.bind_kr_original_ack(**bound,receipt=ack)
+            # A known contradictory earlier claim before ACK must not be
+            # normalized by original record_observation(ACKED).
+            with self.engine.begin() as c:
+                unres=one(c,self.g.actions,action_key=e.identity.action_key)
+                old2=one(c,self.g.attempts,attempt_id=SPEC.attempt)
+                self.g.claims.record_observation(e.identity,attempt_id=SPEC.attempt,state="PARTIALLY_FILLED",
+                    cumulative_filled_qty=2,authoritative=True,_conn=c)
+            with self.assertRaises(SettlementConflict):m.receipts.bind_sell_ack(**bound,receipt=ack)
+            with self.engine.begin() as c:
+                self.assertIsNone(one(c,self.g.ack_bindings,attempt_id=THIRD_SPEC.attempt))
+                c.execute(self.g.actions.update().where(self.g.actions.c.action_key==e.identity.action_key).values(**dict(unres)))
+                c.execute(self.g.attempts.update().where(self.g.attempts.c.attempt_id==SPEC.attempt).values(**dict(old2)))
+                # A damaged prior raw proof alone cannot erase the genuine
+                # original own ACK with still-exact 2+1 prior claim state.
+                c.execute(side.update().where(side.c.attempt_id==SPEC.attempt).values(digest="e"*64))
             self.assertEqual("ACK_BOUND_NO_DISPATCH",m.receipts.bind_sell_ack(**bound,receipt=ack))
             self.third_state(a_state="IN_FLIGHT",total=3,remaining=2,active=THIRD_SPEC.attempt,t_state="ACKED",fill=0,auth=True)
+            with self.engine.begin() as c:
+                c.execute(side.update().where(side.c.attempt_id==SPEC.attempt).values(**dict(old)))
+                a_before=one(c,self.g.actions,action_key=e.identity.action_key)
+                t_before=one(c,self.g.attempts,attempt_id=SPEC.attempt)
+                self.g.claims.record_observation(e.identity,attempt_id=SPEC.attempt,state="PARTIALLY_FILLED",
+                    cumulative_filled_qty=2,authoritative=True,_conn=c)
+                late_action=one(c,self.g.actions,action_key=e.identity.action_key)
+                late_old=one(c,self.g.attempts,attempt_id=SPEC.attempt)
+            self.assertEqual("UNCERTAIN",late_action["action_state"])
             self.now+=timedelta(seconds=2)
+            with self.assertRaisesRegex(SettlementConflict,"FIXTURE_THIRD_RECEIVE_CONTEXT_UNPROVEN"):
+                m.receipts.sell.receive(identity=e.identity,symbol=self.symbol,attempt_id=THIRD_SPEC.attempt,
+                    observation=None,authoritative_fill=True)
             rr=m.receipts.receive_sell(**bound,broker_order_no=THIRD_SPEC.odno,book=book)
+            # Receipt retention changes no claim aggregate; actual economic
+            # application remains prohibited while the old novel fill exists.
+            with self.assertRaises(SettlementConflict):m.receipts.drain_sell(rr)
+            with self.engine.begin() as c:
+                self.assertEqual(dict(late_action),dict(one(c,self.g.actions,action_key=e.identity.action_key)))
+                self.assertEqual(dict(late_old),dict(one(c,self.g.attempts,attempt_id=SPEC.attempt)))
+                self.assertEqual("PENDING",one(c,self.g.receipts,digest=rr)["state"])
+                c.execute(self.g.actions.update().where(self.g.actions.c.action_key==e.identity.action_key).values(**dict(a_before)))
+                c.execute(self.g.attempts.update().where(self.g.attempts.c.attempt_id==SPEC.attempt).values(**dict(t_before)))
             with self.engine.connect() as c:
                 rec=one(c,self.g.receipts,digest=rr);_,_,obs,_,_=_decode_sell_receipt(rec,rr)
             key=canonical_settlement_key(obs);eid=_evidence_id(obs);before=self.exact_third_snapshot()
@@ -243,13 +291,15 @@ class KRActualThirdFinal(KRActualSecondPartialCancel):
             self.assertEqual("APPLIED",m.receipts.drain_sell(rr))
             self.assertEqual("TARGET_ECONOMICS_REACHED_AUDIT_ONLY",m.read_terminal().status)
             self.assertEqual("FIXTURE_SELECTED_ORDINAL3_ONLY",self.g.reserve_sell(**(direct|dict(attempt_id="fourth",client_order_key="fourth"))).status)
-            self.assertFalse(self.g.claims.acquire(e.identity,attempt_id="fourth",requested_qty=1,
-                client_order_key="fourth",fresh_validation=True,allow_partial_retry=False).acquired)
+            for candidate in (e.identity,alias):
+                self.assertFalse(self.g.claims.acquire(candidate,attempt_id="fourth",requested_qty=1,
+                    client_order_key="fourth",fresh_validation=True,allow_partial_retry=False).acquired)
         self.assertEqual(["a","stop",ATTEMPT,SPEC.attempt,THIRD_SPEC.attempt],self.transport.requests)
         self.assertEqual((3,5,1),(self.count(self.g.actions),self.count(self.g.attempts),reader.call_count))
         print("KR_TP1_THIRD_FINAL2_NATIVE_FIXTURE",json.dumps(dict(first_fill=2,second_fill=1,third_fill=2,frozen_target=5,
             remaining=0,fresh_holding=0,actual_candidate_fake_posts=3,third_native_default0_rollback=True,
             verified_base3=True,atomic_finalizer_rollback=True,duplicate_pending_denied=True,old_chain_required=True,
+            late_old_debt_native_receipt_retained=True,old_claim_conflict_ack_held=True,canonical_alias_denied=True,
             fourth_attempts=0,stage_authorized=False,real_order_authorized=False),sort_keys=True))
 
     def test_actual_third_last_native_account_sql_quote_ttl_fence(self):

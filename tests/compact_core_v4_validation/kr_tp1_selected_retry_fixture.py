@@ -566,6 +566,8 @@ class KRSelectedRetryFixture:
 
     def allow_selected_cancel(self,recovery,kw):return False
 
+    def denial_selected(self,i,s):return self.e.selected(i,s)
+
     @contextmanager
     def installed(self):
         need(not self._installed);self._installed=True
@@ -574,7 +576,7 @@ class KRSelectedRetryFixture:
         old_gateway=g.reserve_sell;old_acquire=g.claims.acquire;old_validator=native_stage.validate_stage_guard;old_arm=rt._sell_fence.arm
         from trader.execution_claims import ExecutionClaim
         from trader.compact_core_v4.cancel_recovery import IsolatedCancelRecovery
-        def selected(i,s):return e.selected(i,s)
+        def selected(i,s):return self.denial_selected(i,s)
         def runtime(claim,**kw):
             if claim.scope!=self.scope or claim.item.event.symbol!=self.symbol:return old_runtime(claim,**kw)
             token=self.legacy.set(claim)
