@@ -1253,7 +1253,7 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
                                     .values(payload=new,proof_digest=sha256(new.encode()).hexdigest()))
                             elif case_name=="FIRST_EVENT":
                                 db.execute(rt._inbox.events.update().where(rt._inbox.events.c.identity==root.first_event_id)
-                                    .values(state="CLAIMED",term=1,token="fixture-after-original-hold"))
+                                    .values(no_order_reason="fixture-after-original-hold"))
                             elif case_name=="PRIOR_ECONOMICS":
                                 db.execute(settlement_evidence.update().where(settlement_evidence.c.client_order_key==p2.client_key).values(execution_qty=1))
                             elif case_name=="POLL_ROSTER":
