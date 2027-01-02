@@ -1170,12 +1170,33 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
                             attempt_id="old-generic-third-denied",client_order_key=proof.client_key+":R3:fixture",qty=1,
                             writer_term=1,custody_snapshot_id=snap2,verified_fresh_custody=True,_account_balance_clock=lambda:self.now)
                     self.assertEqual("SEMANTIC_CLAIM_BLOCKED",old_try.status);self.assertEqual(["fresh_validation_required"],old_reasons)
+                    # Original denial intentionally commits exactly one
+                    # durable claim-conflict audit; preserve this genuine
+                    # original audit, not a fabricated no-change assertion.
+                    after_legacy=full_snapshot()
+                    prior_action=next(x for x in before_third[g.actions.name] if x["action_key"]==sell.action_key)
+                    new_action=next(x for x in after_legacy[g.actions.name] if x["action_key"]==sell.action_key)
+                    self.assertEqual(prior_action["claim_conflicts"]+1,new_action["claim_conflicts"])
+                    self.assertNotEqual(prior_action["updated_at"],new_action["updated_at"])
+                    expected_legacy={k:[dict(x) for x in v] for k,v in before_third.items()}
+                    expected_action=next(x for x in expected_legacy[g.actions.name] if x["action_key"]==sell.action_key)
+                    expected_action.update(claim_conflicts=new_action["claim_conflicts"],updated_at=new_action["updated_at"])
+                    self.assertEqual(expected_legacy,after_legacy)
+                    before_third=after_legacy
                     self.assertEqual("US_STANDARD_TP1_NATIVE_PROOF_REQUIRED",g.reserve_sell(scope=self.us,identity=sell,symbol=symbol,
                         attempt_id="new-generic-third-denied",client_order_key=proof.client_key+":R3:generic",qty=1,writer_term=1,
                         custody_snapshot_id=snap2,verified_fresh_custody=True,_account_balance_clock=lambda:self.now).status)
                     self.assertEqual(before_third,full_snapshot())
                     authority3=USStandardTP1ThirdFixture(route,second_attempt=stage2,second_cancel=native_cancel,mode=MODE3)
                     self.assertTrue(route.configure_third_fixture(authority3))
+                    with self.engine.begin() as db:
+                        marker2_before=dict(one(db,g.us_standard_tp1_second_proofs,dict(attempt_id=stage2)))
+                        db.execute(g.us_standard_tp1_second_proofs.delete().where(g.us_standard_tp1_second_proofs.c.attempt_id==stage2))
+                    missing_prior=full_snapshot()
+                    self.assertEqual("US_STANDARD_TP1_THIRD_TARGET_UNPROVEN",rt.reserve_native_standard_tp1_third(third_claim,**kw3).status)
+                    self.assertEqual(missing_prior,full_snapshot())
+                    with self.engine.begin() as db:db.execute(g.us_standard_tp1_second_proofs.insert().values(**marker2_before))
+                    self.assertEqual(before_third,full_snapshot())
                     self.assertEqual("US_STANDARD_TP1_THIRD_TARGET_UNPROVEN",rt.reserve_native_standard_tp1_third(
                         third_claim,**(kw3|{"custody_snapshot_id":"wrong-third-source"})).status)
                     self.assertEqual(before_third,full_snapshot())
@@ -1391,7 +1412,7 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
                     print("US_TP1_ACTUAL_THIRD_TERMINAL_REMAINDER_ONE",dict(load=n,target=3,first_native=1,second_native=1,third_native=1,
                         confirmed=3,remaining_target=0,fresh_custody=1,sell_notional=str(later+offer_price+third_price),typed_done=True,
                         product_stage_completed=False,order_authorized=False,real_orders=0,fake_sell=3,fourth_order=0,
-                        old_generic_denied=True,missing_marker_preio_receipt_denied=True,prior_cancel_corrupt_denied=True,
+                        old_generic_denied=True,missing_prior_second_marker_denied=True,missing_marker_preio_receipt_denied=True,prior_cancel_corrupt_denied=True,
                         after_callback_first_event_denied=True,app_only_denied=True,late_prior_and_same_third_pending=True,
                         after_claim_rollback=True,duplicate_receipt_unchanged=True,no_tp2_tp3_partial=True,third_cancel_denied=True,
                         app_evidence_replay_denied=True,runner_exit=runner_exit['qty'],hard_stop=hard_one.sell_qty,
