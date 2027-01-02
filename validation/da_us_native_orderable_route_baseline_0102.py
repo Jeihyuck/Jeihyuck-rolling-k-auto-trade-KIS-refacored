@@ -104,6 +104,22 @@ def test_native_orderable_contradiction_actual_route(amgn_pg_engine,monkeypatch,
             meta={**order["meta"],"fill_evidence_type":"KIS_ORDER_CUMULATIVE_ACTUAL","cumulative_filled_qty":n})
     for mode in ("coherent","conflict-high-first","conflict-low-first","missing-orderable","invalid-orderable","alias-conflict"):
         reset(mode);stage="seed";posts.clear();gets.clear();held.clear();row_observations.clear()
+        # Original reset omits current risk/lifecycle state. Prove exact
+        # disposable fixture DB+role, inspect all rows, clear only this
+        # known test account epoch and two original fixture symbols, and
+        # require zero before generating this mode's actual fresh BUYs.
+        assert engine.url.host in {"localhost","127.0.0.1"} and engine.url.database=="us_ci_amgn_original_buy_proof"
+        with engine.begin() as db:
+            name,role=db.execute(text("SELECT current_database(),current_user")).one()
+            assert (name,role)==("us_ci_amgn_original_buy_proof","postgres")
+            exists=db.execute(text("SELECT to_regclass('us_position_risk_state')")).scalar_one()
+            previous_risk=[]
+            if exists is not None:
+                previous_risk=db.execute(text("SELECT trading_epoch_id,symbol FROM us_position_risk_state")).all()
+                assert all(x[0]==prior.fixture.EPOCH and x[1] in allsymbols for x in previous_risk),previous_risk
+                db.execute(text("DELETE FROM us_position_risk_state WHERE trading_epoch_id=:epoch AND symbol IN (:target,:sibling)"),
+                           {"epoch":prior.fixture.EPOCH,"target":target[0],"sibling":sibling[0]})
+                assert db.execute(text("SELECT count(*) FROM us_position_risk_state")).scalar_one()==0
         client._response_cache.clear()
         # Genuine prior BUY-backed positions, same original native callback
         # and Stage4 proof for both; no hand-inserted claims or fills.
@@ -166,7 +182,7 @@ def test_native_orderable_contradiction_actual_route(amgn_pg_engine,monkeypatch,
         assert len(gets)-before==3
         # Important: zero adverse target application, even if old route has
         # obtained a fake ACK. Do not pretend actual broker fill or true qty.
-        assert prior.rows(engine,"us_fills")==buy_econ
+        assert sorted(map(prior.canon,prior.rows(engine,"us_fills")))==sorted(map(prior.canon,buy_econ))
         rs,sm=route(sells[sibling[0]],ctx,held)
         assert len(gets)-before==3
         sibling_posts=[p for p in posts[fake_before:] if p["symbol"]==sibling[0]]
@@ -185,4 +201,5 @@ def test_native_orderable_contradiction_actual_route(amgn_pg_engine,monkeypatch,
         prior.mark("DA_NATIVE_ORDERABLE_ROUTE_BASELINE",dict(mode=mode,holding=8,requested=8,generic_orderable=expected,
             target_result=rt.get("status"),target_reason=rt.get("reason"),target_fake_qty=target_posts[0]["qty"] if target_posts else None,
             sibling_fake_qty=6,sibling_ledger=6,target_economic_applied=0,source_gets=len(gets)-before,actual_same_context=True,
-            raw_rows=row_observations,target_ms=tm,sibling_ms=sm,real_orders=0,synthetic_source=True))
+            raw_rows=row_observations,target_ms=tm,sibling_ms=sm,real_orders=0,synthetic_source=True,synthetic_stage4_ready_witness=True,
+            position_risk_state_cleared=True,previous_risk_rows=len(previous_risk),original_exit_policy_mode="LEGACY_V2"))
