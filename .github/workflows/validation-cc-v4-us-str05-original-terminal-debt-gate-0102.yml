@@ -1,0 +1,124 @@
+name: Validation only actual original partial cancellation and STR05 decision-only debt gate
+on:
+  push:
+    branches: ["validation-cc-v4-us-str05-original-terminal-debt-gate-0102"]
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact source and dependency isolation
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 29933252827bfc7617c3cfd0bc24f960c38bda57
+          git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests migrations scripts
+          test "$(git hash-object trader/compact_core_v4/us_session_runtime.py)" = c24857f22415ee11fbaafdec79bb002fabdb6dd5
+          test "$(git hash-object trader/us/entry_exit_contract.py)" = d84e58e89c664e0176ad42c8dfa7757e8afb7fd7
+          test "$(git hash-object trader/us/market_state_overlay.py)" = 89ce9b24c99506b95db712e4c04f785a87968694
+          test "$(git rev-parse 206e2604104f1d5dd9d1e824fb200cf9ad9238f2:trader/us/market_state_overlay.py)" = 89ce9b24c99506b95db712e4c04f785a87968694
+          test "$(git hash-object validation/test_us_standard_tp1_generic_baseline_0102.py)" = 81c75ad3d1a3a5295897f2f217c542e3ccb41a57
+          test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = ef880405bdcae2e2d039238459074cd029978af9
+          test "$(git hash-object trader/compact_core_v4/decision_reservation_handoff.py)" = d3eec09a685d3b22bf03e6dd334fb5f1c48b9b59
+          test "$(git hash-object trader/compact_core_v4/preio_fence.py)" = c3e823a3049132eea54d71b46b63138cefff76b1
+          test "$(git hash-object trader/compact_core_v4/us_runner_stage_ledger.py)" = bb697c795685f8227babb028feb65e1f9a4d0b29
+          test "$(git hash-object tests/compact_core_v4_db/test_us_runner_quote_refresh.py)" = 6a3b76ac8a9947379ddebfbb75a231db1ef1d1e5
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_lifecycle.py)" = a61a5f48010c98e1485a021ae50fd119c27a7543
+          test "$(git hash-object trader/compact_core_v4/native_bar_adapter.py)" = 93701878f353221d1e130efe897bbe4a8c0a916d
+          test "$(git hash-object trader/compact_core_v4/native_quote_runtime_bridge.py)" = 9ca7209f31a518cf94dd58cb7b9de155ece0d383
+          test "$(git hash-object trader/compact_core_v4/decision_events.py)" = b8f8bffa6acec40ef7a073e54c9951a611df8091
+          test "$(git hash-object trader/compact_core_v4/decision_inputs.py)" = bfcc6703e6aa8912ea28927e426d22e36557e48f
+          test "$(git hash-object trader/compact_core_v4/completed_bars.py)" = 24151aeab4d9db7a9727de079fca877c6113d127
+          test "$(git hash-object trader/compact_core_v4/balance_custody_evidence.py)" = e80df891861a8736694d08839093ad9cbed59114
+          test "$(git hash-object tests/compact_core_v4_db/test_us_pb1_hold_runtime.py)" = a894d748d59611947b7b3eb8bae7c827eff39dc7
+          test "$(git hash-object validation/test_us_str05_original_gate_0102.py)" = 65c0921b2f7249c31fbe342d450700497556dfce
+          test "$(git hash-object trader/execution_claims.py)" = c0f28353f75a197d09d0644d65cb8095f1e8d4a9
+          test "$(git hash-object validation/test_us_str05_original_terminal_partial_0102.py)" = e94b3c5c18158ca9959331e73e1228eb9661cbb7
+          test "$(git hash-object validation/us_tp1_native_cancel_fixture.py)" = fe37d69da8875098feb3cd45f1ab41a6345ff841
+          test "$(git hash-object validation/tp1_common_orderless_continuation.py)" = fe3b50e2c1daf9eb41859af2de0c61838d97efaa
+          test "$(git hash-object trader/compact_core_v4/cancel_recovery.py)" = d5f0d7d640abc44059dcda8e67b95db38994cdd9
+          test "$(git hash-object trader/compact_core_v4/settlement_inbox.py)" = 2d1c356b69d3db2b8f4d31677960a3a642031e8b
+          test "$(git hash-object trader/us/execution/kis_us_client.py)" = 2f96a8af1f41f228f1e3f24e3e05b5105ab4b438
+          test "$(git hash-object trader/us/data_provider.py)" = 68a1f97e526a5ca9de9231c76bccbc63b2e18eba
+          test "$(git hash-object validation/us_str05_debt_gate_0102.py)" = 560ff347048f9adeb4f303e179593ff80c9cbe6f
+          test "$(git hash-object validation/test_us_str05_original_terminal_debt_gate_0102.py)" = 2eca216003e8ae8649f04328a3814b38046edc0f
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1
+          mkdir -p "$RUNNER_TEMP/font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: Actual original TP1 fake partial cancel and read-only STR05 debt gate vs old lower collision; no STR05 transport
+        run: |
+          set -euo pipefail
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/validation" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice STRATEGY_ENV=practice KIS_HTTP_BLOCK=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_TP1_LOAD="${{ matrix.load }}" CANO=00000000 ACNT_PRDT_CD=01 SOURCE_ROOT="$PWD" python - <<'PY' | tee "$RUNNER_TEMP/str05_original_terminal_debt_gate.log"
+          import os,sys,unittest,hashlib,requests,psycopg2
+          from pathlib import Path
+          from contextlib import closing
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:
+                  raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          requests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError("no real HTTP"))
+          with closing(psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")) as db:
+              db.set_session(readonly=True)
+              with db.cursor() as c:
+                  c.execute("SELECT current_database(),current_user,current_setting('server_version_num'),current_setting('transaction_read_only'),to_regclass('public.cc_v4_iso_advisory_reservation')")
+                  name,user,v,ro,prior=c.fetchone()
+                  assert (name,user,ro,prior)==("cc_v4_isolated","postgres","on",None) and v.startswith("16")
+          from trader.compact_core_v4 import us_session_runtime,reservation_gateway,decision_reservation_handoff,preio_fence,us_runner_stage_ledger
+          from trader.us import market_state_overlay,entry_exit_contract
+          for mod,path,blob in (
+              (reservation_gateway,"trader/compact_core_v4/reservation_gateway.py","ef880405bdcae2e2d039238459074cd029978af9"),
+              (decision_reservation_handoff,"trader/compact_core_v4/decision_reservation_handoff.py","d3eec09a685d3b22bf03e6dd334fb5f1c48b9b59"),
+              (preio_fence,"trader/compact_core_v4/preio_fence.py","c3e823a3049132eea54d71b46b63138cefff76b1"),
+              (us_runner_stage_ledger,"trader/compact_core_v4/us_runner_stage_ledger.py","bb697c795685f8227babb028feb65e1f9a4d0b29"),
+              (us_session_runtime,"trader/compact_core_v4/us_session_runtime.py","c24857f22415ee11fbaafdec79bb002fabdb6dd5"),
+              (market_state_overlay,"trader/us/market_state_overlay.py","89ce9b24c99506b95db712e4c04f785a87968694"),
+              (entry_exit_contract,"trader/us/entry_exit_contract.py","d84e58e89c664e0176ad42c8dfa7757e8afb7fd7")):
+              actual=Path(mod.__file__).resolve();assert actual==Path(os.environ["SOURCE_ROOT"])/path
+              b=actual.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()==blob
+          import importlib
+          for modname,path,blob in (("trader.compact_core_v4.native_bar_adapter","trader/compact_core_v4/native_bar_adapter.py","93701878f353221d1e130efe897bbe4a8c0a916d"),("trader.compact_core_v4.native_quote_runtime_bridge","trader/compact_core_v4/native_quote_runtime_bridge.py","9ca7209f31a518cf94dd58cb7b9de155ece0d383"),("trader.compact_core_v4.decision_events","trader/compact_core_v4/decision_events.py","b8f8bffa6acec40ef7a073e54c9951a611df8091"),("trader.compact_core_v4.decision_inputs","trader/compact_core_v4/decision_inputs.py","bfcc6703e6aa8912ea28927e426d22e36557e48f"),("trader.compact_core_v4.completed_bars","trader/compact_core_v4/completed_bars.py","24151aeab4d9db7a9727de079fca877c6113d127"),("trader.compact_core_v4.balance_custody_evidence","trader/compact_core_v4/balance_custody_evidence.py","e80df891861a8736694d08839093ad9cbed59114")):
+              mod=importlib.import_module(modname);actual=Path(mod.__file__).resolve();assert actual==Path(os.environ["SOURCE_ROOT"])/path
+              b=actual.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()==blob
+          for modname,path,blob in (("trader.compact_core_v4.cancel_recovery","trader/compact_core_v4/cancel_recovery.py","d5f0d7d640abc44059dcda8e67b95db38994cdd9"),
+              ("trader.compact_core_v4.settlement_inbox","trader/compact_core_v4/settlement_inbox.py","2d1c356b69d3db2b8f4d31677960a3a642031e8b"),
+              ("trader.us.execution.kis_us_client","trader/us/execution/kis_us_client.py","2f96a8af1f41f228f1e3f24e3e05b5105ab4b438"),
+              ("trader.us.data_provider","trader/us/data_provider.py","68a1f97e526a5ca9de9231c76bccbc63b2e18eba")):
+              mod=importlib.import_module(modname);actual=Path(mod.__file__).resolve();assert actual==Path(os.environ["SOURCE_ROOT"])/path
+              b=actual.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()==blob
+          from test_us_str05_original_terminal_debt_gate_0102 import OriginalSTR05TerminalDebtGate
+          suite=unittest.TestSuite([OriginalSTR05TerminalDebtGate("test_actual_original_partial_cancel_residual_lower_collision")])
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: str05-original-terminal-debt-gate-holdings-${{ matrix.load }}
+          path: ${{ runner.temp }}/str05_original_terminal_debt_gate.log
