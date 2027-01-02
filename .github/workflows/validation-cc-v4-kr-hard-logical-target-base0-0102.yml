@@ -38,12 +38,12 @@ jobs:
         run: |
           set -euo pipefail
           git worktree add --detach "$RUNNER_TEMP/held" 23f069b9394dca2d09f2a7a877154c0269263fd4
-          test "$(git rev-parse HEAD^)" = 395d87bb81ce614d5dbf05543d8ddd51dfec8cfe
+          test "$(git rev-parse HEAD^)" = 85f91a23d2cada31805392338db8a450a1179c6c
           git diff --exit-code HEAD^ HEAD -- trader tests migrations scripts
           test "$(git hash-object validation/test_kr_owner_source_mixed_version_baseline_0102.py)" = 24cfb094689d80d178be2b8717b8b2a1fdcfa85a
           test "$(git hash-object validation/test_kr_hard_active_balance_poll_0102.py)" = 555b1be17fedce5aaa69b6f1acf253df27ba3b04
           test "$(git hash-object validation/test_kr_hard_stop_residual_0102.py)" = d70787015bbd707c19419dcd5a1d1de896ee07eb
-          test "$(git hash-object validation/test_kr_hard_logical_target_base0_0102.py)" = 873415c248c15f08b8a66aabd8d30a32fc9ef630
+          test "$(git hash-object validation/test_kr_hard_logical_target_base0_0102.py)" = 304d2ad4755ba546ab4059668bc36adac0faed90
           test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/preio_fence.py")" = c3e823a3049132eea54d71b46b63138cefff76b1
           test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/reservation_gateway.py")" = 8fd402ba4c5ce3c85e9166af325950f57b8406e8
           test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/custody_refresh.py")" = 49d976af35ea03e782f0eb2c49931e8597cf859f
@@ -88,7 +88,7 @@ jobs:
           test "$(git hash-object validation/kr_hard_logical_target_candidate/trader/compact_core_v4/local_no_send.py)" = 0c300a32b93fcb65cdb31f063f168e338048a535
           cp validation/kr_hard_logical_target_candidate/trader/compact_core_v4/local_no_send.py "$RUNNER_TEMP/held/trader/compact_core_v4/local_no_send.py"
           test ! -e "$RUNNER_TEMP/held/trader/compact_core_v4/native_kr_hard_target_diagnostic.py"
-          test "$(git hash-object validation/kr_hard_logical_target_candidate/trader/compact_core_v4/native_kr_hard_target_diagnostic.py)" = e2843389a7863f4a5f9588d503f0f55db76555ea
+          test "$(git hash-object validation/kr_hard_logical_target_candidate/trader/compact_core_v4/native_kr_hard_target_diagnostic.py)" = 53397c839d89700d91a2dbd34bccb3a3365b8879
           cp validation/kr_hard_logical_target_candidate/trader/compact_core_v4/native_kr_hard_target_diagnostic.py "$RUNNER_TEMP/held/trader/compact_core_v4/native_kr_hard_target_diagnostic.py"
           test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/kr_session_runtime.py")" = bf62860864554fb0a649798f1ee965efab8b5144
           test "$(git hash-object validation/kr_hard_logical_target_candidate/trader/compact_core_v4/kr_session_runtime.py)" = 0776ee5231c8c417d1c97aa24856709acbe601ec
@@ -142,7 +142,7 @@ jobs:
               ("trader/compact_core_v4/settlement_inbox.py","2d1c356b69d3db2b8f4d31677960a3a642031e8b"),
               ("trader/compact_core_v4/decision_reservation_handoff.py","191f5fbf0734d963496197b58de7403c605a1d28"),
               ("trader/compact_core_v4/local_no_send.py","0c300a32b93fcb65cdb31f063f168e338048a535"),
-              ("trader/compact_core_v4/native_kr_hard_target_diagnostic.py","e2843389a7863f4a5f9588d503f0f55db76555ea"),
+              ("trader/compact_core_v4/native_kr_hard_target_diagnostic.py","53397c839d89700d91a2dbd34bccb3a3365b8879"),
           ]:
               mod=importlib.import_module(path[:-3].replace("/", "."));p=Path(mod.__file__).resolve();assert p==Path(os.environ["SOURCE_ROOT"])/path
               b=p.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()==blob
