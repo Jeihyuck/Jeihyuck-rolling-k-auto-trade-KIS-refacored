@@ -174,8 +174,8 @@ class USStandardTP1SecondFixture:
             and refresh["snapshot_id"]!=refresh["previous_snapshot_id"] and _text(refresh["proof_digest"]),
             "exact original native root and BUY cash refresh")
         ev=self._one(c,self.runtime._inbox.events,dict(identity=root.first_event_id))
-        _check(ev is not None and ev["state"]=="DONE" and ev["token"] is None and ev["term"] is None
-            and ev["symbol"]==root.symbol and ev["digest"]==root.first_event_digest,"exact original first target event")
+        _check(ev is not None and ev["state"]=="NO_ORDER" and ev["no_order_reason"]=="US_NATIVE_PROTECTION_HOLD"
+            and ev["token"] is None and ev["term"] is None and ev["symbol"]==root.symbol and ev["digest"]==root.first_event_digest,"exact original first target event")
         item=decode(ev["payload"],ev["digest"])
         _check(event_identity(item)==root.first_event_id and encode(item)[1]==root.first_event_digest
             and item.event.scope==self.runtime._scope and item.event.symbol==root.symbol

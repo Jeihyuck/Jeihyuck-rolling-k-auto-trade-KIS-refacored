@@ -755,7 +755,7 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
                 for table in (g.actions,g.attempts,g.reservations,g.ack_bindings,g.receipts,g.dispatch_journal,
                               g.cancel_proofs,g.us_standard_tp1_proofs,g.us_standard_tp1_second_proofs,g.custody,
                               self.buy.cash,self.buy.reserved,applications,settlement_evidence,rt._sell.outcomes,
-                              rt._buy.outcomes,rt._inbox.events,source_table,reg.targets,reg.native_enrollment,self.buy.cash_refreshes,g.us_runner_quote_refresh):
+                              rt._buy.outcomes,rt._inbox.events,source_table,reg.targets,reg.native_enrollment,self.buy.cash_refreshes,g.us_runner_quote_refresh,g.balance_poll_state):
                     rows=[dict(r) for r in db.execute(sa.select(table)).mappings().all()]
                     result[table.name]=sorted(rows,key=lambda r:repr(tuple(r.values())))
                 return result
@@ -1089,6 +1089,48 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
         self.assertEqual(("DONE_CONFIRMED_AUDIT_ONLY",3,3,0,1,later+2*offer_price,True,False,False),
             (done.status,done.target_qty,done.confirmed_qty,done.remaining_target,done.current_holding,done.sell_notional,
              done.stage_done_diagnostic,done.product_stage_completed,done.order_authorized))
+        self.assertEqual(before_done_audit,full_snapshot())
+        # Read-only completed-stage proof uses actual same-writer source;
+        # deny each coherent or orphaned fixture mutation, then restore all.
+        with self.engine.begin() as db:
+            db.execute(sa.select(g.writer).where(g.writer.c.market=="US",g.writer.c.account==sell.account_id).with_for_update()).one()
+            db.execute(sa.select(g.custody).where(g._where(g.custody,physical)).with_for_update()).one()
+            def completed_now():
+                return completion.read_locked(db,sell,symbol,writer_term=1,snapshot_id=done_snap,clock=lambda:self.now)
+            self.assertEqual(done,completed_now())
+            for audit_case in ("ORPHAN_TARGET","ORPHAN_ENROLLMENT","ORPHAN_BUY_REFRESH","ACTION_OWNER","ACTION_EPOCH",
+                               "ACTIVE_BALANCE_LEASE","EXTRA_COMPLETE_NATIVE_ROW"):
+                savepoint=db.begin_nested()
+                try:
+                    if audit_case=="ORPHAN_TARGET":
+                        orphan=dict(one(db,reg.targets,stagekey));orphan["cycle"]="orphan-target-cycle"
+                        db.execute(reg.targets.insert().values(**orphan))
+                    elif audit_case=="ORPHAN_ENROLLMENT":
+                        orphan=dict(one(db,reg.native_enrollment,{k:v for k,v in stagekey.items() if k!="stage"}))
+                        orphan.update(cycle="orphan-enroll-cycle",attempt_id="orphan-enroll-attempt")
+                        db.execute(reg.native_enrollment.insert().values(**orphan))
+                    elif audit_case=="ORPHAN_BUY_REFRESH":
+                        orphan=dict(one(db,self.buy.cash_refreshes,dict(attempt_id="a")));orphan["attempt_id"]="orphan-refresh-attempt"
+                        db.execute(self.buy.cash_refreshes.insert().values(**orphan))
+                    elif audit_case=="ACTION_OWNER":
+                        db.execute(g.actions.update().where(g.actions.c.action_key==sell.action_key).values(strategy_owner="FOREIGN"))
+                    elif audit_case=="ACTION_EPOCH":
+                        db.execute(g.actions.update().where(g.actions.c.action_key==sell.action_key).values(trading_epoch_id="foreign-epoch"))
+                    elif audit_case=="ACTIVE_BALANCE_LEASE":
+                        db.execute(g.balance_poll_state.update().where(g._where(g.balance_poll_state,dict(market="US",account=sell.account_id)))
+                                   .values(active_token="c"*32,lease_until_ms=10000000000))
+                    elif audit_case=="EXTRA_COMPLETE_NATIVE_ROW":
+                        extra=json.loads(book2.raw_pages_json)
+                        extra["pages"][-1]["response"]["output"].append(raw_order(self.us,symbol="ORPHAN",order_no="99",submitted_at=second_at,
+                              qty=1,filled=1,open_qty=0,price=offer_price,status="FILLED"))
+                        extra["query"]["raw_rows"]+=1;extra["query"]["filtered_rows"]+=1
+                        # Preserve coherent complete raw source shape and SHA;
+                        # only the closed actual native order identity changes.
+                        db.execute(source_table.update().where(source_table.c.attempt==stage2,source_table.c.kind=="SECOND_BOOK")
+                                   .values(body=dump(extra),digest=dg(extra)))
+                    self.assertEqual("TYPED_STAGE_COMPLETION_UNPROVEN",completed_now().status,audit_case)
+                finally:savepoint.rollback()
+                self.assertEqual(done,completed_now(),audit_case)
         self.assertEqual(before_done_audit,full_snapshot())
         # Actual original downstream policy and candidate STR05 read-only
         # collision. Stage done diagnostic is NOT written to a product row.

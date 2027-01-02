@@ -110,8 +110,11 @@ class USCompletionFixture:
             and enroll["attempt_id"]==buy.attempt_id and enroll["contract_sha"]==root.candidate_sha
             and refresh["market"]=="US" and refresh["account"]==i.account_id and bool(refresh["proof_digest"])
             and refresh["snapshot_id"]!=refresh["previous_snapshot_id"]
-            and event["state"]=="DONE" and event["token"] is None and event["term"] is None
-            and event["symbol"]==root.symbol and event["digest"]==root.first_event_digest,"exact original root+first target event")
+            and event["state"]=="NO_ORDER" and event["no_order_reason"]=="US_NATIVE_PROTECTION_HOLD"
+            and event["token"] is None and event["term"] is None and event["symbol"]==root.symbol and event["digest"]==root.first_event_digest,"exact original root+first target event")
+        for table,row in ((self.reg.targets,target),(self.reg.native_enrollment,enroll),(rt._cash_gate.cash_refreshes,refresh)):
+            rows=[dict(x) for x in c.execute(sa.select(table).limit(2)).mappings().all()]
+            require(rows==[dict(row)],"closed original typed root/cash inventory "+table.name)
         item=decode(event["payload"],event["digest"])
         require(event_identity(item)==root.first_event_id and encode(item)[1]==root.first_event_digest
             and item.event.scope==rt._scope and item.event.symbol==root.symbol and item.event.observed_at==root.first_event_observed_at
@@ -131,7 +134,13 @@ class USCompletionFixture:
         rows=[self._one(c,tab,k) for tab in cols]
         return LinkedAttempt(dict(a),dict(t),*(None if r is None else dict(r) for r in rows))
 
-    def _full(self,c,root,proof,linked,*,ordinal,prior=None):
+    def _action_exact(self,row,identity):
+        return row is not None and all(row[k]==v for k,v in dict(action_key=identity.action_key,env=identity.env,
+            market=identity.market,account_id=identity.account_id,trading_epoch_id=identity.trading_epoch_id,
+            strategy_owner=identity.strategy_owner,lifecycle_id=identity.lifecycle_id,action=identity.action,
+            action_instance=identity.action_instance,trade_date=identity.trade_date).items())
+
+    def _full(self,c,root,buy,proof,linked,*,ordinal,prior=None):
         g=self.g;rt=self.rt;i=root.identity;aid=linked.attempt_id;d=json.loads(proof.body)
         require(proof.valid() and proof.identity==i and proof.symbol==root.symbol and proof.attempt_id==aid
             and d["target_digest"]==root.target_digest and d["original_buy_enrollment"]==root.original_buy_enrollment
@@ -143,7 +152,9 @@ class USCompletionFixture:
             "actual exact first/ordinal2 proof kind, target and source")
         r=linked.sell_reservation;t=linked.attempt;k=linked.ack;j=linked.journal;o=linked.sell_outcome
         phys=dict(market="US",account=i.account_id,symbol=root.symbol)
-        require(all(x is not None for x in (r,k,j,o)) and linked.cash_reservation is None and linked.buy_outcome is None
+        require(all(x is not None for x in (r,k,j,o)) and self._action_exact(linked.action,i)
+            and t["attempt_id"]==r["attempt_id"]==k["attempt_id"]==o["attempt_id"]==j["attempt_id"]==aid
+            and linked.cash_reservation is None and linked.buy_outcome is None
             and all(r[z]==k[z]==v for z,v in phys.items()) and t["attempt_no"]==ordinal and t["attempt_state"]=="FILLED"
             and t["authoritative"] is True and t["requested_qty"]==t["cumulative_filled_qty"]==r["requested"]==r["filled"]==proof.qty
             and r["terminal"] is True and r["action_key"]==t["action_key"]==o["action_key"]==j["action_key"]==i.action_key
@@ -155,7 +166,8 @@ class USCompletionFixture:
             and o["native_quote_deadline"]==proof.deadline.isoformat() and o["native_quote_deadline_digest"]==NativeQuoteGenerationFence.deadline_digest(
                     proof.event_id,proof.event_digest,i.action_key,aid,proof.deadline.isoformat()),"exact terminal full attempt/ACK/outcome")
         ev=self._one(c,rt._inbox.events,dict(identity=proof.event_id));item=decode(ev["payload"],ev["digest"])
-        require(ev["state"]=="DONE" and ev["digest"]==proof.event_digest and encode(item)[1]==proof.event_digest
+        require(ev["state"]=="DONE" and ev["token"] is None and ev["term"] is None and ev["digest"]==proof.event_digest
+            and event_identity(item)==proof.event_id and encode(item)[1]==proof.event_digest
             and item.event.scope==proof.scope and item.event.symbol==root.symbol and item.event.kind is EventKind.QUOTE
             and item.event.clock_source is ClockSource.NATIVE_EXCHANGE and item.lane is Lane.PB1_PROTECTION,
             "actual native linked quote")
@@ -171,6 +183,26 @@ class USCompletionFixture:
         book=FakeBook(proof.scope,datetime.fromisoformat(data["observed_at"]),raw["body"],raw["digest"],data["query"]["query_id"],
               len(data["pages"]),tuple(normalize_us_order_status_row(r) for r in rows))
         parsed=verify_book(book);matches=[] if parsed is None else [x for x in parsed if x["canonical_order_no"]==normalize_us_order_no(obs.broker_order_no)]
+        buy_ack=self._one(c,g.ack_bindings,dict(attempt_id=buy.attempt_id))
+        buy_receipt=self._one(c,g.receipts,dict(digest=buy.terminal_receipt_digest))
+        require(buy_ack is not None and buy_receipt is not None and buy_receipt["state"]=="APPLIED","exact terminal original BUY raw identity")
+        buy_number=normalize_us_order_no(buy_ack["broker_order_no"])
+        expected_ids={buy_number,normalize_us_order_no(obs.broker_order_no)}
+        if prior is not None:expected_ids|={normalize_us_order_no(prior.broker_order_no),normalize_us_order_no(prior.cancel.cancel_order_no)}
+        require(parsed is not None and len(parsed)==len(expected_ids)
+            and {x["canonical_order_no"] for x in parsed}==expected_ids,"closed complete source identities")
+        buyrows=[x for x in parsed if x["canonical_order_no"]==buy_number];require(len(buyrows)==1,"one native original BUY row")
+        braw=buyrows[0];bobs=buy_receipt["body"]["observation"];buy_at=datetime.fromisoformat(braw["submitted_at_utc"])
+        require(braw["normalization_result"]=="normalized" and braw["broker_operation"]=="ORDER" and braw["side"]=="BUY"
+            and braw["symbol"]==root.symbol and braw["exchange"]==buy_ack["exchange"]=="NASD" and braw["status"]=="FILLED"
+            and braw["requested_qty_present"] is True and braw["filled_qty_present"] is True and braw["broker_open_qty_present"] is True
+            and (braw["requested_qty"],braw["filled_qty"],braw["broker_open_qty"])==(buy.quantity,buy.quantity,0)
+            and bobs["requested_qty"]==bobs["cumulative_qty"]==buy.quantity and bobs["broker_order_no"]==buy_ack["broker_order_no"]
+            and Decimal(braw["raw"]["ft_ccld_unpr3"])*buy.quantity==Decimal(bobs["execution_price"])*buy.quantity==buy.notional
+            and braw["us_trade_date"]==i.trade_date.isoformat() and
+            braw["order_timestamp_source"]=="KIS_INQUIRE_CCNL_ORD_DT_ORD_TMD"
+            and buy_at<root.first_event_observed_at,
+            "exact fake native BUY economics and explicit source clock, not authenticated execution clock")
         require(len(matches)==1,"one actual full source row");at=datetime.fromisoformat(matches[0]["submitted_at_utc"])
         src=exact_original(book,symbol=root.symbol,broker_order_no=obs.broker_order_no,requested=proof.qty,
              filled=proof.qty,open_qty=0,price=obs.execution_price,submitted_at=at,status="FILLED")
@@ -191,6 +223,7 @@ class USCompletionFixture:
     def _inventory(self,c,root,buy,legs,proof_rows):
         g=self.g;rt=self.rt;i=root.identity
         links=(self._linked(c,buy.attempt_id,buy.identity.action_key),)+tuple(self._linked(c,l.attempt_id,i.action_key) for l in legs)
+        require(self._action_exact(links[0].action,buy.identity) and all(self._action_exact(x.action,i) for x in links[1:]),"exact economic action scope")
         tables=(g.actions,g.attempts,rt._cash_gate.reserved,g.reservations,g.ack_bindings,g.dispatch_journal,rt._buy.outcomes,rt._sell.outcomes)
         field_names=("action","attempt","cash_reservation","sell_reservation","ack","journal","buy_outcome","sell_outcome")
         snapshots=[]
@@ -235,15 +268,20 @@ class USCompletionFixture:
         g=self.g;i=root.identity;key=dict(market="US",account=i.account_id);phys=dict(**key,symbol=root.symbol)
         w=g._locked(c,g.writer,key,"term");inv=g._locked(c,g.custody,phys,"holding")
         require(w is not None and w["epoch"]==i.trading_epoch_id and w["term"]==term and inv is not None
-             and inv["snapshot_id"]==snapshot and (inv["holding"],inv["orderable"])==(holding,holding)
+             and type(snapshot) is str and snapshot.startswith("account-balance-") and inv["snapshot_id"]==snapshot and (inv["holding"],inv["orderable"])==(holding,holding)
              and inv["uncertain"] is False,"fresh exact residual custody")
         owned=c.execute(sa.select(g.binding.c.owner,g.binding.c.lifecycle).where(g._where(g.binding,dict(**phys,epoch=i.trading_epoch_id))).limit(2)).all()
         require(owned==[("US_STANDARD",i.lifecycle_id)],"exact old cycle custody binding")
         p=self._one(c,g.balance_poll_state,key);source=inv["account_source_proof"]
         require(p is not None and source is not None and p["failures"]==0 and p["next_ms"]==0 and p["active_token"] is None
-            and p["verified_roster"] is not None,"complete original account source")
+            and p["lease_until_ms"] is None and p["verified_roster"] is not None
+            and all(source[k]==v for k,v in dict(snapshot=snapshot,market="US",account=i.account_id,symbol=root.symbol,owner="US_STANDARD",
+                lifecycle=i.lifecycle_id,epoch=i.trading_epoch_id,date=i.trade_date.isoformat(),term=term,revision=inv["revision"],
+                holding=holding,orderable=holding).items()),"complete original account source")
         roster=p["verified_roster"];rows=tuple(CustodyRow(*r) for r in roster["rows"])
-        require(balance_rows_digest(rows)==roster["rows_sha256"]==source["rows_sha256"] and
+        require(len({row.symbol for row in rows})==len(rows) and all(type(row.symbol) is str and bool(row.symbol)
+            and type(row.holding) is int and type(row.orderable) is int and 0<=row.orderable<=row.holding for row in rows)
+            and balance_rows_digest(rows)==roster["rows_sha256"]==source["rows_sha256"] and
             [row for row in rows if row.symbol==root.symbol]==[CustodyRow(root.symbol,holding,holding)],
             "explicit residual or explicit zero, never missing-as-zero")
         observed=datetime.fromisoformat(roster["observed"]);now=clock()
@@ -253,69 +291,73 @@ class USCompletionFixture:
             and account_balance_current(inv,self.rt._scope,i,term,clock),"actual fresh complete account source after terminal fill")
         return src,digest(_primitive([dict(w),dict(inv),dict(p)]))
     def read(self,identity,symbol,*,writer_term,snapshot_id,clock):
+        with self.g.engine.begin() as c:
+            return self.read_locked(c,identity,symbol,writer_term=writer_term,snapshot_id=snapshot_id,clock=clock)
+
+    def read_locked(self,c,identity,symbol,*,writer_term,snapshot_id,clock):
         fail=lambda reason: CompletionAudit(reason)
         try:
             g=self.g;rt=self.rt
+            require(c.engine is g.engine and c.in_transaction(),"same original connection/writer")
             if identity!=tp1_identity(rt._scope,identity.lifecycle_id) or symbol=="TQQQ":return fail("COMPLETION_IDENTITY_UNPROVEN")
-            with g.engine.begin() as c:
-                key=dict(market="US",account=identity.account_id);phys=dict(**key,symbol=symbol)
-                w=g._locked(c,g.writer,key,"term");inv=g._locked(c,g.custody,phys,"holding")
-                require(w is not None and w["epoch"]==identity.trading_epoch_id and w["term"]==writer_term and inv is not None,
-                        "same original writer/custody lock")
-                if c.execute(sa.select(g.receipts.c.digest).where(g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).first():
-                    return fail("WAIT_UNRESOLVED_NATIVE_EVIDENCE")
-                root,buy=self.root(c,identity,symbol)
-                anchor=self._anchor(c,root,buy)
-                a=self._one(c,g.actions,dict(action_key=identity.action_key))
-                require(a is not None and a["target_qty"]==root.target_qty,"actual stage action")
-                if (a["action_state"],a["cumulative_filled_qty"],a["remaining_target_qty"],a["active_attempt_id"])!=("SATISFIED",root.target_qty,0,None):
-                    return fail("STAGE_ECONOMICS_NOT_FULLY_CONFIRMED")
-                first=c.execute(sa.select(g.us_standard_tp1_proofs).limit(2)).mappings().all()
-                second=c.execute(sa.select(g.us_standard_tp1_second_proofs).limit(2)).mappings().all()
-                require(len(first)==1 and len(second)<=1,"exact original stage proof inventory")
-                f=first[0];fd=json.loads(f["payload"])
-                fp=USStandardTP1Proof(rt._scope,identity,fd["event_id"],fd["event_digest"],f["attempt_id"],fd["client_key"],fd["qty"],f["payload"],f["proof_digest"])
-                require(fp.valid() and fp.symbol==symbol and f["market"]=="US" and f["account"]==identity.account_id and f["cycle"]==identity.lifecycle_id
-                        and f["stage"]=="TP1","actual first canonical typed proof")
-                if second:
-                    route=g._us_standard_tp1_fixture
-                    require(type(route) is USStandardTP1FixtureRoute and type(route.second) is USStandardTP1SecondFixture,"explicit original ordinal2 fixture")
-                    p2=route.second.stored(c,identity,second[0]["attempt_id"])
-                    rr,bb,leg1=route.second._prefix(c,p2)
-                    require((rr,bb)==(root,buy) and leg1.attempt_id==fp.attempt_id and leg1.stage_proof_digest==fp.digest,
-                            "exact original retained cancelled first leg")
-                    leg2=self._full(c,root,p2,self._linked(c,p2.attempt_id,identity.action_key),ordinal=2,prior=leg1)
-                    require(a["filled_qty_before_attempt"]==leg1.filled_qty,"actual ordinal2 stage base")
-                    legs=(leg1,leg2);expected_sources={(leg1.attempt_id,"PARTIAL_BOOK"),(leg1.attempt_id,"CANCEL_SOURCE"),(leg2.attempt_id,"SECOND_BOOK")}
-                else:
-                    leg1=self._full(c,root,fp,self._linked(c,fp.attempt_id,identity.action_key),ordinal=1)
-                    require(a["filled_qty_before_attempt"]==0,"exact first stage base")
-                    legs=(leg1,);expected_sources={(leg1.attempt_id,"FIRST_FULL_BOOK")}
-                require(sum(l.filled_qty for l in legs)==root.target_qty and len({l.client_key for l in legs})==len(legs),"stage-wide exact terminal conservation")
-                raw=[dict(x) for x in c.execute(sa.select(self.source).limit(len(expected_sources)+1)).mappings().all()]
-                require(len(raw)==len(expected_sources) and {(z["attempt"],z["kind"]) for z in raw}==expected_sources
-                        and all(hash_text(x["body"])==x["digest"] for x in raw),"closed actual full native source rows")
-                proof_rows=tuple(dict(x) for x in first+second)
-                econ=self._inventory(c,root,buy,legs,proof_rows)
-                holding=root.initial_holding-root.target_qty;total=sum(l.cumulative_notional for l in legs)
-                src,source_fingerprint=self._source_current(c,root,holding,writer_term,legs[-1].terminal_observed_at,clock,snapshot_id)
-                # Final exact read-only revalidation; do not infer an active
-                # stage permission or perform stage DML from this audit.
-                require(self.root(c,identity,symbol)==(root,buy) and self._anchor(c,root,buy)==anchor,"retained original root final")
-                latest_proofs=tuple(dict(x) for t in (g.us_standard_tp1_proofs,g.us_standard_tp1_second_proofs)
-                       for x in c.execute(sa.select(t).limit(3)).mappings().all())
-                latest_raw=[dict(x) for x in c.execute(sa.select(self.source).limit(len(expected_sources)+1)).mappings().all()]
-                require(digest(_primitive(latest_proofs))==digest(_primitive(proof_rows))
-                    and digest(_primitive(sorted(latest_raw,key=dump)))==digest(_primitive(sorted(raw,key=dump))),
-                    "exact actual proof and raw source inventory final")
-                require(self._inventory(c,root,buy,legs,latest_proofs)==econ
-                    and self._source_current(c,root,holding,writer_term,legs[-1].terminal_observed_at,clock,snapshot_id)==(src,source_fingerprint),
-                    "exact final stage and residual source")
-                proof_digest=digest(dict(kind="US_TYPED_STAGE_DONE_AUDIT_ONLY",target=root.target_digest,candidate=root.candidate_sha,
-                     original_buy=root.original_buy_receipt,receipt_digests=[l.receipt_digest for l in legs],
-                     local_economics=econ,native_source_rows=digest(_primitive(raw)),account=src,holding=holding,quantity=root.target_qty,
-                     amount=str(total),typed_actual_proof_kinds=[l.proof_kind for l in legs]))
-                return CompletionAudit("DONE_CONFIRMED_AUDIT_ONLY",root.target_qty,root.target_qty,0,holding,total,
-                                       root.candidate_sha,root.target_digest,proof_digest,True)
+            key=dict(market="US",account=identity.account_id);phys=dict(**key,symbol=symbol)
+            w=g._locked(c,g.writer,key,"term");inv=g._locked(c,g.custody,phys,"holding")
+            require(w is not None and w["epoch"]==identity.trading_epoch_id and w["term"]==writer_term and inv is not None,
+                    "same original writer/custody lock")
+            if c.execute(sa.select(g.receipts.c.digest).where(g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).first():
+                return fail("WAIT_UNRESOLVED_NATIVE_EVIDENCE")
+            root,buy=self.root(c,identity,symbol)
+            anchor=self._anchor(c,root,buy)
+            a=self._one(c,g.actions,dict(action_key=identity.action_key))
+            require(self._action_exact(a,identity) and a["target_qty"]==root.target_qty,"actual stage action identity")
+            if (a["action_state"],a["cumulative_filled_qty"],a["remaining_target_qty"],a["active_attempt_id"])!=("SATISFIED",root.target_qty,0,None):
+                return fail("STAGE_ECONOMICS_NOT_FULLY_CONFIRMED")
+            first=c.execute(sa.select(g.us_standard_tp1_proofs).limit(2)).mappings().all()
+            second=c.execute(sa.select(g.us_standard_tp1_second_proofs).limit(2)).mappings().all()
+            require(len(first)==1 and len(second)<=1,"exact original stage proof inventory")
+            f=first[0];fd=json.loads(f["payload"])
+            fp=USStandardTP1Proof(rt._scope,identity,fd["event_id"],fd["event_digest"],f["attempt_id"],fd["client_key"],fd["qty"],f["payload"],f["proof_digest"])
+            require(fp.valid() and fp.symbol==symbol and f["market"]=="US" and f["account"]==identity.account_id and f["cycle"]==identity.lifecycle_id
+                    and f["stage"]=="TP1","actual first canonical typed proof")
+            if second:
+                route=g._us_standard_tp1_fixture
+                require(type(route) is USStandardTP1FixtureRoute and type(route.second) is USStandardTP1SecondFixture,"explicit original ordinal2 fixture")
+                p2=route.second.stored(c,identity,second[0]["attempt_id"])
+                rr,bb,leg1=route.second._prefix(c,p2)
+                require((rr,bb)==(root,buy) and leg1.attempt_id==fp.attempt_id and leg1.stage_proof_digest==fp.digest,
+                        "exact original retained cancelled first leg")
+                leg2=self._full(c,root,buy,p2,self._linked(c,p2.attempt_id,identity.action_key),ordinal=2,prior=leg1)
+                require(a["filled_qty_before_attempt"]==leg1.filled_qty,"actual ordinal2 stage base")
+                legs=(leg1,leg2);expected_sources={(leg1.attempt_id,"PARTIAL_BOOK"),(leg1.attempt_id,"CANCEL_SOURCE"),(leg2.attempt_id,"SECOND_BOOK")}
+            else:
+                leg1=self._full(c,root,buy,fp,self._linked(c,fp.attempt_id,identity.action_key),ordinal=1)
+                require(a["filled_qty_before_attempt"]==0,"exact first stage base")
+                legs=(leg1,);expected_sources={(leg1.attempt_id,"FIRST_FULL_BOOK")}
+            require(sum(l.filled_qty for l in legs)==root.target_qty and len({l.client_key for l in legs})==len(legs),"stage-wide exact terminal conservation")
+            raw=[dict(x) for x in c.execute(sa.select(self.source).limit(len(expected_sources)+1)).mappings().all()]
+            require(len(raw)==len(expected_sources) and {(z["attempt"],z["kind"]) for z in raw}==expected_sources
+                    and all(hash_text(x["body"])==x["digest"] for x in raw),"closed actual full native source rows")
+            proof_rows=tuple(dict(x) for x in first+second)
+            econ=self._inventory(c,root,buy,legs,proof_rows)
+            holding=root.initial_holding-root.target_qty;total=sum(l.cumulative_notional for l in legs)
+            src,source_fingerprint=self._source_current(c,root,holding,writer_term,legs[-1].terminal_observed_at,clock,snapshot_id)
+            # Final exact read-only revalidation; do not infer an active
+            # stage permission or perform stage DML from this audit.
+            require(self.root(c,identity,symbol)==(root,buy) and self._anchor(c,root,buy)==anchor,"retained original root final")
+            latest_proofs=tuple(dict(x) for t in (g.us_standard_tp1_proofs,g.us_standard_tp1_second_proofs)
+                   for x in c.execute(sa.select(t).limit(3)).mappings().all())
+            latest_raw=[dict(x) for x in c.execute(sa.select(self.source).limit(len(expected_sources)+1)).mappings().all()]
+            require(digest(_primitive(latest_proofs))==digest(_primitive(proof_rows))
+                and digest(_primitive(sorted(latest_raw,key=dump)))==digest(_primitive(sorted(raw,key=dump))),
+                "exact actual proof and raw source inventory final")
+            require(self._inventory(c,root,buy,legs,latest_proofs)==econ
+                and self._source_current(c,root,holding,writer_term,legs[-1].terminal_observed_at,clock,snapshot_id)==(src,source_fingerprint),
+                "exact final stage and residual source")
+            proof_digest=digest(dict(kind="US_TYPED_STAGE_DONE_AUDIT_ONLY",target=root.target_digest,candidate=root.candidate_sha,
+                 original_buy=root.original_buy_receipt,receipt_digests=[l.receipt_digest for l in legs],
+                 local_economics=econ,native_source_rows=digest(_primitive(sorted(raw,key=dump))),account=src,holding=holding,quantity=root.target_qty,
+                 amount=str(total),typed_actual_proof_kinds=[l.proof_kind for l in legs]))
+            return CompletionAudit("DONE_CONFIRMED_AUDIT_ONLY",root.target_qty,root.target_qty,0,holding,total,
+                                   root.candidate_sha,root.target_digest,proof_digest,True)
         except (ValueError,TypeError,KeyError,IndexError,AttributeError,ArithmeticError,RuntimeError,sa.exc.SQLAlchemyError):
             return fail("TYPED_STAGE_COMPLETION_UNPROVEN")
