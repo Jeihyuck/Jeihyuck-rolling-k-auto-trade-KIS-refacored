@@ -105,6 +105,7 @@ def run():
                 third_prior_cutoff_rows=6,third_receipt_applied=True,third_book_digest_retained=True,
                 third_raw_terminal_book_retained=False,third_raw_ack_response_retained=False,
                 third_terminal_capture_clock_retained=False,third_terminal_capture_custody_retained=False,
+                inspected_subset="exact native receipt/outcome/ACK/journal/claim/custody/application and exact typed binding/cancel sidecars; no external source",
                 confirmed_stage_economics=5,fresh_holding=0,status="COLD_TYPED_TERMINAL_SOURCE_HOLD",
                 reconstructed_from_digest=False,order_authorized=False,stage_authorized=False),sort_keys=True))
     finally:engine.dispose()

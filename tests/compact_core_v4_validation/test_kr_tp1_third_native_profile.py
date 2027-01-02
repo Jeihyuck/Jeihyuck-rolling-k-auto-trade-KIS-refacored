@@ -136,7 +136,7 @@ class KRThirdNativeProfile(KRActualThirdFinal):
         self.assertEqual(before,self.exact_third_snapshot())
         # Actual selected fixture loses both its own and the prior source
         # references. Do not rebuild from DB hashes or restamp local clocks.
-        m.admission=None;m.io_admission.set(None);m.cutoff=None;m.balance=None
+        m.admission=None;m.io_admission.set(None);m.cutoff=None;m.balance=None;m.cap=None;m.cancel=None
         m.closed.clear();m.acks.clear();m.books.clear()
         m.second.cutoff=None;m.second.balance=None;m.second.cancel2=None;m.second.partial_cap=None
         m.second.cap=None;m.second.cancel=None;m.second.closed.clear();m.second.acks.clear();m.second.books.clear()
