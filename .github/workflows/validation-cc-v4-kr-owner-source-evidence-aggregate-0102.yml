@@ -1,0 +1,64 @@
+name: Read-only exact prior owner/source selected workflow evidence
+on:
+  push:
+    branches: ["validation-cc-v4-kr-owner-source-evidence-aggregate-0102"]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  evidence-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Read exact prior completed run and all job records (no rerun)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = "Jeihyuck/Jeihyuck-rolling-k-auto-trade-KIS-refacored"
+          mkdir -p "$RUNNER_TEMP/evidence"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/53281367422" --jq '{id,head_sha,status,conclusion}' > "$RUNNER_TEMP/evidence/run.json"
+          python - <<'PY'
+          import json,os
+          p=os.path.join(os.environ["RUNNER_TEMP"],"evidence","run.json");r=json.load(open(p))
+          assert r["id"]==53281367422 and r["head_sha"]=="09725383ae9e78b7e2f85603ccf2a587262017d9" and r["status"]=="completed"
+          print("EXACT_OWNER_SOURCE_RUN "+json.dumps(r,sort_keys=True))
+          PY
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/53281367422/jobs?per_page=100" --jq '{total_count,jobs:[.jobs[]|{id,name,status,conclusion,steps:[.steps[]|{name,status,conclusion}]}]}' > "$RUNNER_TEMP/evidence/jobs.json"
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 53281367422
+          pattern: kr-owner-source-*
+          path: ${{ runner.temp }}/evidence/artifacts
+          merge-multiple: false
+      - name: Print all exact selected marker summaries and stock conclusions
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json,os,pathlib,collections
+          root=pathlib.Path(os.environ["RUNNER_TEMP"])/"evidence";j=json.loads((root/"jobs.json").read_text())
+          assert j["total_count"]==39 and len(j["jobs"])==39
+          assert all(x["status"]=="completed" for x in j["jobs"])
+          s=[x for x in j["jobs"] if x["name"].startswith("selected-sampled-source")]
+          d=[x for x in j["jobs"] if x["name"].startswith("exact-default-stock")]
+          assert (len(s),len(d))==(21,18)
+          print("EXACT_OWNER_SOURCE_JOBS "+json.dumps(j,sort_keys=True))
+          markers=[]
+          for path in sorted((root/"artifacts").glob("*/owner.log")):
+              for line in path.read_text(errors="replace").splitlines():
+                  if line.startswith("KR_OWNER_SOURCE_SELECTED "):
+                      m=json.loads(line[len("KR_OWNER_SOURCE_SELECTED "):]);markers.append(dict(artifact=path.parent.name,marker=m))
+                  if line.startswith("KR_OWNER_BALANCE_BACKOFF "):
+                      print("EXACT_OWNER_SOURCE_BACKOFF "+line[len("KR_OWNER_BALANCE_BACKOFF "):])
+          assert len(markers)==sum(x["conclusion"]=="success" for x in s)
+          (root/"selected-markers.json").write_text(json.dumps(markers,indent=2,sort_keys=True))
+          for m in markers:print("EXACT_OWNER_SOURCE_MARKER "+json.dumps(m,sort_keys=True))
+          print("EXACT_OWNER_SOURCE_COUNTS "+json.dumps(dict(selected=collections.Counter(x["conclusion"] for x in s),
+              default=collections.Counter(x["conclusion"] for x in d),selected_markers=len(markers)),sort_keys=True))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: exact-prior-owner-source-run-readonly-evidence
+          path: ${{ runner.temp }}/evidence
