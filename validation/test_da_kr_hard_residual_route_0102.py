@@ -251,9 +251,18 @@ def test_actual_residual_route_without_grant(monkeypatch,tmp_path):
                 response_type=(z["response_json"] or {}).get("rt_cd") if isinstance(z["response_json"],dict) else None,
                 explicit_broker_submit=(z["response_json"] or {}).get("broker_submit") if isinstance(z["response_json"],dict) else None)
                 for z in rr]
+    def claim_audit():
+        s=schema_for_engine(db)
+        with db.connect() as c:
+            z=c.execute(sa.select(s.execution_claims.c.claim_conflicts,s.execution_claims.c.updated_at).where(s.execution_claims.c.action_key==first_identity.action_key)).one()
+            return dict(conflicts=z[0],updated_at=None if z[1] is None else z[1].isoformat())
+    before_audit=claim_audit()
     before=order_inventory();assert len(before)==1 and before[0]["status"]=="FILLED" and before[0]["qty"]==3
     prior_econ=actual_economics(db,TARGET)
     r,e=phase(now,rows2,TARGET,residual_window)
+    print("DA_HARD_RESIDUAL_BOUNDARY "+json.dumps(dict(window=residual_window,boundaries=boundaries,result=r.get("order_result"),fake_count=len(book.orders)),sort_keys=True))
+    assert not any(z["code"]==TARGET and z["at"]=="fake" and z["qty"]!=3 for z in boundaries)
+    assert len([z for z in boundaries if z["code"]==TARGET and z["at"]=="fake"])==1
     assert r.get("submitted",0)==0 and len(book.orders)==1 and claim(db,cycle)==first
     assert actual_economics(db,TARGET)==prior_econ and actual_position(db,TARGET)["qty"]==7
     after=order_inventory()
@@ -264,7 +273,7 @@ def test_actual_residual_route_without_grant(monkeypatch,tmp_path):
         assert z["qty"]==7 and z["odno"] is None and z["broker"] is None and z["submitted"] is None and z["acked"] is None,z
     blockers=dict(window=residual_window,result=r.get("order_result"),skip=r.get("order_skip_reasons"),decision=r.get("decision_reason"),
         client=r.get("client_order_key"),submit_attempted=r.get("submit_attempted"),api_called=r.get("api_called"),
-        before=before,after=after,new_rows=new_rows,selected_generic_calls=[z for z in boundaries if z["code"]==TARGET and z["phase"]==residual_window and z["at"]=="claim" and z["qty"]==7])
+        projected_order_inventory_only=True,before=before,after=after,new_rows=new_rows,claim_audit_before=before_audit,claim_audit_after=claim_audit(),selected_generic_calls=[z for z in boundaries if z["code"]==TARGET and z["phase"]==residual_window and z["at"]=="claim" and z["qty"]==7])
     assert marker_read()==initial_markers
     RunsRepo(db).finish_run(e.run_id,"FINISHED")
     assert {s:int(actual_position(db,s)["qty"]) for s in symbols}=={s:h for s,h,o in rows2}
