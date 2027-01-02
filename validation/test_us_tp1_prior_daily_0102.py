@@ -123,7 +123,7 @@ class PriorDailyNative(unittest.TestCase):
         cases=(
           ("DUP",[row(day),row(day,"114.00")]),("ALIAS",[row(day,close="115.00",ovrs_nmix_hgpr="121.00")]),
           ("DATE",[row(day,date="2026-12-28")]),("MISSING",[row(day,high="")]),
-          ("FLAT",[row(day,close="100.00",high="100.00")]),("NO_PRIOR",[row(previous_completed_us_session(day))]),
+          ("FLAT",[row(day,close="100.00",high="100.00")]),("NOPRIOR",[row(previous_completed_us_session(day))]),
           ("FUTURE",[row(self.scope.trading_date)]))
         with ExitStack() as stack:
             n=NativeSource(scope=self.scope,now=self.now);n.enter(stack)
