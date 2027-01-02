@@ -10,6 +10,7 @@ from datetime import timedelta
 from unittest.mock import patch
 import sqlalchemy as sa
 from trader.settlement.schema import applications,evidence
+from trader.compact_core_v4.decision_payload import encode,_event
 from kr_tp1_selective_fake_execution_fixture import need
 from kr_tp1_third_final_fixture import KRThirdFinalFixture
 from kr_tp1_second_partial_cancel_fixture import KRSecondPartialCancelFixture
@@ -52,17 +53,34 @@ def source_state(m):
         return dict(cap=optional(x.cap),cancel=optional(x.cancel),balance=optional(x.balance),cutoff=optional(x.cutoff),
             closed={k:optional(v) for k,v in x.closed.items()},acks={k:optional(v) for k,v in x.acks.items()},
             books={k:optional(v) for k,v in x.books.items()})
-    b=fx.original_buy
+    b=fx.original_buy;bc=b.context;q=bc.quote
     data=dict(third=capture(m),second=capture(s),second_partial=optional(s.partial_cap),second_cancel=optional(s.cancel2),
         admission=m.admission,scope=asdict(m.scope),identity=asdict(m.identity),now=fx.now,base=fx.base,
         positions=[fx.position(i) for i in (0,2,3,5,10)],
-        fixture_original_buy=dict(receipt_digest=b.receipt_digest,candidate_sha=b.candidate_sha,
-            verified_qty=b.verified_applied_qty,verified_notional=b.verified_applied_notional,binding_json=b.binding_json))
+        fixture_original_buy=dict(status=b.status,receipt_digest=b.receipt_digest,candidate_sha=b.candidate_sha,
+            enrollment_digest=b.enrollment_digest,verified_qty=b.verified_applied_qty,verified_notional=b.verified_applied_notional,
+            binding_json=b.binding_json,price_basis=b.price_basis,order_authorized=b.order_authorized,
+            context=dict(identity=asdict(bc.identity),symbol=bc.symbol,item=encode(bc.item),
+                bar_event_id=bc.bar_event_id,bar_event_digest=bc.bar_event_digest,
+                quote=dict(event=_event(q.event),last=q.last,bid=q.bid,ask=q.ask,native_cumulative_volume=q.native_cumulative_volume,
+                    native_weighted_average=q.native_weighted_average),
+                style=bc.style,decision_at=bc.decision_at,
+                max_quote_age=(bc.max_quote_age.days,bc.max_quote_age.seconds,bc.max_quote_age.microseconds),
+                native_evidence_preimage=bc.native_evidence_preimage,native_evidence=bc.native_evidence,
+                native_kr_buy_proof=bc.native_kr_buy_proof,attempt_id=bc.attempt_id,client_key=bc.client_key,
+                requested_qty=bc.requested_qty,verified_quote_owner=bc.verified_quote_owner,order_authorized=bc.order_authorized)))
     return digest(_primitive(data))
 
 def refs(m):
-    return (m,m.g,m.rt,m.rt._cash_gate,m.rt._inbox,m.e,m.e.registry,m.second,m.second.prior,m.fx,
-        m.fx.ws_gate,m.fx.ws_owner,m.fx.probe,m.fx.original_buy)
+    s=m.second;e=m.e;fx=m.fx;rt=m.rt;g=m.g;registry=e.registry
+    need(s.e is e and s.fx is fx and s.g is g and s.rt is rt and e.g is g and e.rt is rt and e.fx is fx
+        and fx.rt is rt and fx.g is g and registry.runtime is rt and registry.g is g and registry.inbox is rt._inbox
+        and fx.probe.table is registry.native_enrollment
+        and s.scope==m.scope==e.scope==fx.scope and s.identity==m.identity==e.identity and s.symbol==m.symbol==e.symbol==fx.symbol
+        and s.account==m.account and s.physical==m.physical
+        and s.prior.e is e and s.prior.g is g)
+    return (m,g,rt,rt._cash_gate,rt._inbox,e,registry,s,s.prior,fx,fx.ws_gate,fx.ws_owner,fx.probe,
+        fx.probe.table,registry.native_enrollment,fx.original_buy,fx.original_buy.context)
 
 class RawWindow:
     def __init__(self,m,c,phase):

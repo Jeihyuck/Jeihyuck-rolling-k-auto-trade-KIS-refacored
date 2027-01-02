@@ -63,6 +63,15 @@ class KRSnapshotProfile(SnapshotMode,KRThirdNativeProfile):
                 with self.assertRaises(ValueError):
                     with self.engine.begin() as c:m.initial(c,claim)
         finally:m.second.cancel2=original
+        original_table=m.fx.probe.table
+        def alternate_probe(c,m,phase):
+            m.fx.probe.table=original_table.to_metadata(sa.MetaData())
+        try:
+            with inject_fault(alternate_probe):
+                with self.assertRaises(ValueError):
+                    with self.engine.begin() as c:m.initial(c,claim)
+        finally:m.fx.probe.table=original_table
+        self.assertEqual(before,self.exact_third_snapshot())
         then=self.now
         try:
             def late(c,m,phase):self.now+=timedelta(seconds=6)
