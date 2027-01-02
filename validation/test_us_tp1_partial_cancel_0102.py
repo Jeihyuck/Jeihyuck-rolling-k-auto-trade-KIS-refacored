@@ -976,6 +976,12 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
             summary=compare_exact_locked_reads(db,lambda:read_locked_continuation(db,**old_kw),
                 lambda:read_locked_continuation(db,**new_kw),lambda v:self.assertEqual(exact_result,v))
             print("COMMON_US_TYPED_PROJECTION_BENCHMARK",dict(load=n,**summary),flush=True)
+            # Separate allocation instrument; preserve original uninstrumented
+            # benchmark and exact all old corruption controls unchanged.
+            from tp1_common_allocation_profile_0102 import profile_exact_allocations
+            allocations=profile_exact_allocations(lambda:read_locked_continuation(db,**old_kw),
+                lambda:read_locked_continuation(db,**new_kw),lambda v:self.assertEqual(exact_result,v))
+            print("COMMON_US_TYPED_ALLOCATION_PROFILE",dict(load=n,**allocations),flush=True)
         # Neither current dedicated first-claim route nor exact old generic
         # lower reserve can authorize continuation. The latter is diagnostic
         # only: direct original method on the same isolated schema, no arm.
