@@ -21,14 +21,29 @@ from tp1_common_typed_contract_bridge import TypedNativeTargetRegistry
 from trader.compact_core_v4.us_standard_tp1_third_fixture import USStandardTP1ThirdFixture
 
 
+def _type_metadata(t):
+    # Some tracked extension/metaclass types expose descriptors instead of
+    # literal module/qualname strings. Never stringify or execute those.
+    try:module=type.__getattribute__(t,"__module__")
+    except (AttributeError,TypeError):module=None
+    try:qualname=type.__getattribute__(t,"__qualname__")
+    except (AttributeError,TypeError):qualname=None
+    return (module if type(module) is str else None,qualname if type(qualname) is str else None)
+
+
 def _typename(x):
-    t=type(x)
-    return t.__module__+"."+t.__qualname__
+    module,qualname=_type_metadata(type(x))
+    return (module if module is not None else "<nontext-module>")+"."+(qualname if qualname is not None else "<nontext-qualname>")
+
+
+def _sa_name(x):
+    module,qualname=_type_metadata(type(x))
+    return module+"."+qualname if module is not None and qualname is not None and module.startswith("sqlalchemy.") else None
 
 
 def _sa_ids():
     # Temporary list only. No actual object reference returned or retained.
-    return {id(x) for x in gc.get_objects() if type(x).__module__.startswith("sqlalchemy.")}
+    return {id(x) for x in gc.get_objects() if _sa_name(x) is not None}
 
 
 def _tracked_ids():
@@ -44,6 +59,11 @@ def _counts(xs):
 @contextmanager
 def observe_allocations(*,variant):
     if variant not in ("B","C"):raise ValueError("exact B or C")
+    # Deliberately nontext module descriptor: do not invoke, stringify or
+    # attribute it to SQLAlchemy. Real extension type discovered in prior run.
+    class NonTextModule:
+        __module__=property(lambda self: (_ for _ in ()).throw(AssertionError("observer must not invoke descriptor")))
+    assert _sa_name(NonTextModule()) is None and _typename(NonTextModule()).startswith("<nontext-module>.")
     state=(gc.isenabled(),gc.get_threshold(),tuple(gc.callbacks),gc.get_debug())
     if not state[0]:raise AssertionError("original enabled GC required")
     observed={};calls=[];events=[];open_gc={};scopes=[];errors=[];main=get_ident()
@@ -57,11 +77,11 @@ def observe_allocations(*,variant):
         new=Counter();tracked=Counter();no_weak=Counter();direct=[]
         graph_root_ids=set(graph_root_ids)
         for obj in gc.get_objects():
-            ty=type(obj)
-            if not ty.__module__.startswith("sqlalchemy."):continue
+            name=_sa_name(obj)
+            if name is None:continue
             k=id(obj)
             if k in before:continue
-            name=ty.__module__+"."+ty.__qualname__;new[name]+=1
+            new[name]+=1
             prior=observed.get(k)
             if prior is not None and prior[0]() is not None:
                 # Globally first observed birth only; never re-label nested
