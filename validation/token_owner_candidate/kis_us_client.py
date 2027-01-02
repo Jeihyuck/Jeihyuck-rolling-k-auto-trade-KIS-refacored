@@ -130,7 +130,7 @@ def _safe_header_text(value) -> bool:
     # Never forward whitespace/control/non-ASCII or malformed Unicode into
     # a requests error whose repr could expose it.
     return (type(value) is str and 0 < len(value) <= 64 * 1024
-            and all(33 <= ord(c) <= 126 for c in value))
+            and value.isascii() and value.isprintable() and " " not in value)
 
 
 @dataclass(frozen=True, repr=False)
