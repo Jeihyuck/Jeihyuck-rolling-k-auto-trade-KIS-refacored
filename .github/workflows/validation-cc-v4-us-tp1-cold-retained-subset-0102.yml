@@ -37,7 +37,7 @@ jobs:
       - name: Exact original and validation files only; ephemeral candidate copy
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = d46ada033a1c1aef3469a78e4309dd85224adb80
+          test "$(git rev-parse HEAD^)" = 8166ee8401d63abd72e93cb448fb07ca1cdcebd9
           git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests migrations scripts
           test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = ef880405bdcae2e2d039238459074cd029978af9
           test "$(git hash-object trader/compact_core_v4/decision_reservation_handoff.py)" = d3eec09a685d3b22bf03e6dd334fb5f1c48b9b59
@@ -110,7 +110,7 @@ jobs:
           test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_standard_tp1_third_fixture.py)" = 7bc7a2ec58b6407d8afbe93af255816439f4cd63
           cp validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_standard_tp1_third_fixture.py trader/compact_core_v4/us_standard_tp1_third_fixture.py
           test "$(git hash-object trader/compact_core_v4/us_standard_tp1_third_fixture.py)" = 7bc7a2ec58b6407d8afbe93af255816439f4cd63
-          test "$(git hash-object validation/us_tp1_cold_retained_subset_0102.py)" = 4c9b58ad858dbbd57b13cd4d47aac4feaf97c748
+          test "$(git hash-object validation/us_tp1_cold_retained_subset_0102.py)" = 53d45a18141e5123da8848a5dd584b478cdc863f
           python -m pip install -r requirements.txt
           python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1
           mkdir -p "$RUNNER_TEMP/font"
