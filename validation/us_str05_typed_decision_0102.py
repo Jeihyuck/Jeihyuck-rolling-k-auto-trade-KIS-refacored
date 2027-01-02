@@ -156,13 +156,22 @@ def _closed_single_buy(c,rt,reg,identity,symbol,buy):
     g=rt._gateway;ctx=buy.context;aid=ctx.attempt_id
     def full(tab,limit):
         rows=[dict(r) for r in c.execute(sa.select(tab).limit(limit+1)).mappings().all()]
-        require(len(rows)<=limit,"bounded selected BUY inventory")
+        require(len(rows)<=limit,"bounded selected BUY inventory "+tab.name)
         return sorted(rows,key=lambda r:dump(_primitive(r)))
     def only(tab):
         rows=full(tab,1);require(len(rows)==1,"exact selected root inventory "+tab.name);return rows[0]
     a=only(g.actions);t=only(g.attempts);br=only(rt._cash_gate.reserved);ack=only(g.ack_bindings)
-    en=only(reg.native_enrollment);refresh=only(rt._cash_gate.cash_refreshes);cash=only(rt._cash_gate.cash);poll=only(g.balance_poll_state)
+    en=only(reg.native_enrollment);refresh=only(rt._cash_gate.cash_refreshes);poll=only(g.balance_poll_state)
     i=ctx.identity
+    # Original BuyCashGateTest.setUp (unchanged d232 fixture) explicitly
+    # creates two account cash rows, US and inert KR. Never drop or broaden
+    # the second market's original cash; close both exact fixture rows.
+    cash_rows=full(rt._cash_gate.cash,2)
+    require(len(cash_rows)==2 and {(r["market"],r["account"]) for r in cash_rows}=={("US",i.account_id),("KR",i.account_id)},
+        "exact original two independent fixture market cash rows")
+    cash=next(r for r in cash_rows if r["market"]=="US");kr=next(r for r in cash_rows if r["market"]=="KR")
+    require(kr==dict(market="KR",account=i.account_id,currency="KRW",epoch=i.trading_epoch_id,snapshot_id="cash",
+         spendable_micros=100_000_000,uncertain=False,revision=0),"unchanged exact original independent KR fixture cash")
     require(en["market"]=="US" and en["account"]==i.account_id and en["owner"]=="US_STANDARD" and en["cycle"]==i.lifecycle_id
             and en["attempt_id"]==aid and en["digest"]==buy.enrollment_digest and en["contract_sha"]==buy.candidate_sha
             and refresh["attempt_id"]==aid and refresh["market"]=="US" and refresh["account"]==i.account_id

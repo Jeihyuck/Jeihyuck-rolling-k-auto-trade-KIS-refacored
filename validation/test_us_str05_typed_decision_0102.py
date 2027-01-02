@@ -349,7 +349,7 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
             self.assertEqual(result,decide())
             # Coherently hashed, but orphan original target/enrollment/cash
             # source rows in the actual same-writer transaction are denied.
-            for orphan in ("TARGET","ENROLLMENT","CASH_REFRESH"):
+            for orphan in ("TARGET","ENROLLMENT","CASH_REFRESH","OTHER_CASH_ACCOUNT"):
                 with self.engine.begin() as db:
                     sp=db.begin_nested()
                     try:
@@ -364,10 +364,13 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
                             body=dump(body)
                             db.execute(reg.native_enrollment.insert().values(**(old|{"cycle":"orphan-str05-fixture","attempt_id":"orphan-str05-attempt",
                                 "body":body,"digest":sha256(body.encode()).hexdigest()})))
-                        else:
+                        elif orphan=="CASH_REFRESH":
                             old=dict(db.execute(sa.select(self.runtime._cash_gate.cash_refreshes)).mappings().one())
                             db.execute(self.runtime._cash_gate.cash_refreshes.insert().values(**(old|{"attempt_id":"orphan-str05-refresh",
                                 "snapshot_id":"orphan-str05-cash-snapshot"})))
+                        else:
+                            db.execute(self.runtime._cash_gate.cash.insert().values(market="US",account="f"*64,currency="USD",
+                                epoch=ident.trading_epoch_id,snapshot_id="unexpected-cash",spendable_micros=1,uncertain=False))
                         self.assertEqual("STR05_TYPED_INPUT_UNPROVEN",read_selected_decision(db,**params).status,orphan)
                     finally:sp.rollback()
                 self.assertEqual(prior_state,snapshot())
@@ -391,5 +394,5 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
                 gross_cost_basis="ACTUAL_BUY_FILL_NOTIONAL_BEFORE_FEE",native_source_observations=2,
                 old_contract_preserved=True,original_tp_priority_checked=True,source_mutation_denied=len(bad_sources),context_priority_denied=len(neg),
                 stale_denied=True,actual_conflict_quarantine_denied=True,coherent_local_observation_time_denied=True,cloned_local_witness_denied=True,
-                coherent_orphan_roots_denied=3,all_pg_state_unchanged=True,
+                coherent_orphan_roots_denied=4,all_pg_state_unchanged=True,
                 fake_buy=1,fake_sell=0,actual_orders=0,order_authorized=False,stage_completed=False),sort_keys=True),flush=True)
