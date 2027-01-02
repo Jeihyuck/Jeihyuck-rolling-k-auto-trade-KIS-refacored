@@ -1,0 +1,82 @@
+name: Validation-only DA raw unchanged US token-adjacent legacy regression
+on:
+  push:
+    branches: ["validation-da-native-token-owner-raw-stock-0102"]
+permissions:
+  contents: read
+jobs:
+  raw-stock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact old/candidate and original test source unmodified
+        run: |
+          set -euo pipefail
+          BASE=206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git rev-parse HEAD^)" = 327e69e35e6d346b2ec041e3720ed29d75227b23
+          git diff --exit-code "$BASE" HEAD -- trader migrations tests scripts
+          for arm in old fixed; do
+            git worktree add --detach "$RUNNER_TEMP/raw-$arm" "$BASE"
+            test "$(git hash-object "$RUNNER_TEMP/raw-$arm/trader/us/execution/kis_us_client.py")" = eb5e015fbeb40570a34afa7f9152f97280985a76
+            test "$(git hash-object "$RUNNER_TEMP/raw-$arm/tests/us/test_us_fills_contract.py")" = ba85b73a34924d2193e74c2fe8d5cc07135324a0
+          done
+          test "$(git hash-object validation/token_owner_candidate/kis_us_client.py)" = b1d880bdd3c44eef954e56af5fb0e0863f6a30b5
+          cp validation/token_owner_candidate/kis_us_client.py "$RUNNER_TEMP/raw-fixed/trader/us/execution/kis_us_client.py"
+          test "$(git hash-object "$RUNNER_TEMP/raw-fixed/trader/us/execution/kis_us_client.py")" = b1d880bdd3c44eef954e56af5fb0e0863f6a30b5
+          test "$(git -C "$RUNNER_TEMP/raw-fixed" diff --name-only HEAD -- trader migrations tests)" = "trader/us/execution/kis_us_client.py"
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1 pytest
+          mkdir -p "$RUNNER_TEMP/font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: Original raw unchanged tests in both arms, preserve all failures
+        run: |
+          set -euo pipefail
+          status=0
+          for arm in old fixed; do
+            cd "$RUNNER_TEMP/raw-$arm"
+            if [ "$arm" = old ]; then blob=eb5e015fbeb40570a34afa7f9152f97280985a76; else blob=b1d880bdd3c44eef954e56af5fb0e0863f6a30b5; fi
+            set +e
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" MPLCONFIGDIR="$RUNNER_TEMP/font" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice STRATEGY_ENV=practice CANO=00000000 ACNT_PRDT_CD=01 US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 RUNNER_TEMP="$RUNNER_TEMP" RAW_ARM="$arm" SOURCE_ROOT="$PWD" SOURCE_BLOB="$blob" python - <<'PY' | tee "$RUNNER_TEMP/raw-$arm.log"
+          import sys,os,hashlib
+          from pathlib import Path
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          import requests
+          def deny(*a,**k):raise AssertionError("real HTTP disabled in original fixture regression")
+          requests.sessions.Session.request=deny
+          from trader.us.execution import kis_us_client as m
+          p=Path(m.__file__).resolve()
+          assert p==Path(os.environ["SOURCE_ROOT"])/"trader/us/execution/kis_us_client.py"
+          data=p.read_bytes();assert hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()==os.environ["SOURCE_BLOB"]
+          import pytest
+          a=os.environ["RAW_ARM"]
+          raise SystemExit(pytest.main(["-q","--import-mode=importlib","--junitxml="+os.environ["RUNNER_TEMP"]+"/raw-"+a+".xml",
+            "tests/us/test_us243_broker_evidence_ci_isolation.py","tests/us/test_us_execution_integrity_incidents.py",
+            "tests/us/test_us_fills_contract.py","tests/test_recovery_control_plane_contracts.py"]))
+          PY
+            rc=$?
+            set -e
+            echo "$rc" > "$RUNNER_TEMP/raw-$arm.rc"
+            if [ "$rc" -ne 0 ]; then status=1; fi
+          done
+          python - "$RUNNER_TEMP" <<'PY'
+          import json,sys,xml.etree.ElementTree as ET
+          from pathlib import Path
+          p=Path(sys.argv[1]);rows=[]
+          for arm in ("old","fixed"):
+              root=ET.parse(p/f"raw-{arm}.xml")
+              cases=root.findall(".//testcase")
+              failed=[x.attrib["classname"]+"::"+x.attrib["name"] for x in cases if x.find("failure") is not None or x.find("error") is not None]
+              skipped=[x.attrib["classname"]+"::"+x.attrib["name"] for x in cases if x.find("skipped") is not None]
+              rows.append(dict(arm=arm,total=len(cases),failed=failed,skipped=skipped,rc=int((p/f"raw-{arm}.rc").read_text())))
+          print("US_TOKEN_RAW_STOCK "+json.dumps(rows,sort_keys=True))
+          PY
+          exit "$status"
