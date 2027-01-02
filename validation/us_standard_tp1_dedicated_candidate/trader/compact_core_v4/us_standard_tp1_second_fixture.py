@@ -66,7 +66,7 @@ class USStandardTP1SecondProof:
                 and d["attempt_id"]==self.attempt_id and d["client_key"]==self.client_key
                 and d["event_id"]==self.event_id and d["event_digest"]==self.event_digest and d["qty"]==qty
                 and all(_sha(d[x]) for x in ("target_digest","legacy_sha","candidate_sha","original_buy_enrollment",
-                     "original_buy_receipt","original_buy_action","original_buy_cash_refresh_digest","original_target_row_digest","original_enrollment_row_digest","root_source_digest","terminal_chain_digest","inventory_digest",
+                     "original_buy_receipt","original_buy_action","original_buy_cash_refresh_digest","original_target_row_digest","original_enrollment_row_digest","original_first_event_row_digest","root_source_digest","terminal_chain_digest","inventory_digest",
                      "current_context_digest","claim_token_digest","account_source_digest"))
                 and self.client_key==client2(self.identity,d["target_digest"],d["terminal_chain_digest"])
                 and d["target_qty"]==leg["requested_qty"] and type(d["target_qty"]) is int
@@ -173,7 +173,18 @@ class USStandardTP1SecondFixture:
             and refresh is not None and refresh["market"]=="US" and refresh["account"]==i.account_id
             and refresh["snapshot_id"]!=refresh["previous_snapshot_id"] and _text(refresh["proof_digest"]),
             "exact original native root and BUY cash refresh")
-        return tuple(common_digest(_primitive(dict(x))) for x in (target,enroll,refresh))
+        ev=self._one(c,self.runtime._inbox.events,dict(identity=root.first_event_id))
+        _check(ev is not None and ev["state"]=="DONE" and ev["token"] is None and ev["term"] is None
+            and ev["symbol"]==root.symbol and ev["digest"]==root.first_event_digest,"exact original first target event")
+        item=decode(ev["payload"],ev["digest"])
+        _check(event_identity(item)==root.first_event_id and encode(item)[1]==root.first_event_digest
+            and item.event.scope==self.runtime._scope and item.event.symbol==root.symbol
+            and item.event.observed_at==root.first_event_observed_at and item.event.clock_source is ClockSource.NATIVE_EXCHANGE
+            and item.lane is Lane.PB1_PROTECTION
+            and self._one(c,self.runtime._sell.outcomes,dict(identity=root.first_event_id)) is None
+            and self._one(c,self.runtime._buy.outcomes,dict(identity=root.first_event_id)) is None,
+            "actual original first target HOLD event")
+        return tuple(common_digest(_primitive(dict(x))) for x in (target,enroll,refresh,ev))
 
     def _build(self,c,ctx,identity,inventory,attempt):
         root,buy,src=self._root(c,identity,ctx.claim.item.event.symbol);leg=self._first_leg(c,root)
@@ -192,7 +203,7 @@ class USStandardTP1SecondFixture:
         now=self.runtime._gate.clock();source_digest,observed=self._account(c,identity,inventory,ctx=ctx,now=now)
         _check(observed>leg.terminal_observed_at and inventory["revision"]>leg.terminal_custody_revision
             and _text(attempt) and attempt not in (leg.attempt_id,buy.attempt_id),"distinct current generation/attempt")
-        target_row_digest,enrollment_row_digest,refresh_digest=self._root_storage(c,root,buy)
+        target_row_digest,enrollment_row_digest,refresh_digest,first_event_row_digest=self._root_storage(c,root,buy)
         ev=ctx.claim.item.event;ed=encode(ctx.claim.item)[1];chain=leg.terminal_chain_digest(root)
         client=client2(identity,root.target_digest,chain)
         _check(client not in (leg.client_key,buy.client_key),"distinct client")
@@ -204,7 +215,7 @@ class USStandardTP1SecondFixture:
           candidate_sha=root.candidate_sha,original_buy_enrollment=root.original_buy_enrollment,
           original_buy_receipt=root.original_buy_receipt,original_buy_action=buy.identity.action_key,
           original_buy_cash_refresh_digest=refresh_digest,original_target_row_digest=target_row_digest,
-          original_enrollment_row_digest=enrollment_row_digest,root_source_digest=src,terminal_chain_digest=chain,prior_leg=leg.payload(),inventory_digest=audit.inventory_digest,
+          original_enrollment_row_digest=enrollment_row_digest,original_first_event_row_digest=first_event_row_digest,root_source_digest=src,terminal_chain_digest=chain,prior_leg=leg.payload(),inventory_digest=audit.inventory_digest,
           current_context_digest=_hash(_dump(_fixture_value(ctx))),claim_token_digest=_hash(ctx.claim.token),
           event_id=ctx.claim.identity,event_digest=ed,event_observed_at=ev.observed_at.isoformat(),
           source_generation=ev.generation,source_sequence=ev.sequence,current_bid=str(ctx.claim.item.quote.bid),
@@ -255,7 +266,7 @@ class USStandardTP1SecondFixture:
         # enrollment full canonical row digests plus terminal BUY refresh
         # must still be identical to the locked common reservation witness.
         _check(self._root_storage(c,root,buy)==(d["original_target_row_digest"],d["original_enrollment_row_digest"],
-            d["original_buy_cash_refresh_digest"]),"exact immutable root/refresh after callbacks")
+            d["original_buy_cash_refresh_digest"],d["original_first_event_row_digest"]),"exact immutable root/refresh/event after callbacks")
         # Native raw source rows must still be exactly the same independently
         # retained source after the market callback. No opaque prefix hash.
         tab=self.source.source_table;pr=self._one(c,tab,dict(attempt=leg.attempt_id,kind="PARTIAL_BOOK"))
