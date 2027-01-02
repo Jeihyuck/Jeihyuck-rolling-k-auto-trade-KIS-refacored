@@ -2,6 +2,7 @@
 settlement. Validation baseline only; no retry/identity/strategy change."""
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
+from datetime import timedelta
 from time import monotonic
 from unittest.mock import patch
 import sqlalchemy as sa
