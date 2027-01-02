@@ -1,0 +1,354 @@
+{
+  "run": 53300214656,
+  "results": [
+    {
+      "job": 165064158873,
+      "name": "baseline (15, 2.0.46)",
+      "conclusion": "success",
+      "result": {
+        "actual_orders": 0,
+        "fakes": [
+          [
+            "123450",
+            3
+          ],
+          [
+            "123451",
+            10
+          ]
+        ],
+        "first": {
+          "active": null,
+          "attempts": [
+            [
+              3,
+              3,
+              "FILLED",
+              true
+            ]
+          ],
+          "cum": 3,
+          "key": "cafe0e90722b5845ece6e323aeb30531924d088177660d35d9685833ee0ed451",
+          "remaining": 0,
+          "state": "SATISFIED",
+          "target": 3
+        },
+        "holds": 15,
+        "host_started": "2027-01-02T21:55:39.611454+09:00",
+        "market_clock": "2027-01-02T13:00:00+09:00",
+        "native_gets": 8,
+        "outcomes": [
+          {
+            "decision": "EXIT_HARD_STOP",
+            "market_at": "2027-01-02T13:00:15+09:00",
+            "prior": {
+              "active": null,
+              "attempts": [
+                [
+                  3,
+                  3,
+                  "FILLED",
+                  true
+                ]
+              ],
+              "cum": 3,
+              "key": "cafe0e90722b5845ece6e323aeb30531924d088177660d35d9685833ee0ed451",
+              "remaining": 0,
+              "state": "SATISFIED",
+              "target": 3
+            },
+            "qty_before": 7,
+            "result": "EXECUTION_ACTION_ALREADY_SATISFIED",
+            "skip": [
+              "EXECUTION_ACTION_ALREADY_SATISFIED"
+            ],
+            "submitted": 0,
+            "window": "day"
+          },
+          {
+            "decision": "EXIT_HARD_STOP",
+            "market_at": "2027-01-02T15:20:00+09:00",
+            "prior": {
+              "active": null,
+              "attempts": [
+                [
+                  3,
+                  3,
+                  "FILLED",
+                  true
+                ]
+              ],
+              "cum": 3,
+              "key": "cafe0e90722b5845ece6e323aeb30531924d088177660d35d9685833ee0ed451",
+              "remaining": 0,
+              "state": "SATISFIED",
+              "target": 3
+            },
+            "qty_before": 7,
+            "result": "EXECUTION_ACTION_ALREADY_SATISFIED",
+            "skip": [
+              "EXECUTION_ACTION_ALREADY_SATISFIED"
+            ],
+            "submitted": 0,
+            "window": "close"
+          }
+        ],
+        "production": false,
+        "remaining": 7,
+        "result": "ORIGINAL_NATIVE_LIFECYCLE",
+        "sibling_economics": [
+          10,
+          "940.0",
+          1
+        ],
+        "source_auth": false,
+        "target_economics": [
+          3,
+          "282.0",
+          1
+        ],
+        "version": "2.0.46"
+      }
+    },
+    {
+      "job": 165064159017,
+      "name": "baseline (5, 2.0.44)",
+      "conclusion": "success",
+      "result": {
+        "holds": 5,
+        "native_ccld": 1,
+        "position_qty": 10,
+        "production": false,
+        "result": "ORIGINAL_JSONB_CAST_SYNTAX_REPRODUCED",
+        "source_auth": false,
+        "sqlstate": "42601",
+        "target_econ": [
+          0,
+          "0",
+          0
+        ],
+        "version": "2.0.44"
+      }
+    },
+    {
+      "job": 165064159041,
+      "name": "baseline (10, 2.0.46)",
+      "conclusion": "success",
+      "result": {
+        "actual_orders": 0,
+        "fakes": [
+          [
+            "123450",
+            3
+          ],
+          [
+            "123451",
+            10
+          ]
+        ],
+        "first": {
+          "active": null,
+          "attempts": [
+            [
+              3,
+              3,
+              "FILLED",
+              true
+            ]
+          ],
+          "cum": 3,
+          "key": "b4ef56c3a4c7564dad7910b583c1fafa2f9d900ec8880982d2b6cfcedb047acf",
+          "remaining": 0,
+          "state": "SATISFIED",
+          "target": 3
+        },
+        "holds": 10,
+        "host_started": "2027-01-02T21:55:40.234858+09:00",
+        "market_clock": "2027-01-02T13:00:00+09:00",
+        "native_gets": 8,
+        "outcomes": [
+          {
+            "decision": "EXIT_HARD_STOP",
+            "market_at": "2027-01-02T13:00:15+09:00",
+            "prior": {
+              "active": null,
+              "attempts": [
+                [
+                  3,
+                  3,
+                  "FILLED",
+                  true
+                ]
+              ],
+              "cum": 3,
+              "key": "b4ef56c3a4c7564dad7910b583c1fafa2f9d900ec8880982d2b6cfcedb047acf",
+              "remaining": 0,
+              "state": "SATISFIED",
+              "target": 3
+            },
+            "qty_before": 7,
+            "result": "EXECUTION_ACTION_ALREADY_SATISFIED",
+            "skip": [
+              "EXECUTION_ACTION_ALREADY_SATISFIED"
+            ],
+            "submitted": 0,
+            "window": "day"
+          },
+          {
+            "decision": "EXIT_HARD_STOP",
+            "market_at": "2027-01-02T15:20:00+09:00",
+            "prior": {
+              "active": null,
+              "attempts": [
+                [
+                  3,
+                  3,
+                  "FILLED",
+                  true
+                ]
+              ],
+              "cum": 3,
+              "key": "b4ef56c3a4c7564dad7910b583c1fafa2f9d900ec8880982d2b6cfcedb047acf",
+              "remaining": 0,
+              "state": "SATISFIED",
+              "target": 3
+            },
+            "qty_before": 7,
+            "result": "EXECUTION_ACTION_ALREADY_SATISFIED",
+            "skip": [
+              "EXECUTION_ACTION_ALREADY_SATISFIED"
+            ],
+            "submitted": 0,
+            "window": "close"
+          }
+        ],
+        "production": false,
+        "remaining": 7,
+        "result": "ORIGINAL_NATIVE_LIFECYCLE",
+        "sibling_economics": [
+          10,
+          "940.0",
+          1
+        ],
+        "source_auth": false,
+        "target_economics": [
+          3,
+          "282.0",
+          1
+        ],
+        "version": "2.0.46"
+      }
+    },
+    {
+      "job": 165064159070,
+      "name": "baseline (5, 2.0.46)",
+      "conclusion": "success",
+      "result": {
+        "actual_orders": 0,
+        "fakes": [
+          [
+            "123450",
+            3
+          ],
+          [
+            "123451",
+            10
+          ]
+        ],
+        "first": {
+          "active": null,
+          "attempts": [
+            [
+              3,
+              3,
+              "FILLED",
+              true
+            ]
+          ],
+          "cum": 3,
+          "key": "4511bf295c24dcc3aa8ef684d3f567cf42517ea97f2ee621c2fdc864c3271dce",
+          "remaining": 0,
+          "state": "SATISFIED",
+          "target": 3
+        },
+        "holds": 5,
+        "host_started": "2027-01-02T21:55:47.536387+09:00",
+        "market_clock": "2027-01-02T13:00:00+09:00",
+        "native_gets": 8,
+        "outcomes": [
+          {
+            "decision": "EXIT_HARD_STOP",
+            "market_at": "2027-01-02T13:00:15+09:00",
+            "prior": {
+              "active": null,
+              "attempts": [
+                [
+                  3,
+                  3,
+                  "FILLED",
+                  true
+                ]
+              ],
+              "cum": 3,
+              "key": "4511bf295c24dcc3aa8ef684d3f567cf42517ea97f2ee621c2fdc864c3271dce",
+              "remaining": 0,
+              "state": "SATISFIED",
+              "target": 3
+            },
+            "qty_before": 7,
+            "result": "EXECUTION_ACTION_ALREADY_SATISFIED",
+            "skip": [
+              "EXECUTION_ACTION_ALREADY_SATISFIED"
+            ],
+            "submitted": 0,
+            "window": "day"
+          },
+          {
+            "decision": "EXIT_HARD_STOP",
+            "market_at": "2027-01-02T15:20:00+09:00",
+            "prior": {
+              "active": null,
+              "attempts": [
+                [
+                  3,
+                  3,
+                  "FILLED",
+                  true
+                ]
+              ],
+              "cum": 3,
+              "key": "4511bf295c24dcc3aa8ef684d3f567cf42517ea97f2ee621c2fdc864c3271dce",
+              "remaining": 0,
+              "state": "SATISFIED",
+              "target": 3
+            },
+            "qty_before": 7,
+            "result": "EXECUTION_ACTION_ALREADY_SATISFIED",
+            "skip": [
+              "EXECUTION_ACTION_ALREADY_SATISFIED"
+            ],
+            "submitted": 0,
+            "window": "close"
+          }
+        ],
+        "production": false,
+        "remaining": 7,
+        "result": "ORIGINAL_NATIVE_LIFECYCLE",
+        "sibling_economics": [
+          10,
+          "940.0",
+          1
+        ],
+        "source_auth": false,
+        "target_economics": [
+          3,
+          "282.0",
+          1
+        ],
+        "version": "2.0.46"
+      }
+    }
+  ],
+  "official": "https://docs.sqlalchemy.org/en/20/changelog/changelog_20.html#change-2.0.46",
+  "disposition": "4/4 isolated exact original DA baseline. SQLAlchemy 2.0.44 original PG16 native cumulative syntax 42601 reproduced with no applied fill. 2.0.46 original actual native first3 and sibling10 complete each 5/10/15, original residual same target3 blocked. No product dependency change or operating version assumption."
+}
