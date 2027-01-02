@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        load: [5]
+        load: [5,10,15]
     services:
       postgres:
         image: postgres:16
@@ -37,7 +37,7 @@ jobs:
       - name: Exact original and validation files only; ephemeral candidate copy
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = effb1ef8172cb9d456c6ca2b8240fead98756d56
+          test "$(git rev-parse HEAD^)" = 6e3a2a72de7865783348513fa3aab3f1853eb607
           git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests migrations scripts
           test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = ef880405bdcae2e2d039238459074cd029978af9
           test "$(git hash-object trader/compact_core_v4/decision_reservation_handoff.py)" = d3eec09a685d3b22bf03e6dd334fb5f1c48b9b59
@@ -98,7 +98,7 @@ jobs:
           test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/settlement_inbox.py)" = 42e15491f276230219b8a8dbc52269f59e61cd6a
           cp validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/settlement_inbox.py trader/compact_core_v4/settlement_inbox.py
           test "$(git hash-object trader/compact_core_v4/settlement_inbox.py)" = 42e15491f276230219b8a8dbc52269f59e61cd6a
-          test "$(git hash-object validation/test_us_tp1_ordinal2_candidate_0102.py)" = 374d388c1c6eca6ca604b6073270fd9bef68543d
+          test "$(git hash-object validation/test_us_tp1_ordinal2_candidate_0102.py)" = ce3653e3bdebc7f0af911921a5524aea1852684c
           test "$(git hash-object validation/tp1_common_locked_continuation.py)" = 3390fe5cbf713ecdc74db10a5efa967033497c77
           python -m pip install -r requirements.txt
           python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1
