@@ -1110,7 +1110,7 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
                         orphan.update(cycle="orphan-enroll-cycle",attempt_id="orphan-enroll-attempt")
                         db.execute(reg.native_enrollment.insert().values(**orphan))
                     elif audit_case=="ORPHAN_BUY_REFRESH":
-                        orphan=dict(one(db,self.buy.cash_refreshes,dict(attempt_id="a")));orphan["attempt_id"]="orphan-refresh-attempt"
+                        orphan=dict(one(db,self.buy.cash_refreshes,dict(attempt_id="a")));orphan.update(attempt_id="orphan-refresh-attempt",snapshot_id="orphan-cash-refresh-snapshot")
                         db.execute(self.buy.cash_refreshes.insert().values(**orphan))
                     elif audit_case=="ACTION_OWNER":
                         db.execute(g.actions.update().where(g.actions.c.action_key==sell.action_key).values(strategy_owner="FOREIGN"))
