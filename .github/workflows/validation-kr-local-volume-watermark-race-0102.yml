@@ -1,0 +1,124 @@
+name: Validation-only KR local native volume watermark and current writer race prerequisite
+on:
+  push:
+    branches: ["validation-cc-v4-kr-local-volume-watermark-race-0102"]
+permissions:
+  contents: read
+jobs:
+  current-native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact detached original and local diagnostic artifact only
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 53c975387ca1eed0daaf2302ca8835329d805ba6
+          git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests migrations scripts
+          git worktree add --detach "$RUNNER_TEMP/local" d232515e7375610fc4e94e9bcbdd788dbb818827
+          test "$(git hash-object "$RUNNER_TEMP/local/trader/compact_core_v4/native_ws_ingress.py")" = 656cc6e7a26c5b9ac72686868169a5198d788593
+          test "$(git hash-object "$RUNNER_TEMP/local/trader/compact_core_v4/native_ws_trade.py")" = 05af8272235eb3b73dfd9c54faedb0362b13c134
+          test "$(git hash-object "$RUNNER_TEMP/local/trader/compact_core_v4/shared_quotes.py")" = 55692e6ab462337ef1665d9a092022cc0397e405
+          test "$(git hash-object "$RUNNER_TEMP/local/trader/compact_core_v4/ws_owner.py")" = 34f93f10f7c820aec91a3a50b32fcd90ca64c097
+          test "$(git hash-object "$RUNNER_TEMP/local/trader/compact_core_v4/kr_ws_volume.py")" = fae34dc0c6d263deffa779afe318570c53270ff5
+          test "$(git hash-object "$RUNNER_TEMP/local/trader/compact_core_v4/buy_decision_handoff.py")" = df9bac1888c3470d413657f44f86a1fbdf30c546
+          test "$(git hash-object "$RUNNER_TEMP/local/trader/compact_core_v4/kr_session_runtime.py")" = 81f8ed2c253e72f057ab21d22463d9765d004d4a
+          test "$(git hash-object "$RUNNER_TEMP/local/trader/kr/volume_proof.py")" = c2c284b90263c9b99c7d55ada33b1a11cde0abb6
+          test "$(git hash-object "$RUNNER_TEMP/local/tests/compact_core_v4_db/test_kr_session_runtime.py")" = ced375c19d2ada18d7898e1290f3a80227f64230
+          test "$(git hash-object "$RUNNER_TEMP/local/tests/compact_core_v4_db/test_kr_native_opening_admission.py")" = a1fd408e197b7a47fd334b6cc506c875af4bb789
+          test "$(git hash-object "$RUNNER_TEMP/local/tests/compact_core_v4_db/test_kr_session_gate.py")" = ecb38f66524b8c538e3df803945b70aade2f516d
+          test "$(git hash-object "$RUNNER_TEMP/local/tests/compact_core_v4_db/test_buy_cash_gate.py")" = f11757c646857f01716b30cf961a1e4ee730080c
+          test "$(git hash-object "$RUNNER_TEMP/local/tests/compact_core_v4_db/test_reservation_gateway.py")" = 2d53ff81c5c151b4c2ec8bb822610ca93c4135c5
+          test "$(git hash-object "$RUNNER_TEMP/local/tests/compact_core_v4/test_kr_ws_volume.py")" = 056c89df888a5146ca6fc4d72cb3537a7dcb6503
+          test "$(git hash-object "$RUNNER_TEMP/local/tests/compact_core_v4/test_native_ws_ingress.py")" = 434bd0162188410ad1150b1f647430264ce1df66
+          test "$(git hash-object validation/test_kr_native_cumulative_owner_continuity.py)" = 25279cbfd00d887d565a60b95210548888dbb233
+          test "$(git hash-object validation/test_kr_local_volume_prerequisite.py)" = c76c7f44f7603eafdbd419ffedeb703824f0b2b4
+          test "$(git hash-object validation/kr_volume_local_candidate/ws_owner.py)" = af394fe74a3c2974a00f7017b0a098c931feca10
+          cp validation/kr_volume_local_candidate/ws_owner.py "$RUNNER_TEMP/local/trader/compact_core_v4/ws_owner.py"
+          test "$(git hash-object "$RUNNER_TEMP/local/trader/compact_core_v4/ws_owner.py")" = af394fe74a3c2974a00f7017b0a098c931feca10
+          test "$(git -C "$RUNNER_TEMP/local" diff --name-only HEAD -- trader tests migrations scripts)" = trader/compact_core_v4/ws_owner.py
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1
+          mkdir -p "$RUNNER_TEMP/font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: Actual local source lifecycle and unchanged current BUY writer / post-reserve races
+        run: |
+          set -euo pipefail
+          status=0
+          cd "$RUNNER_TEMP/local"
+          for mode in local writer-wait post-reserve; do
+            set +e
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$GITHUB_WORKSPACE/validation" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice STRATEGY_ENV=practice KIS_HTTP_BLOCK=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 KR_VOLUME_LOAD="${{ matrix.load }}" KR_LOCAL_VOLUME_MODE="$mode" SOURCE_ROOT="$PWD" SOURCE_BLOB=af394fe74a3c2974a00f7017b0a098c931feca10 python - <<'PY' | tee -a "$RUNNER_TEMP/local-volume.log"
+          import sys,os,hashlib,unittest,requests
+          from pathlib import Path
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          def deny(*a,**k):raise AssertionError("real HTTP forbidden")
+          requests.sessions.Session.request=deny
+          from trader.compact_core_v4 import ws_owner
+          p=Path(ws_owner.__file__).resolve()
+          assert p==Path(os.environ["SOURCE_ROOT"])/"trader/compact_core_v4/ws_owner.py"
+          raw=p.read_bytes();assert hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()==os.environ["SOURCE_BLOB"]
+          from test_kr_local_volume_prerequisite import LocalContinuity
+          case="test_local_only" if os.environ["KR_LOCAL_VOLUME_MODE"]=="local" else "test_race"
+          r=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([LocalContinuity(case)]))
+          assert r.testsRun==1 and r.wasSuccessful() and not r.skipped
+          PY
+            rc=$?
+            set -e
+            if [ "$rc" -ne 0 ]; then status=1; fi
+          done
+          python - "$RUNNER_TEMP/local-volume.log" "${{ matrix.load }}" <<'PY'
+          import json,sys
+          rows=[json.loads(l.split("KR_LOCAL_VOLUME_PREREQUISITE ",1)[1]) for l in open(sys.argv[1]) if l.startswith("KR_LOCAL_VOLUME_PREREQUISITE ")]
+          assert len(rows)==3 and {x["mode"] for x in rows}=={"local","writer-wait","post-reserve"}
+          assert all(x["load"]==int(sys.argv[2]) and x["candidates"]==8 and x["target_post"]==0 and x["sibling_qty"]==10 and x["sibling_gross"]==940 for x in rows)
+          a={x["mode"]:x for x in rows}
+          assert a["local"]["target_reserved"]==0 and a["writer-wait"]["actual_writer_block"] and not a["post-reserve"]["actual_writer_block"]
+          assert all(a[m]["target_reserved"]==1 and a[m]["newer_known_regression"] and a[m]["original_source_captured"] for m in ("writer-wait","post-reserve"))
+          print("KR_LOCAL_VOLUME_PREREQUISITE_SUMMARY "+json.dumps(rows,sort_keys=True))
+          PY
+          exit "$status"
+      - name: Existing original pure native KR/US ingress and volume tests, diagnostic source only
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/local"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" PYTHONPATH="$PWD" GITHUB_ACTIONS=true KIS_HTTP_BLOCK=1 ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice STRATEGY_ENV=practice PYTHON_DOTENV_DISABLED=1 python - <<'PY'
+          import sys,requests,unittest
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          requests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError("no real HTTP"))
+          import tests.compact_core_v4.test_kr_ws_volume as a
+          import tests.compact_core_v4.test_native_ws_ingress as b
+          loader=unittest.defaultTestLoader
+          suite=unittest.TestSuite([loader.loadTestsFromModule(a),loader.loadTestsFromModule(b)])
+          r=unittest.TextTestRunner(verbosity=2).run(suite)
+          print("KR_LOCAL_VOLUME_ORIGINAL_CONTROLS",r.testsRun,len(r.skipped))
+          assert r.testsRun==12 and r.wasSuccessful() and not r.skipped
+          PY
