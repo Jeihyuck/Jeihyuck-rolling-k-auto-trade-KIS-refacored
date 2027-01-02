@@ -632,7 +632,7 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                 return (build_root(c)==rr and len(legs)==1 and build_leg(c,rr)==legs[0]
                     and build_current(c,rr)==cust and prior==common_root(c)[1])
             kw=dict(runtime=rt,identity=sell,symbol=symbol,writer_term=1,snapshot_id=fresh_snap,
-                market_proof_table=g.us_standard_tp1_proofs,read_root=common_root,read_leg=common_leg,
+                market_proof_table=g.us_standard_tp1_proofs,market_source_tables=(source_table,),read_root=common_root,read_leg=common_leg,
                 read_current=common_current,verify_market_inventory=common_market_inventory,mode=MODE)
             start_locked=perf_counter()
             locked=read_locked_continuation(db,**kw)
@@ -683,12 +683,39 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                 denied=read_locked_continuation(db,**(kw|{"read_current":change_after_current}))
                 self.assertEqual(2,calls2[0]);self.assertEqual("CURRENT_CUSTODY_OR_DEBT_UNPROVEN",denied.status)
                 self.assertFalse(denied.order_authorized);sp.rollback()
+            # Actual current callback can return the old exact value while
+            # changing retained raw source/account poll behind it. The final
+            # independent no-callback fingerprint must deny both.
+            def after_poll(c,rr,inventory):
+                value=build_current(c,rr);calls3[0]+=1
+                if calls3[0]==2:
+                    c.execute(g.balance_poll_state.update().where(g._where(g.balance_poll_state,dict(market="US",account=sell.account_id)))
+                        .values(verified_token="changed-after-current",failures=1))
+                return value
+            calls3=[0]
+            with db.begin_nested() as sp:
+                denied=read_locked_continuation(db,**(kw|{"read_current":after_poll}))
+                self.assertEqual(2,calls3[0]);self.assertEqual("CURRENT_CUSTODY_OR_DEBT_UNPROVEN",denied.status)
+                self.assertFalse(denied.order_authorized);sp.rollback()
+            def after_raw(c,rr,inventory):
+                value=build_current(c,rr);calls4[0]+=1
+                if calls4[0]==2:
+                    forged=native_source.payload()|{"query_id":"changed-after-current"}
+                    c.execute(source_table.update().where(source_table.c.attempt==proof.attempt_id,
+                        source_table.c.kind=="CANCEL_SOURCE").values(body=dump(forged),digest=dg(forged)))
+                return value
+            calls4=[0]
+            with db.begin_nested() as sp:
+                denied=read_locked_continuation(db,**(kw|{"read_current":after_raw}))
+                self.assertEqual(2,calls4[0]);self.assertEqual("CURRENT_CUSTODY_OR_DEBT_UNPROVEN",denied.status)
+                self.assertFalse(denied.order_authorized);sp.rollback()
             restored=read_locked_continuation(db,**kw)
             self.assertEqual(locked,restored)
             print("COMMON_LOCKED_CONTINUATION_ACTUAL_US",dict(load=n,stage_roots=2,selected_attempts=1,remaining=2,
                 diagnostic_qty=locked.continuation.diagnostic_qty,source_inventory_digest=locked.inventory_digest,
                 typed_incomplete_sources=4,unscoped_orphan_controls=2,exact_evidence_corruption_denied=True,
-                fresh_action_change_denied=True,restored=True,order_authorized=False,stage_completed=False,
+                fresh_action_change_denied=True,after_current_poll_change_denied=True,after_current_raw_rehash_denied=True,
+                restored=True,order_authorized=False,stage_completed=False,
                 local_audit_ms=locked_ms,raw_source_authenticated=False),flush=True)
         # Neither current dedicated first-claim route nor exact old generic
         # lower reserve can authorize continuation. The latter is diagnostic

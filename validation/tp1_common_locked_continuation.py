@@ -25,6 +25,8 @@ from tp1_common_orderless_continuation import (
 
 MAX_PRIOR=8
 MAX_RECEIPTS=256
+MAX_MARKET_SOURCE_ROWS=256
+MAX_MARKET_SOURCE_BODY=524288
 MODE="ISOLATED_SELECTED_CYCLE_CLOSED_WORLD_NO_AUTHORITY"
 
 
@@ -115,11 +117,12 @@ class BoundedLinkedInventory:
     applications:tuple=()
     evidence:tuple=()
     typed_proofs:tuple=()
+    market_sources:tuple=()
     fingerprint:str|None=None
     order_authorized:bool=False
 
 
-def read_bounded_linked_inventory(c,*,runtime,identity,symbol,prior,market_proof_table,mode):
+def read_bounded_linked_inventory(c,*,runtime,identity,symbol,prior,market_proof_table,market_source_tables,mode):
     """One bounded linked projection + complete dedicated fixture closure.
 
     No write/commit, no KIS I/O, no order permission. Caller holds original
@@ -132,7 +135,11 @@ def read_bounded_linked_inventory(c,*,runtime,identity,symbol,prior,market_proof
         need(mode==MODE and c.engine is g.engine and c.in_transaction() and type(prior) is tuple
             and 1<=len(prior)<=MAX_PRIOR and all(type(p) is PriorTerminalRoot for p in prior)
             and type(market_proof_table) is sa.Table and {"attempt_id","proof_digest"}<=set(market_proof_table.c.keys())
-            and market_proof_table.metadata is g.metadata,"INVENTORY_CONTEXT_UNPROVEN")
+            and market_proof_table.metadata is g.metadata
+            and type(market_source_tables) is tuple and 1<=len(market_source_tables)<=4
+            and all(type(tab) is sa.Table and {"kind","body","digest"}<=set(tab.c.keys()) and
+                    ("attempt" in tab.c or "attempt_id" in tab.c) for tab in market_source_tables)
+            and len({tab.name for tab in market_source_tables})==len(market_source_tables),"INVENTORY_CONTEXT_UNPROVEN")
         keys={i.action_key}|{p.identity.action_key for p in prior}
         prior_ids={p.attempt_id for p in prior}
         need(len(keys)==len(prior)+1 and len(prior_ids)==len(prior),"PRIOR_ROOT_INVENTORY_UNPROVEN")
@@ -233,11 +240,22 @@ def read_bounded_linked_inventory(c,*,runtime,identity,symbol,prior,market_proof
         evid=[dict(x) for x in c.execute(sa.select(evidence).limit(MAX_RECEIPTS+1)).mappings().all()]
         need(len(apps)<=len(ids) and len(evid)<=MAX_RECEIPTS
              and all(x["client_order_key"] in clients for x in apps+evid),"ORPHAN_OR_UNMATCHED_ECONOMICS")
+        market_sources=[]
+        for tab in market_source_tables:
+            rows=[dict(x) for x in c.execute(sa.select(tab).limit(MAX_MARKET_SOURCE_ROWS+1)).mappings().all()]
+            attempt_field="attempt_id" if "attempt_id" in tab.c else "attempt"
+            need(1<=len(rows)<=MAX_MARKET_SOURCE_ROWS and all(row[attempt_field] in set(stage_ids) and text(row["kind"])
+                and type(row["body"]) is str and 0<len(row["body"])<=MAX_MARKET_SOURCE_BODY
+                and len(row["body"].encode("utf-8"))<=MAX_MARKET_SOURCE_BODY
+                and is_sha(row["digest"]) and hash_text(row["body"])==row["digest"] for row in rows),
+                "RETAINED_MARKET_SOURCE_INVENTORY_UNPROVEN")
+            market_sources.append((tab.name,tuple(rows)))
         fingerprint=digest(dict(linked={tab.name:_rows_digest(list(by_table[tab].values())) for tab in tables},
             events=_rows_digest(events),receipts=_rows_digest(rec),cancel=_rows_digest(cancel),
-            applications=_rows_digest(apps),evidence=_rows_digest(evid),typed_proofs=_rows_digest(proof_rows)))
+            applications=_rows_digest(apps),evidence=_rows_digest(evid),typed_proofs=_rows_digest(proof_rows),
+            market_sources={name:_rows_digest(rows) for name,rows in market_sources}))
         return BoundedLinkedInventory("BOUNDED_LINKED_INVENTORY_AUDIT_ONLY",tuple(linked),tuple(events),tuple(rec),tuple(cancel),
-            tuple(apps),tuple(evid),tuple(proof_rows),fingerprint)
+            tuple(apps),tuple(evid),tuple(proof_rows),tuple(market_sources),fingerprint)
     except IncompleteInventory as exc:return fail(str(exc))
     except (ValueError,TypeError,KeyError,IndexError,AttributeError,ArithmeticError,RuntimeError,sa.exc.SQLAlchemyError):
         return fail("LINKED_INVENTORY_SOURCE_UNPROVEN")
@@ -372,7 +390,7 @@ class LockedContinuationAudit:
     stage_completed:bool=False
 
 
-def read_locked_continuation(c,*,runtime,identity,symbol,writer_term,snapshot_id,market_proof_table,
+def read_locked_continuation(c,*,runtime,identity,symbol,writer_term,snapshot_id,market_proof_table,market_source_tables,
         read_root,read_leg,read_current,verify_market_inventory,mode):
     """Exact original fixture writer/custody locks + read-only audit only.
 
@@ -400,8 +418,16 @@ def read_locked_continuation(c,*,runtime,identity,symbol,writer_term,snapshot_id
             b=g.binding
             bound=c.execute(sa.select(b.c.owner,b.c.lifecycle).where(g._where(b,dict(**physical,epoch=i.trading_epoch_id))).limit(2)).all()
             need(bound==[(i.strategy_owner,i.lifecycle_id)],"CURRENT_OWNERSHIP_UNPROVEN")
-            return dict(w),dict(inv)
-        initial_writer,initial_custody=locked_source()
+            # US current account-source proof also depends on the durable poll
+            # owner/token/digest/failure state. It is not part of custody row.
+            # This actual prototype supports the US selected fixture only;
+            # KR future source-specific poll/authority proof is not inferred.
+            need(i.market=="US","CURRENT_MARKET_SOURCE_NOT_SUPPORTED")
+            poll=c.execute(sa.select(g.balance_poll_state).where(
+                g._where(g.balance_poll_state,dict(market=i.market,account=i.account_id)))).mappings().one_or_none()
+            need(poll is not None,"CURRENT_ACCOUNT_SOURCE_POLL_UNPROVEN")
+            return dict(w),dict(inv),dict(poll)
+        initial_writer,initial_custody,initial_poll=locked_source()
         selected=read_root(c)
         need(type(selected) is tuple and len(selected)==3,"ROOT_SOURCE_UNPROVEN")
         root,prior,proof=selected
@@ -414,7 +440,7 @@ def read_locked_continuation(c,*,runtime,identity,symbol,writer_term,snapshot_id
             and buys[0].quantity-sum(p.quantity for p in prior if p.side=="SELL")==root.initial_holding,"PRIOR_ROOT_CONSERVATION_UNPROVEN")
         def inventory_read():
             return read_bounded_linked_inventory(c,runtime=runtime,identity=i,symbol=symbol,prior=prior,
-                market_proof_table=market_proof_table,mode=mode)
+                market_proof_table=market_proof_table,market_source_tables=market_source_tables,mode=mode)
         inventory=inventory_read()
         need(inventory.status=="BOUNDED_LINKED_INVENTORY_AUDIT_ONLY",inventory.status)
         stage=sorted((x for x in inventory.linked if x.action["action_key"]==i.action_key),key=lambda x:x.attempt["attempt_no"])
@@ -443,17 +469,19 @@ def read_locked_continuation(c,*,runtime,identity,symbol,writer_term,snapshot_id
             fresh=inventory_read()
             if fresh.status!="BOUNDED_LINKED_INVENTORY_AUDIT_ONLY" or fresh.fingerprint!=inventory.fingerprint:return False
             if _stage_action(fresh,root)!=aa:return False
-            fw,fc=locked_source()
-            if fw!=initial_writer or fc!=initial_custody:return False
+            fw,fc,fp=locked_source()
+            if fw!=initial_writer or fc!=initial_custody or fp!=initial_poll:return False
             _receipt_economics(fresh,root,prior,ll)
             if verify_market_inventory(c,root,prior,deepcopy(fresh),ll) is not True:return False
             actual=read_current(c,root,deepcopy(fresh))
             # Last original action/linked projection compare catches any
             # unexpected in-transaction callback change; proper mutators
             # also honor common writer lock; no real post-read authority.
-            last=inventory_read();lw,lc=locked_source()
+            last=inventory_read();lw,lc,lp=locked_source()
+            # No market callback after these independent final reads; raw
+            # source rows and account poll are now in the final comparison.
             return (actual==cu and last.status=="BOUNDED_LINKED_INVENTORY_AUDIT_ONLY" and last.fingerprint==inventory.fingerprint
-                and _stage_action(last,root)==aa and lw==initial_writer and lc==initial_custody)
+                and _stage_action(last,root)==aa and lw==initial_writer and lc==initial_custody and lp==initial_poll)
         result=audit_continuation(root=root,legs=legs,action=action,custody=current,verify_root=verify_root,
             verify_attempt=verify_attempt,verify_current=verify_current)
         return LockedContinuationAudit(result.status,result,inventory.fingerprint)
