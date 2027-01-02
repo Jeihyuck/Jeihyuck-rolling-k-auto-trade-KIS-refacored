@@ -1,0 +1,545 @@
+{
+  "source": "0faff59d3a942d9afde253db5793fc3e6c2adf64",
+  "selected_run": 53293421605,
+  "selected_evidence": "3be2ef47837b4f3c4ea4a9b81d27c17c6b920924",
+  "stock_runs": [
+    53293422179,
+    53293424397,
+    53293581735
+  ],
+  "stock_passed": 75,
+  "raw": {
+    "runtime-receipts": [
+      {
+        "id": 165042780454,
+        "name": "stock-runtime-receipts (5, test_kr_session_runtime, KRRuntimeProtection.test_wrong_raw_attempt_or...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:54:11.3734880Z KR_HARD_LOGICAL_STOCK test_kr_session_runtime KRRuntimeProtection.test_wrong_raw_attempt_or_tampered_proof_cannot_arm"
+        ],
+        "raw": [
+          "2027-01-02T11:54:11.3717685Z Ran 1 test in 0.344s",
+          "2027-01-02T11:54:11.3718466Z OK"
+        ]
+      },
+      {
+        "id": 165042780576,
+        "name": "stock-runtime-receipts (2, test_kr_session_runtime, KRRuntimeProtection.test_missing_tp_evidence_...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:55:18.3720323Z KR_HARD_LOGICAL_STOCK test_kr_session_runtime KRRuntimeProtection.test_missing_tp_evidence_does_not_block_next_price_hard_stop"
+        ],
+        "raw": [
+          "2027-01-02T11:55:18.3706986Z Ran 1 test in 0.583s",
+          "2027-01-02T11:55:18.3707675Z OK"
+        ]
+      },
+      {
+        "id": 165042780628,
+        "name": "stock-runtime-receipts (12, test_kr_pb1_full_protection_scaling, KRFullProtectionScaling.test_kr_...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:54:17.6854680Z KR_HARD_LOGICAL_STOCK test_kr_pb1_full_protection_scaling KRFullProtectionScaling.test_kr_full_native_protection_constant_per_event_work_with_roster_growth"
+        ],
+        "raw": [
+          "2027-01-02T11:54:17.6835270Z Ran 1 test in 2.346s",
+          "2027-01-02T11:54:17.6835605Z OK"
+        ]
+      },
+      {
+        "id": 165042780630,
+        "name": "stock-runtime-receipts (15, test_settlement_inbox, SettlementInboxContract.test_receipt_ack_failu...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:54:10.2825081Z KR_HARD_LOGICAL_STOCK test_settlement_inbox SettlementInboxContract.test_receipt_ack_failure_rolls_back_entire_sell_and_legacy_pending_replays"
+        ],
+        "raw": [
+          "2027-01-02T11:54:10.2827750Z Ran 1 test in 0.170s",
+          "2027-01-02T11:54:10.2828578Z OK"
+        ]
+      },
+      {
+        "id": 165042780641,
+        "name": "stock-runtime-receipts (13, test_settlement_inbox, SettlementInboxContract.test_partial_then_full...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:55:16.1609115Z KR_HARD_LOGICAL_STOCK test_settlement_inbox SettlementInboxContract.test_partial_then_full_and_replay_atomic"
+        ],
+        "raw": [
+          "2027-01-02T11:55:16.1596499Z Ran 1 test in 0.237s",
+          "2027-01-02T11:55:16.1597442Z OK"
+        ]
+      },
+      {
+        "id": 165042780644,
+        "name": "stock-runtime-receipts (1, test_kr_session_runtime, KRRuntimeProtection.test_pb1_native_tp_and_ha...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:54:09.2103217Z KR_HARD_LOGICAL_STOCK test_kr_session_runtime KRRuntimeProtection.test_pb1_native_tp_and_hard_stop_independent_of_held_entry_and_ack"
+        ],
+        "raw": [
+          "2027-01-02T11:54:09.2101292Z Ran 1 test in 0.520s",
+          "2027-01-02T11:54:09.2101990Z OK"
+        ]
+      },
+      {
+        "id": 165042780646,
+        "name": "stock-runtime-receipts (4, test_kr_session_runtime, KRRuntimeProtection.test_prior_stage_flags_an...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:53:59.5577584Z KR_HARD_LOGICAL_STOCK test_kr_session_runtime KRRuntimeProtection.test_prior_stage_flags_and_wrong_position_identity_never_arm"
+        ],
+        "raw": [
+          "2027-01-02T11:53:59.5579969Z Ran 1 test in 0.298s",
+          "2027-01-02T11:53:59.5580586Z OK"
+        ]
+      },
+      {
+        "id": 165042780658,
+        "name": "stock-runtime-receipts (8, test_kr_session_runtime, KRRuntimeProtection.test_afternoon_retires_pr...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:53:59.8543299Z KR_HARD_LOGICAL_STOCK test_kr_session_runtime KRRuntimeProtection.test_afternoon_retires_previous_am_advisory_only"
+        ],
+        "raw": [
+          "2027-01-02T11:53:59.8544732Z Ran 1 test in 0.360s",
+          "2027-01-02T11:53:59.8545250Z OK"
+        ]
+      },
+      {
+        "id": 165042780662,
+        "name": "stock-runtime-receipts (7, test_kr_session_runtime, KRRuntimeProtection.test_custody_revision_and...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:53:59.5289638Z KR_HARD_LOGICAL_STOCK test_kr_session_runtime KRRuntimeProtection.test_custody_revision_and_final_quote_deadline_checked_after_lock"
+        ],
+        "raw": [
+          "2027-01-02T11:53:59.5291983Z Ran 1 test in 0.226s",
+          "2027-01-02T11:53:59.5292780Z OK"
+        ]
+      },
+      {
+        "id": 165042780685,
+        "name": "stock-runtime-receipts (6, test_kr_session_runtime, KRRuntimeProtection.test_raw_linked_advisory_...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:53:59.5410216Z KR_HARD_LOGICAL_STOCK test_kr_session_runtime KRRuntimeProtection.test_raw_linked_advisory_without_native_policy_proof_not_armed"
+        ],
+        "raw": [
+          "2027-01-02T11:53:59.5412017Z Ran 1 test in 0.270s",
+          "2027-01-02T11:53:59.5412381Z OK"
+        ]
+      },
+      {
+        "id": 165042780696,
+        "name": "stock-runtime-receipts (3, test_kr_session_runtime, KRRuntimeProtection.test_native_soft_confirma...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:55:20.1377663Z KR_HARD_LOGICAL_STOCK test_kr_session_runtime KRRuntimeProtection.test_native_soft_confirmation_not_counted_from_each_ws_event"
+        ],
+        "raw": [
+          "2027-01-02T11:55:20.1376395Z Ran 1 test in 0.334s",
+          "2027-01-02T11:55:20.1376817Z OK"
+        ]
+      },
+      {
+        "id": 165042780699,
+        "name": "stock-runtime-receipts (21, test_settlement_inbox, SettlementInboxContract.test_attempt_conflict_...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:55:37.8436245Z KR_HARD_LOGICAL_STOCK test_settlement_inbox SettlementInboxContract.test_attempt_conflict_precedes_peer_conflict"
+        ],
+        "raw": [
+          "2027-01-02T11:55:37.8429896Z Ran 1 test in 0.206s",
+          "2027-01-02T11:55:37.8430746Z OK"
+        ]
+      },
+      {
+        "id": 165042780724,
+        "name": "stock-runtime-receipts (17, test_settlement_inbox, SettlementInboxContract.test_restart_uses_dura...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:55:17.9598234Z KR_HARD_LOGICAL_STOCK test_settlement_inbox SettlementInboxContract.test_restart_uses_durable_receipt"
+        ],
+        "raw": [
+          "2027-01-02T11:55:17.9600095Z Ran 1 test in 0.213s",
+          "2027-01-02T11:55:17.9600385Z OK"
+        ]
+      },
+      {
+        "id": 165042780743,
+        "name": "stock-runtime-receipts (10, test_kr_session_runtime, KRRuntimeBuy.test_native_buy_partial_final_r...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:54:12.9333142Z KR_HARD_LOGICAL_STOCK test_kr_session_runtime KRRuntimeBuy.test_native_buy_partial_final_receipt_after_close_and_restart"
+        ],
+        "raw": [
+          "2027-01-02T11:54:12.9331404Z Ran 1 test in 1.175s",
+          "2027-01-02T11:54:12.9331883Z OK"
+        ]
+      },
+      {
+        "id": 165042780748,
+        "name": "stock-runtime-receipts (19, test_settlement_inbox, SettlementInboxContract.test_original_broker_o...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:54:13.0872155Z KR_HARD_LOGICAL_STOCK test_settlement_inbox SettlementInboxContract.test_original_broker_order_collision_fences_both_symbols"
+        ],
+        "raw": [
+          "2027-01-02T11:54:13.0861859Z Ran 1 test in 0.179s",
+          "2027-01-02T11:54:13.0862386Z OK"
+        ]
+      },
+      {
+        "id": 165042780749,
+        "name": "stock-runtime-receipts (14, test_settlement_inbox, SettlementInboxContract.test_receipt_pending_s...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:55:15.9043915Z KR_HARD_LOGICAL_STOCK test_settlement_inbox SettlementInboxContract.test_receipt_pending_survives_economic_failure_and_other_symbol_independent"
+        ],
+        "raw": [
+          "2027-01-02T11:55:15.9045373Z Ran 1 test in 0.168s",
+          "2027-01-02T11:55:15.9045578Z OK"
+        ]
+      },
+      {
+        "id": 165042780757,
+        "name": "stock-runtime-receipts (18, test_settlement_inbox, SettlementInboxContract.test_us_infinite_nativ...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:55:11.4210303Z KR_HARD_LOGICAL_STOCK test_settlement_inbox SettlementInboxContract.test_us_infinite_native_claim_uses_same_settlement_kernel"
+        ],
+        "raw": [
+          "2027-01-02T11:55:11.4202835Z Ran 1 test in 0.185s",
+          "2027-01-02T11:55:11.4203431Z OK"
+        ]
+      },
+      {
+        "id": 165042780800,
+        "name": "stock-runtime-receipts (9, test_kr_session_runtime, KRRuntimeBuy.test_native_buy_requires_witness...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:55:35.5961995Z KR_HARD_LOGICAL_STOCK test_kr_session_runtime KRRuntimeBuy.test_native_buy_requires_witness_and_exact_fresh_linked_preio"
+        ],
+        "raw": [
+          "2027-01-02T11:55:35.5961590Z Ran 1 test in 0.202s",
+          "2027-01-02T11:55:35.5962644Z OK"
+        ]
+      },
+      {
+        "id": 165042780824,
+        "name": "stock-runtime-receipts (22, test_settlement_inbox, SettlementInboxContract.test_missing_ack_or_wr...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:56:11.9939435Z KR_HARD_LOGICAL_STOCK test_settlement_inbox SettlementInboxContract.test_missing_ack_or_wrong_original_order_not_applied"
+        ],
+        "raw": [
+          "2027-01-02T11:56:11.9938365Z Ran 1 test in 0.139s",
+          "2027-01-02T11:56:11.9940821Z OK"
+        ]
+      },
+      {
+        "id": 165042780839,
+        "name": "stock-runtime-receipts (11, test_kr_session_runtime, KRRuntimeBuy.test_native_ws_bar_to_runtime_b...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:55:18.1447355Z KR_HARD_LOGICAL_STOCK test_kr_session_runtime KRRuntimeBuy.test_native_ws_bar_to_runtime_buy_and_fake_dispatch"
+        ],
+        "raw": [
+          "2027-01-02T11:55:18.1442659Z Ran 1 test in 0.267s",
+          "2027-01-02T11:55:18.1443531Z OK"
+        ]
+      },
+      {
+        "id": 165042780851,
+        "name": "stock-runtime-receipts (20, test_settlement_inbox, SettlementInboxContract.test_exact_ack_replay_...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:55:26.4510569Z KR_HARD_LOGICAL_STOCK test_settlement_inbox SettlementInboxContract.test_exact_ack_replay_one_identity_read_across_kr_and_us"
+        ],
+        "raw": [
+          "2027-01-02T11:55:26.4508973Z Ran 1 test in 0.465s",
+          "2027-01-02T11:55:26.4511075Z OK"
+        ]
+      },
+      {
+        "id": 165042781103,
+        "name": "stock-runtime-receipts (16, test_settlement_inbox, SettlementInboxContract.test_receipt_state_con...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:56:24.2480061Z KR_HARD_LOGICAL_STOCK test_settlement_inbox SettlementInboxContract.test_receipt_state_conflict_during_sell_settlement_rolls_back"
+        ],
+        "raw": [
+          "2027-01-02T11:56:24.2480957Z Ran 1 test in 0.335s",
+          "2027-01-02T11:56:24.2481222Z OK"
+        ]
+      }
+    ],
+    "gateway-fence": [
+      {
+        "id": 165042787809,
+        "name": "stock-gateway-fence (7, test_reservation_gateway, ReservationGatewayContract.test_us_native_TQQQ_...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:54:05.3233870Z KR_HARD_LOGICAL_STOCK test_reservation_gateway ReservationGatewayContract.test_us_native_TQQQ_action_and_kr_market_inventory_isolated"
+        ],
+        "raw": [
+          "2027-01-02T11:54:05.3236699Z Ran 1 test in 0.168s",
+          "2027-01-02T11:54:05.3237480Z OK"
+        ]
+      },
+      {
+        "id": 165042788018,
+        "name": "stock-gateway-fence (17, test_preio_fence, PreIOFenceContract.test_fresh_sell_arm_and_final_guard...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:53:56.0974090Z KR_HARD_LOGICAL_STOCK test_preio_fence PreIOFenceContract.test_fresh_sell_arm_and_final_guard_sql_for_thirty_holdings"
+        ],
+        "raw": [
+          "2027-01-02T11:53:56.0967272Z Ran 1 test in 0.760s",
+          "2027-01-02T11:53:56.0967707Z OK"
+        ]
+      },
+      {
+        "id": 165042788051,
+        "name": "stock-gateway-fence (18, test_preio_fence, PreIOFenceContract.test_pending_receipt_after_arm_fenc...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:55:14.4569850Z KR_HARD_LOGICAL_STOCK test_preio_fence PreIOFenceContract.test_pending_receipt_after_arm_fences_and_other_symbol_is_independent"
+        ],
+        "raw": [
+          "2027-01-02T11:55:14.4568500Z Ran 1 test in 0.132s",
+          "2027-01-02T11:55:14.4569058Z OK"
+        ]
+      },
+      {
+        "id": 165042788054,
+        "name": "stock-gateway-fence (10, test_preio_fence, PreIOFenceContract.test_lost_ack_never_resends_after_n...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:55:23.6266382Z KR_HARD_LOGICAL_STOCK test_preio_fence PreIOFenceContract.test_lost_ack_never_resends_after_new_process"
+        ],
+        "raw": [
+          "2027-01-02T11:55:23.6267220Z Ran 1 test in 0.197s",
+          "2027-01-02T11:55:23.6267771Z OK"
+        ]
+      },
+      {
+        "id": 165042788059,
+        "name": "stock-gateway-fence (1, test_reservation_gateway, ReservationGatewayContract.test_two_native_owne...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:54:16.4200236Z KR_HARD_LOGICAL_STOCK test_reservation_gateway ReservationGatewayContract.test_two_native_owners_compete_for_same_physical_inventory"
+        ],
+        "raw": [
+          "2027-01-02T11:54:16.4183171Z Ran 1 test in 0.150s",
+          "2027-01-02T11:54:16.4183688Z OK"
+        ]
+      },
+      {
+        "id": 165042788068,
+        "name": "stock-gateway-fence (19, test_preio_fence, PreIOFenceContract.test_reservation_or_active_attempt_...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:54:20.5342750Z KR_HARD_LOGICAL_STOCK test_preio_fence PreIOFenceContract.test_reservation_or_active_attempt_mismatch_fences_final_send"
+        ],
+        "raw": [
+          "2027-01-02T11:54:20.5335131Z Ran 1 test in 0.126s",
+          "2027-01-02T11:54:20.5335509Z OK"
+        ]
+      },
+      {
+        "id": 165042788083,
+        "name": "stock-gateway-fence (4, test_reservation_gateway, ReservationGatewayContract.test_writer_rotation...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:56:15.0887867Z KR_HARD_LOGICAL_STOCK test_reservation_gateway ReservationGatewayContract.test_writer_rotation_does_not_release_reservation"
+        ],
+        "raw": [
+          "2027-01-02T11:56:15.0888740Z Ran 1 test in 0.120s",
+          "2027-01-02T11:56:15.0891541Z OK"
+        ]
+      },
+      {
+        "id": 165042788101,
+        "name": "stock-gateway-fence (15, test_preio_fence, PreIOFenceContract.test_writer_rotation_waits_for_infl...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:54:02.7100405Z KR_HARD_LOGICAL_STOCK test_preio_fence PreIOFenceContract.test_writer_rotation_waits_for_inflight_fake_transport"
+        ],
+        "raw": [
+          "2027-01-02T11:54:02.7094201Z Ran 1 test in 0.269s",
+          "2027-01-02T11:54:02.7094700Z OK"
+        ]
+      },
+      {
+        "id": 165042788108,
+        "name": "stock-gateway-fence (9, test_preio_fence, PreIOFenceContract.test_old_writer_after_arm_cannot_send)",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:54:10.4835413Z KR_HARD_LOGICAL_STOCK test_preio_fence PreIOFenceContract.test_old_writer_after_arm_cannot_send"
+        ],
+        "raw": [
+          "2027-01-02T11:54:10.4837456Z Ran 1 test in 0.201s",
+          "2027-01-02T11:54:10.4838276Z OK"
+        ]
+      },
+      {
+        "id": 165042788125,
+        "name": "stock-gateway-fence (8, test_preio_fence, PreIOFenceContract.test_duplicate_process_local_permit_...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:56:22.8267602Z KR_HARD_LOGICAL_STOCK test_preio_fence PreIOFenceContract.test_duplicate_process_local_permit_only_one_request"
+        ],
+        "raw": [
+          "2027-01-02T11:56:22.8257092Z Ran 1 test in 0.187s",
+          "2027-01-02T11:56:22.8257333Z OK"
+        ]
+      },
+      {
+        "id": 165042788129,
+        "name": "stock-gateway-fence (6, test_reservation_gateway, ReservationGatewayContract.test_pending_receipt...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:55:26.4400179Z KR_HARD_LOGICAL_STOCK test_reservation_gateway ReservationGatewayContract.test_pending_receipt_scope_index_avoids_accumulated_history_and_preserves_fences"
+        ],
+        "raw": [
+          "2027-01-02T11:55:26.4348208Z Ran 1 test in 0.462s",
+          "2027-01-02T11:55:26.4348544Z OK"
+        ]
+      },
+      {
+        "id": 165042788132,
+        "name": "stock-gateway-fence (14, test_preio_fence, PreIOFenceContract.test_final_quote_evidence_missing_f...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:55:18.1241577Z KR_HARD_LOGICAL_STOCK test_preio_fence PreIOFenceContract.test_final_quote_evidence_missing_fences"
+        ],
+        "raw": [
+          "2027-01-02T11:55:18.1225834Z Ran 1 test in 0.185s",
+          "2027-01-02T11:55:18.1226583Z OK"
+        ]
+      },
+      {
+        "id": 165042788133,
+        "name": "stock-gateway-fence (3, test_reservation_gateway, ReservationGatewayContract.test_wrong_writer_sn...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:55:26.2204360Z KR_HARD_LOGICAL_STOCK test_reservation_gateway ReservationGatewayContract.test_wrong_writer_snapshot_binding_and_scope"
+        ],
+        "raw": [
+          "2027-01-02T11:55:26.2205281Z Ran 1 test in 0.164s",
+          "2027-01-02T11:55:26.2205781Z OK"
+        ]
+      },
+      {
+        "id": 165042788134,
+        "name": "stock-gateway-fence (13, test_preio_fence, PreIOFenceContract.test_new_custody_uncertainty_after_...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:55:55.9256597Z KR_HARD_LOGICAL_STOCK test_preio_fence PreIOFenceContract.test_new_custody_uncertainty_after_arm_fences"
+        ],
+        "raw": [
+          "2027-01-02T11:55:55.9251381Z Ran 1 test in 0.122s",
+          "2027-01-02T11:55:55.9251898Z OK"
+        ]
+      },
+      {
+        "id": 165042788161,
+        "name": "stock-gateway-fence (11, test_preio_fence, PreIOFenceContract.test_crash_after_fake_request_leave...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:56:32.8268771Z KR_HARD_LOGICAL_STOCK test_preio_fence PreIOFenceContract.test_crash_after_fake_request_leaves_durable_possible_send"
+        ],
+        "raw": [
+          "2027-01-02T11:56:32.8250045Z Ran 1 test in 0.189s",
+          "2027-01-02T11:56:32.8250633Z OK"
+        ]
+      },
+      {
+        "id": 165042788170,
+        "name": "stock-gateway-fence (5, test_reservation_gateway, ReservationGatewayContract.test_native_claim_an...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:56:24.7457657Z KR_HARD_LOGICAL_STOCK test_reservation_gateway ReservationGatewayContract.test_native_claim_and_reservation_roll_back_together"
+        ],
+        "raw": [
+          "2027-01-02T11:56:24.7452709Z Ran 1 test in 0.141s",
+          "2027-01-02T11:56:24.7453021Z OK"
+        ]
+      },
+      {
+        "id": 165042788187,
+        "name": "stock-gateway-fence (12, test_preio_fence, PreIOFenceContract.test_crash_before_fake_request_no_r...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:56:34.8366137Z KR_HARD_LOGICAL_STOCK test_preio_fence PreIOFenceContract.test_crash_before_fake_request_no_resend_without_proof"
+        ],
+        "raw": [
+          "2027-01-02T11:56:34.8362129Z Ran 1 test in 0.194s",
+          "2027-01-02T11:56:34.8362968Z OK"
+        ]
+      },
+      {
+        "id": 165042788197,
+        "name": "stock-gateway-fence (2, test_reservation_gateway, ReservationGatewayContract.test_partial_capacit...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:56:34.9232934Z KR_HARD_LOGICAL_STOCK test_reservation_gateway ReservationGatewayContract.test_partial_capacity_and_exact_attempt_replay"
+        ],
+        "raw": [
+          "2027-01-02T11:56:34.9235543Z Ran 1 test in 0.190s",
+          "2027-01-02T11:56:34.9236253Z OK"
+        ]
+      },
+      {
+        "id": 165042788372,
+        "name": "stock-gateway-fence (16, test_preio_fence, PreIOFenceContract.test_arm_failure_native_claim_rollb...",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:56:33.5511821Z KR_HARD_LOGICAL_STOCK test_preio_fence PreIOFenceContract.test_arm_failure_native_claim_rollback"
+        ],
+        "raw": [
+          "2027-01-02T11:56:33.5511070Z Ran 1 test in 0.194s",
+          "2027-01-02T11:56:33.5513298Z OK"
+        ]
+      }
+    ],
+    "shared": [
+      {
+        "id": 165043281171,
+        "name": "stock-shared-core (1, tests/test_shared_settlement_ledger.py, 12)",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:55:13.7643987Z KR_HARD_LOGICAL_SHARED_STOCK tests/test_shared_settlement_ledger.py 12"
+        ],
+        "raw": [
+          "2027-01-02T11:55:13.7643660Z 12 passed in 1.13s"
+        ]
+      },
+      {
+        "id": 165043281393,
+        "name": "stock-shared-core (2, tests/test_shared_settlement_postgres.py, 5)",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:55:42.7000952Z KR_HARD_LOGICAL_SHARED_STOCK tests/test_shared_settlement_postgres.py 5"
+        ],
+        "raw": [
+          "2027-01-02T11:55:42.7000607Z 5 passed in 1.11s"
+        ]
+      },
+      {
+        "id": 165043281628,
+        "name": "stock-shared-core (3, tests/test_settlement_release_gates.py, 17)",
+        "status": "success",
+        "markers": [
+          "2027-01-02T11:56:38.0264308Z KR_HARD_LOGICAL_SHARED_STOCK tests/test_settlement_release_gates.py 17"
+        ],
+        "raw": [
+          "2027-01-02T11:56:38.0263625Z 17 passed in 1.45s"
+        ]
+      }
+    ]
+  },
+  "product": false
+}
