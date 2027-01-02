@@ -90,7 +90,11 @@ class USNativeReadProjection:
         if not all(type(v) is bool for v in (self.other_attempt,self.pending,self.cancelled,self.alias_conflict)):
             raise ValueError("exact projected presence flags")
         for table in tables:
-            self.rows[table]=None if row is None or any(row[col] is None for col in table.primary_key.columns) else {
+            # SQLAlchemy Alias primary_key is ColumnSet, not the original
+            # Table PrimaryKeyConstraint. This one alias is exactly the
+            # original first event identity key; do not coerce other keys.
+            pk=(first.c.identity,) if table is first else tuple(table.primary_key.columns)
+            self.rows[table]=None if row is None or any(row[col] is None for col in pk) else {
                 col.name:row[col] for col in table.columns}
         self.fingerprint=digest(_primitive(dict(keys=self.keys,rows={table.name:self.rows[table] for table in tables},
             flags=(self.other_attempt,self.pending,self.cancelled,self.alias_conflict),cardinality_valid=self.cardinality_valid,target_event_seed=self.target_event_seed)))
