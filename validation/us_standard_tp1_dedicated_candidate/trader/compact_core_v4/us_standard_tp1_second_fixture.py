@@ -299,7 +299,7 @@ class USStandardTP1SecondFixture:
               "exact retained first terminal source")
         return root,buy,leg
 
-    def _active_inventory(self,c,proof,*,phase,receipt=None,observation=None,cancel_proof=None,cancel_custody=None):
+    def _active_inventory(self,c,proof,*,phase,receipt=None,observation=None,cancel_proof=None,cancel_custody=None,third_extension=None):
         """Exact selected fixture inventory; the common terminal audit is never
         called on an active action. Only the own ordinal2 envelope is added.
         All native source/market-specific economics re-read under caller lock.
@@ -309,6 +309,13 @@ class USStandardTP1SecondFixture:
         _check(partial_mode is self.partial_mode and (phase not in ("CANCEL","TERMINAL") or partial_mode is True),"exact durable partial fixture mode")
         cancelled=phase=="TERMINAL";after_partial=phase in ("CANCEL","TERMINAL")
         root,buy,leg=self._prefix(c,proof)
+        if third_extension is not None:
+            from .us_standard_tp1_third_fixture import USStandardTP1ThirdActiveProjection,USStandardTP1ThirdFixture
+            authority=self.parent.third
+            _check(type(authority) is USStandardTP1ThirdFixture and authority.second is self
+                and authority._extension_context.get()==(c,third_extension) and phase=="TERMINAL" and type(third_extension) is USStandardTP1ThirdActiveProjection
+                and third_extension.second_proof==proof and third_extension.proof.identity==i
+                and third_extension.proof.target_digest==root.target_digest,"exact private third extension")
         stored=self.stored(c,i,proof.attempt_id)
         _check(stored==proof,"exact durable second proof")
         pri=leg.attempt_id;aid=proof.attempt_id;ids=(buy.attempt_id,pri,aid)
@@ -318,6 +325,7 @@ class USStandardTP1SecondFixture:
         owners=c.execute(sa.select(b.c.owner,b.c.lifecycle).where(g._where(b,dict(**phys,epoch=i.trading_epoch_id))).limit(2)).all()
         _check(owners==[("US_STANDARD",i.lifecycle_id)],"current exact ownership")
         def closed(table,columns,expected):
+            if third_extension is not None:expected+=third_extension.exact_rows(table,columns)
             rows=c.execute(sa.select(*(table.c[x] for x in columns)).limit(len(expected)+1)).all()
             _check(len(rows)==len(expected) and set(tuple(r) for r in rows)==set(expected),"closed selected fixture "+table.name)
         # Selected validation database contains only this cycle's economics
@@ -333,6 +341,8 @@ class USStandardTP1SecondFixture:
         closed(rt._sell.outcomes,("attempt_id","action_key","client_key","qty"),((pri,i.action_key,leg.client_key,root.target_qty),(aid,i.action_key,proof.client_key,proof.qty)))
         closed(g.us_standard_tp1_proofs,("attempt_id","proof_digest"),((pri,leg.stage_proof_digest),))
         closed(g.us_standard_tp1_second_proofs,("attempt_id","proof_digest"),((aid,proof.digest),))
+        if getattr(g,"us_standard_tp1_third_proofs",None) is not None:
+            closed(g.us_standard_tp1_third_proofs,("attempt_id","proof_digest"),())
         closed(self.parent.registry.native_enrollment,("attempt_id","digest"),((buy.attempt_id,root.original_buy_enrollment),))
         closed(self.parent.registry.targets,("digest","symbol"),((root.target_digest,root.symbol),))
         closed(rt._cash_gate.cash_refreshes,("attempt_id",),((buy.attempt_id,),))
@@ -346,7 +356,10 @@ class USStandardTP1SecondFixture:
         act=self._one(c,a,dict(action_key=i.action_key));trow=self._one(c,t,dict(attempt_id=aid));res=self._one(c,r,dict(attempt_id=aid))
         event=self._one(c,rt._inbox.events,dict(identity=proof.event_id));out=self._one(c,rt._sell.outcomes,dict(identity=proof.event_id))
         _check(all(x is not None for x in (act,trow,res,event,out))
-            and act["target_qty"]==root.target_qty and act["filled_qty_before_attempt"]==leg.filled_qty and act["active_attempt_id"]==(None if cancelled else aid)
+            and act["target_qty"]==root.target_qty
+            and act["filled_qty_before_attempt"]==(2 if third_extension is not None else leg.filled_qty)
+            and act["active_attempt_id"]==(third_extension.action["active_attempt_id"] if third_extension is not None else (None if cancelled else aid))
+            and (third_extension is None or dict(act)==third_extension.action)
             and all(act[f]==getattr(i,f) for f in ("env","market","account_id","trading_epoch_id","strategy_owner","lifecycle_id","trade_date"))
             and act["action_instance"] is None and act["action"]==ACTION and act["trade_date"]==i.trade_date
             and all(res[x]==v for x,v in phys.items()) and res["writer_term"]==d["term"] and res["action_key"]==i.action_key
@@ -523,8 +536,9 @@ class USStandardTP1SecondFixture:
                 and ack["exchange"]=="NASD" and all(ack[x]==v for x,v in phys.items())
                 and trow["attempt_state"]==("CANCELLED_PARTIAL_FILL" if cancelled else "PARTIALLY_FILLED")
                 and trow["authoritative"] is True and trow["cumulative_filled_qty"]==1
-                and act["action_state"]=="PARTIALLY_SATISFIED" and act["cumulative_filled_qty"]==leg.filled_qty+1
-                and act["remaining_target_qty"]==proof.qty-1,"exact locally applied second partial")
+                and (third_extension is not None and dict(act)==third_extension.action or third_extension is None
+                    and act["action_state"]=="PARTIALLY_SATISFIED" and act["cumulative_filled_qty"]==leg.filled_qty+1
+                    and act["remaining_target_qty"]==proof.qty-1),"exact locally applied second partial")
             rows=c.execute(sa.select(g.receipts).where(g.receipts.c.attempt_id==aid).limit(2)).mappings().all()
             _check(len(rows)==1 and rows[0]["state"]=="APPLIED","exact own APPLIED partial")
             rr=rows[0]
@@ -658,6 +672,14 @@ class USStandardTP1SecondFixture:
         try:
             p,inv=self._same_locked_second(c,identity,attempt)
             return self._active_inventory(c,p,phase="TERMINAL",cancel_proof=cancel_proof)
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,StopIteration,sa.exc.SQLAlchemyError):return None
+
+    def terminal_second_extended(self,c,identity,attempt,cancel_proof,extension):
+        """Private read-only exact terminal prefix inside separately typed third.
+        Caller independently re-reads and verifies every own third row."""
+        try:
+            p,inv=self._same_locked_second(c,identity,attempt)
+            return self._active_inventory(c,p,phase="TERMINAL",cancel_proof=cancel_proof,third_extension=extension)
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,StopIteration,sa.exc.SQLAlchemyError):return None
 
     def verify_preio(self,c,identity,attempt,inventory):

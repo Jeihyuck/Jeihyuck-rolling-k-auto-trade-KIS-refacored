@@ -66,6 +66,14 @@ class IsolatedReservationGateway:
             sa.Column("prior_chain_digest",sa.String(64),nullable=False),sa.Column("payload",sa.Text,nullable=False),
             sa.Column("proof_digest",sa.String(64),nullable=False),
             sa.UniqueConstraint("market","account","cycle","stage","ordinal"))
+        # Validation-only separate ordinal3 proof, first-stage unique root unchanged.
+        self.us_standard_tp1_third_proofs=sa.Table("cc_v4_iso_us_standard_tp1_third_proof",self.metadata,
+            sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("market",sa.String,nullable=False),
+            sa.Column("account",sa.String,nullable=False),sa.Column("cycle",sa.String,nullable=False),
+            sa.Column("stage",sa.String,nullable=False),sa.Column("ordinal",sa.Integer,nullable=False),
+            sa.Column("prior_chain_digest",sa.String(64),nullable=False),sa.Column("payload",sa.Text,nullable=False),
+            sa.Column("proof_digest",sa.String(64),nullable=False),
+            sa.UniqueConstraint("market","account","cycle","stage","ordinal"))
         self._us_standard_tp1_fixture=None
         self.us_runner_quote_refresh=sa.Table("cc_v4_iso_us_runner_quote_refresh",self.metadata,
             sa.Column("attempt_id",sa.String,primary_key=True),
@@ -258,13 +266,15 @@ class IsolatedReservationGateway:
             return blocked("UNPROVEN_SELL_ACTION")
         from .us_standard_tp1_native_fixture import is_standard_tp1_family,USStandardTP1Proof,USStandardTP1FixtureRoute
         from .us_standard_tp1_second_fixture import USStandardTP1SecondProof
+        from .us_standard_tp1_third_fixture import USStandardTP1ThirdProof
         native_tp1=is_standard_tp1_family(identity);tp1_authority=self._us_standard_tp1_fixture
         native_second=type(_us_standard_tp1_proof) is USStandardTP1SecondProof
+        native_third=type(_us_standard_tp1_proof) is USStandardTP1ThirdProof
         if (type(tp1_authority) is USStandardTP1FixtureRoute and not tp1_authority.selected_action_allowed(identity,symbol)
                 and not native_tp1):return blocked("US_STANDARD_TP1_GENERIC_ACTION_UNPROVEN")
         if native_tp1 or _us_standard_tp1_proof is not None:
             p=_us_standard_tp1_proof
-            if (not native_tp1 or type(p) not in (USStandardTP1Proof,USStandardTP1SecondProof) or not p.valid()
+            if (not native_tp1 or type(p) not in (USStandardTP1Proof,USStandardTP1SecondProof,USStandardTP1ThirdProof) or not p.valid()
                     or type(tp1_authority) is not USStandardTP1FixtureRoute or tp1_authority.g is not self
                     or p.identity!=identity or p.scope!=scope or p.symbol!=symbol or p.qty!=qty or p.attempt_id!=attempt_id
                     or p.client_key!=client_order_key or _conn is None
@@ -447,11 +457,11 @@ class IsolatedReservationGateway:
             if _kr_expected_custody is not None and active_count:return blocked("KR_NATIVE_UNRESOLVED_SELL")
             if qty>min(inventory["holding"],inventory["orderable"])-remaining:
                 return blocked("INSUFFICIENT_UNRESERVED_CUSTODY")
-            second_verified=False
+            second_verified=False;third_verified=False
             if native_tp1:
                 if not tp1_authority.validate_reservation(conn,_us_standard_tp1_proof,inventory):
                     return blocked("US_STANDARD_TP1_TARGET_OR_STAGE_CHANGED")
-                second_verified=native_second # private exact same-writer typed proof only
+                second_verified=native_second;third_verified=native_third # exact same-writer typed proof only
             if native_runner:
                 from .us_runner_stage_ledger import validate_runner_reservation
                 if not validate_runner_reservation(conn,self,_us_runner_proof,scope=scope,identity=identity,
@@ -513,13 +523,18 @@ class IsolatedReservationGateway:
                 elif (prior.status!="TQQQ_FIRST_EXIT_ABSENT" and not tqqq_retry) or p.prior_digest is not None or p.post_tp1_state_digest is not None:
                     return blocked("TQQQ_NATIVE_STAGE_CHANGED")
             # No retry permissions until a separate terminal-evidence path proves them.
-            result=self.claims.acquire(identity,attempt_id=attempt_id,requested_qty=qty,client_order_key=client_order_key,fresh_validation=fresh_no_send or tqqq_retry or second_verified,allow_partial_retry=False,_conn=conn)
+            result=self.claims.acquire(identity,attempt_id=attempt_id,requested_qty=qty,client_order_key=client_order_key,fresh_validation=fresh_no_send or tqqq_retry or second_verified or third_verified,allow_partial_retry=False,_conn=conn)
             if not result.acquired:
                 return blocked("SEMANTIC_CLAIM_BLOCKED")
             conn.execute(self.reservations.insert().values(**physical,attempt_id=attempt_id,action_key=identity.action_key,writer_term=writer_term,client_key=client_order_key,requested=qty))
             if native_tp1:
                 p=_us_standard_tp1_proof
-                if second_verified:
+                if third_verified:
+                    import json
+                    conn.execute(self.us_standard_tp1_third_proofs.insert().values(attempt_id=attempt_id,market="US",
+                        account=identity.account_id,cycle=identity.lifecycle_id,stage="TP1",ordinal=3,
+                        prior_chain_digest=json.loads(p.body)["terminal_chain_digest"],payload=p.body,proof_digest=p.digest))
+                elif second_verified:
                     import json
                     conn.execute(self.us_standard_tp1_second_proofs.insert().values(attempt_id=attempt_id,market="US",
                         account=identity.account_id,cycle=identity.lifecycle_id,stage="TP1",ordinal=2,

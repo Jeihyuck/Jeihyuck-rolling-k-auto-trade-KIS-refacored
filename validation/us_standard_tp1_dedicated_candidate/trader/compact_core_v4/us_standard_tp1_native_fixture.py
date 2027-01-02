@@ -128,13 +128,19 @@ class USStandardTP1FixtureRoute:
             and type(owner) is WSOwner and owner.scope==runtime._scope and _text(basis),"explicit exact fixture")
         self.runtime=runtime;self.registry=registry;self.g=runtime._gateway
         self.fence=runtime._native_quote_fence;self.gate=gate;self.owner=owner;self.basis=basis
-        self.second=None;self._contexts={};self._inside=ContextVar("tp1_native_fixture_gateway_invocation",default=None)
+        self.second=None;self.third=None;self._contexts={};self._inside=ContextVar("tp1_native_fixture_gateway_invocation",default=None)
 
     def configure_second_fixture(self,authority):
         from .us_standard_tp1_second_fixture import USStandardTP1SecondFixture
         if type(authority) is not USStandardTP1SecondFixture or authority.parent is not self or self.second not in (None,authority):
             return False
         self.second=authority;return True
+
+    def configure_third_fixture(self,authority):
+        from .us_standard_tp1_third_fixture import USStandardTP1ThirdFixture
+        if type(authority) is not USStandardTP1ThirdFixture or authority.parent is not self or self.third not in (None,authority):
+            return False
+        self.third=authority;return True
 
     def selected_action_allowed(self,identity,symbol):
         # Explicit configured candidate scope: no arbitrary generic stage
@@ -319,6 +325,9 @@ class USStandardTP1FixtureRoute:
         try:
             from .us_standard_tp1_second_fixture import USStandardTP1SecondProof,USStandardTP1SecondFixture
             if self._inside.get()!=(c,proof):return False
+            from .us_standard_tp1_third_fixture import USStandardTP1ThirdProof,USStandardTP1ThirdFixture
+            if type(proof) is USStandardTP1ThirdProof:
+                return type(self.third) is USStandardTP1ThirdFixture and self.third.verify_reservation(c,proof,inventory)
             if type(proof) is USStandardTP1SecondProof:
                 return type(self.second) is USStandardTP1SecondFixture and self.second.verify_reservation(c,proof,inventory)
             return type(proof) is USStandardTP1Proof and self._validate(c,proof,inventory,own=False)
@@ -341,7 +350,11 @@ class USStandardTP1FixtureRoute:
             proof=self._stored(c,identity,attempt)
             if proof is None and self.second is not None:
                 from .us_standard_tp1_second_fixture import USStandardTP1SecondFixture
-                return self.second.verify_preio(c,identity,attempt,inventory) if type(self.second) is USStandardTP1SecondFixture else None
+                linked=self.second.verify_preio(c,identity,attempt,inventory) if type(self.second) is USStandardTP1SecondFixture else None
+                if linked is not None:return linked
+            if proof is None and self.third is not None:
+                from .us_standard_tp1_third_fixture import USStandardTP1ThirdFixture
+                return self.third.verify_preio(c,identity,attempt,inventory) if type(self.third) is USStandardTP1ThirdFixture else None
             ctx=None if proof is None else self._contexts.get(proof.event_id)
             if proof is not None and ctx is not None and self._validate(c,proof,inventory,own=True,ctx=ctx):
                 return (proof,ctx)
@@ -360,7 +373,8 @@ class USStandardTP1FixtureRoute:
         try:
             now=self.runtime._gate.clock()
             from .us_standard_tp1_second_fixture import USStandardTP1SecondProof
-            if type(proof) is USStandardTP1SecondProof:
+            from .us_standard_tp1_third_fixture import USStandardTP1ThirdProof
+            if type(proof) in (USStandardTP1SecondProof,USStandardTP1ThirdProof):
                 observed=datetime.fromisoformat(json.loads(proof.body)["account_source_observed_at"])
                 if not observed<=now<observed+timedelta(seconds=30):return False
             return self._quote_current(self._contexts[proof.event_id],now)

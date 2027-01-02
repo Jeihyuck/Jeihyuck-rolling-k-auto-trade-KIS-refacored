@@ -373,7 +373,8 @@ class IsolatedSettlementInbox:
         from trader.settlement.schema import applications as app_table,evidence as ev_table
         auth=getattr(self.g,"_us_standard_tp1_fixture",None)
         observe_inserts=(identity.market=="US" and identity.strategy_owner=="US_STANDARD"
-            and identity.action=="SELL:TAKE_PROFIT_TP1" and getattr(getattr(auth,"second",None),"partial_mode",False) is True)
+            and identity.action=="SELL:TAKE_PROFIT_TP1" and (getattr(getattr(auth,"second",None),"partial_mode",False) is True
+                or getattr(auth,"third",None) is not None))
         witness_conn=[];insert_writes=[]
         def tracked_prepare(conn):
             witness_conn.append(conn)
@@ -405,10 +406,19 @@ class IsolatedSettlementInbox:
             first=conn.execute(sa.select(self.g.us_standard_tp1_proofs.c.attempt_id).where(
                 self.g.us_standard_tp1_proofs.c.market=="US",self.g.us_standard_tp1_proofs.c.account==identity.account_id,
                 self.g.us_standard_tp1_proofs.c.cycle==identity.lifecycle_id,self.g.us_standard_tp1_proofs.c.stage=="TP1")).scalar_one_or_none()
-            if t.attempt_no==1 and marker is None and first in (None,attempt) and ":R2:" not in str(t.client_order_key):return False
-            if t.attempt_no!=2 or marker!=attempt or first is None or first==attempt:
+            third_table=getattr(self.g,"us_standard_tp1_third_proofs",None)
+            third=None if third_table is None else conn.execute(sa.select(third_table.c.attempt_id).where(
+                third_table.c.attempt_id==attempt)).scalar_one_or_none()
+            if t.attempt_no==1 and marker is None and third is None and first in (None,attempt) and ":R2:" not in str(t.client_order_key) and ":R3:" not in str(t.client_order_key):return False
+            if t.attempt_no==3:
+                if third!=attempt or marker is not None or first is None or first==attempt:
+                    raise SettlementConflict("US_STANDARD_TP1_THIRD_RECEIPT_PREFIX_UNPROVEN")
+                # Stored third verifies the exact independently retained
+                # second and first actual terminal witness, not this query.
+                return 3
+            if t.attempt_no!=2 or marker!=attempt or third is not None or first is None or first==attempt:
                 raise SettlementConflict("US_STANDARD_TP1_SECOND_RECEIPT_PREFIX_UNPROVEN")
-            return True
+            return 2
         def apply(conn, observation, decision):
             custody=self._locked_scope(conn,physical,identity.trading_epoch_id)
             r=self._check_observation(conn,identity,physical,attempt,observation,native_proof=receipt["native_kr_book_proof"],body=body)
@@ -421,7 +431,7 @@ class IsolatedSettlementInbox:
                     and decision.qty_delta==0 and decision.notional_delta==0 and r["terminal"]==full):
                 # Native ordinal2 prototype admits no new PENDING replay
                 # as completion. Exact historic APPLIED drain remains audit.
-                if needs_second:raise SettlementConflict("US_STANDARD_TP1_SECOND_RECEIPT_REPLAY_UNPROVEN")
+                if needs_second:raise SettlementConflict("US_STANDARD_TP1_THIRD_RECEIPT_REPLAY_UNPROVEN" if needs_second==3 else "US_STANDARD_TP1_SECOND_RECEIPT_REPLAY_UNPROVEN")
                 # A new ordinary raw witness of identical economics is audit-only.
                 return
             base_qty=0
@@ -430,12 +440,16 @@ class IsolatedSettlementInbox:
             if needs_second:
                 from .us_standard_tp1_native_fixture import USStandardTP1FixtureRoute
                 from .us_standard_tp1_second_fixture import USStandardTP1SecondFixture
+                from .us_standard_tp1_third_fixture import USStandardTP1ThirdFixture
                 authority=getattr(self.g,"_us_standard_tp1_fixture",None)
-                if type(authority) is not USStandardTP1FixtureRoute or type(authority.second) is not USStandardTP1SecondFixture:
-                    raise SettlementConflict("US_STANDARD_TP1_SECOND_RECEIPT_PREFIX_UNPROVEN")
-                base_qty=authority.second.receipt_base(conn,identity,attempt,receipt,observation,first_insert_witness=exact_first_inserts(conn))
-                if type(base_qty) is not int or base_qty<=0:
-                    raise SettlementConflict("US_STANDARD_TP1_SECOND_RECEIPT_PREFIX_UNPROVEN")
+                reason="US_STANDARD_TP1_THIRD_RECEIPT_PREFIX_UNPROVEN" if needs_second==3 else "US_STANDARD_TP1_SECOND_RECEIPT_PREFIX_UNPROVEN"
+                selected=getattr(authority,"third" if needs_second==3 else "second",None)
+                if (type(authority) is not USStandardTP1FixtureRoute
+                        or type(selected) is not (USStandardTP1ThirdFixture if needs_second==3 else USStandardTP1SecondFixture)):
+                    raise SettlementConflict(reason)
+                base_qty=selected.receipt_base(conn,identity,attempt,receipt,observation,first_insert_witness=exact_first_inserts(conn))
+                if type(base_qty) is not int or base_qty<=0 or needs_second==3 and base_qty!=2:
+                    raise SettlementConflict(reason)
             if identity.market=="US" and identity.strategy_owner=="TQQQ_INFINITE":
                 from .tqqq_exit_ledger import verified_partial_attempt_base
                 from .decision_events import Scope
@@ -480,10 +494,13 @@ class IsolatedSettlementInbox:
         def validate_replay(conn,observation):
             self._locked_scope(conn,physical,identity.trading_epoch_id)
             self._check_observation(conn,identity,physical,attempt,observation,native_proof=receipt["native_kr_book_proof"],body=body)
-            if typed_second_required(conn):raise SettlementConflict("US_STANDARD_TP1_SECOND_RECEIPT_REPLAY_UNPROVEN")
+            ordinal=typed_second_required(conn)
+            if ordinal:raise SettlementConflict("US_STANDARD_TP1_THIRD_RECEIPT_REPLAY_UNPROVEN" if ordinal==3 else "US_STANDARD_TP1_SECOND_RECEIPT_REPLAY_UNPROVEN")
         def finalize(conn,observation,replayed):
             self._locked_scope(conn,physical,identity.trading_epoch_id)
-            if replayed and typed_second_required(conn):raise SettlementConflict("US_STANDARD_TP1_SECOND_RECEIPT_REPLAY_UNPROVEN")
+            if replayed:
+                ordinal=typed_second_required(conn)
+                if ordinal:raise SettlementConflict("US_STANDARD_TP1_THIRD_RECEIPT_REPLAY_UNPROVEN" if ordinal==3 else "US_STANDARD_TP1_SECOND_RECEIPT_REPLAY_UNPROVEN")
             _finalize_receipt(conn,self.g.receipts,receipt,replayed=replayed)
         if observe_inserts:sa.event.listen(self.engine,"after_cursor_execute",observe_insert)
         try:
