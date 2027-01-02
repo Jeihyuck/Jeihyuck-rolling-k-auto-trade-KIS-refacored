@@ -26,6 +26,17 @@ class SourceLossCases:
         self.full_rows=tuple(CustodyRow(s,10,10) for s in sorted(self.ordinary))+(CustodyRow(self.dedicated,self.dedicated_qty,self.dedicated_qty),)
         self.calls=[]
 
+    def _freeze_full_test_roster(self):
+        inbox=self.rt0._inbox;k=inbox.key(self.source_scope,Lane.PB1_PROTECTION)
+        # Only synthetic original fixture bootstrap before any events. The
+        # original initialize method inserts a fresh lane; do not duplicate
+        # its earlier one-/two-member test lane or mutate a live roster.
+        with self.engine.begin() as c:
+            self.assertEqual(0,c.execute(sa.select(sa.func.count()).select_from(inbox.events)).scalar_one())
+            c.execute(inbox.symbols.delete().where(inbox.symbols.c.lane_key==k))
+            self.assertEqual(1,c.execute(inbox.lanes.delete().where(inbox.lanes.c.key==k)).rowcount)
+        inbox.initialize_pb1_symbols(self.work,capacity_per_symbol=4,term=1)
+
     def _market_rows(self):
         with self.engine.connect() as c:
             return {r["symbol"]:dict(r) for r in c.execute(sa.select(self.g.custody).where(
@@ -195,7 +206,7 @@ class USSourceLossBaseline(SourceLossCases,original.USAccountBalanceRefresh):
                 db.execute(self.g.custody.insert().values(market="US",account=self.account,symbol=s,snapshot_id="snap",holding=10,orderable=10,uncertain=False))
                 db.execute(self.g.binding.insert().values(market="US",account=self.account,epoch=self.us.epoch,owner="US_STANDARD",lifecycle="cycle-"+s,symbol=s))
         self.work=replace(self.work,pb1_holdings=self.ordinary);self.runtime=self.reopen()
-        self.runtime._inbox.initialize_pb1_symbols(self.work,capacity_per_symbol=4,term=1)
+        self._freeze_full_test_roster()
         positions=(("A","US_STANDARD","cycle",10),("TQQQ","TQQQ_INFINITE","tqqq-life",29))+tuple((s,"US_STANDARD","cycle-"+s,10) for s in extras)
         self.hp_full=verify_holdings(scope=self.us,broker_rows=tuple(BrokerHolding(self.us,s,q,q) for s,_,_,q in positions),
             ledger_rows=tuple(OwnershipWitness(self.us,s,o,l,q) for s,o,l,q in positions),broker_snapshot_complete=True,ledger_scope_verified=True)
@@ -221,7 +232,7 @@ class KRSourceLossBaseline(SourceLossCases,original.KRAccountBalanceRefresh):
                 db.execute(self.g.custody.insert().values(market="KR",account=self.account,symbol=s,snapshot_id="snap",holding=10,orderable=10,uncertain=False))
                 db.execute(self.g.binding.insert().values(market="KR",account=self.account,epoch=self.scope.epoch,owner="PB1",lifecycle="cycle-"+s,symbol=s))
         self.work=replace(self.work,pb1_holdings=self.ordinary);self.rt=self.connect()
-        self.rt._inbox.initialize_pb1_symbols(self.work,capacity_per_symbol=4,term=1)
+        self._freeze_full_test_roster()
         positions=(("005930","PB1","c1",10),("086280","PB1","c2",10),("122630","KR_INFINITE","c3",66))+tuple((s,"PB1","cycle-"+s,10) for s in extras)
         self.hp=verify_holdings(scope=self.scope,broker_rows=tuple(BrokerHolding(self.scope,s,q,q) for s,_,_,q in positions),
             ledger_rows=tuple(OwnershipWitness(self.scope,s,o,l,q) for s,o,l,q in positions),broker_snapshot_complete=True,ledger_scope_verified=True)
