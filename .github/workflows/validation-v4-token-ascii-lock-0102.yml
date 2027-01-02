@@ -1,0 +1,71 @@
+name: Validation-only V4 ASCII predicate lock exact new artifact
+on:
+  push:
+    branches: ["validation-v4-token-owner-ascii-full-controls-0102"]
+permissions:
+  contents: read
+jobs:
+  controlled:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact source candidate, unchanged original runtime
+        run: |
+          set -euo pipefail
+          BASE=d232515e7375610fc4e94e9bcbdd788dbb818827
+          test "$(git rev-parse HEAD^)" = 2aa354e764e02b126dbd4c120fb7769629214289
+          git diff --exit-code "$BASE" HEAD -- trader migrations tests scripts
+          test "$(git hash-object validation/token_owner_candidate/kis_us_client.py)" = c8afd9587649ff561599347c95ea48be3d5394ae
+          test "$(git hash-object validation/native_token_owner_actual_flock.py)" = 741104a72c58dfd6c4aaa2a8dbca803348e26683
+          git worktree add --detach "$RUNNER_TEMP/native-candidate" "$BASE"
+          test "$(git hash-object "$RUNNER_TEMP/native-candidate/trader/us/execution/kis_us_client.py")" = 2f96a8af1f41f228f1e3f24e3e05b5105ab4b438
+          cp validation/token_owner_candidate/kis_us_client.py "$RUNNER_TEMP/native-candidate/trader/us/execution/kis_us_client.py"
+          test "$(git -C "$RUNNER_TEMP/native-candidate" diff --name-only HEAD -- trader migrations tests)" = "trader/us/execution/kis_us_client.py"
+          test "$(git hash-object "$RUNNER_TEMP/native-candidate/trader/us/execution/kis_us_client.py")" = c8afd9587649ff561599347c95ea48be3d5394ae
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1
+          mkdir -p "$RUNNER_TEMP/font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: Deterministic actual lock-holder/waiter, same and different dummy owners
+        run: |
+          set -euo pipefail
+          tree=V4
+          process() {
+            local kind="$1";local role="$2"
+            (cd "$RUNNER_TEMP/token-lock-$tree-$kind"
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$RUNNER_TEMP/native-candidate" MPLCONFIGDIR="$RUNNER_TEMP/font" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice STRATEGY_ENV=practice CANO=00000000 ACNT_PRDT_CD=01 US_BALANCE_EXCHANGES="NASD,NYSE,AMEX" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 RUNNER_TEMP="$RUNNER_TEMP" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" TOKEN_LOCK_KIND="$kind" TOKEN_LOCK_ROLE="$role" TOKEN_LOCK_TREE="$tree" python - <<'PY'
+          import os,sys,runpy
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          runpy.run_path(os.environ["GITHUB_WORKSPACE"]+"/validation/native_token_owner_actual_flock.py",run_name="__main__")
+          PY
+            )
+          }
+          for kind in same different; do
+            mkdir -p "$RUNNER_TEMP/token-lock-$tree-$kind"
+            process "$kind" holder >"$RUNNER_TEMP/$kind-holder.log" 2>&1 & p1=$!
+            process "$kind" waiter >"$RUNNER_TEMP/$kind-waiter.log" 2>&1 & p2=$!
+            r1=0; r2=0; wait "$p1" || r1=$?; wait "$p2" || r2=$?
+            cat "$RUNNER_TEMP/$kind-holder.log" "$RUNNER_TEMP/$kind-waiter.log" | tee -a "$RUNNER_TEMP/flock.log"
+            test "$r1" = 0 && test "$r2" = 0
+          done
+          python - "$RUNNER_TEMP/flock.log" <<'PY'
+          import sys,json
+          text=open(sys.argv[1]).read()
+          p="US_TOKEN_ACTUAL_FLOCK "
+          rows=[json.loads(x.split(p,1)[1]) for x in text.splitlines() if p+"{" in x]
+          assert len(rows)==4 and sum(x["fake_gets"] for x in rows)==12 and sum(x["token_issuances"] for x in rows)==3
+          assert all(x["bearer_match"] and not x["auth"] and x["orders"]==0 for x in rows)
+          assert all(x["actual_eagain"]>0 and x["actual_wait_ms"]>0 for x in rows if x["role"]=="waiter")
+          assert all(x["actual_eagain"]==x["actual_wait_ms"]==0 for x in rows if x["role"]=="holder")
+          assert all(v not in text for v in ("fixture-lock-app-","fixture-lock-secret-","fixture-lock-token-","kis_token_us_practice_v2_"))
+          print("US_TOKEN_ACTUAL_FLOCK_SUMMARY "+json.dumps(rows,sort_keys=True))
+          PY
