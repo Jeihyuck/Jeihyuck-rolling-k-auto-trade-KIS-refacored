@@ -62,6 +62,8 @@ class HistoricalFixture:
     _market_decision=KRActualThirdFinal._market_decision
     _book=KRActualThirdFinal._book
     _parse=KRActualThirdFinal._parse
+    # Prior protection STOP flag values are the known original synthetic
+    # fixture adapter convention, NOT newly captured/authenticated source.
     _history_from_saved=KRActualThirdFinal._history_from_saved
     _observed_from_saved=KRActualThirdFinal._observed_from_saved
     verify_historical_prior=KRActualThirdFinal.verify_historical_prior
@@ -160,7 +162,7 @@ def build(engine,mode):
             trade_horizon="SWING",position_action="NEW_POSITION_BUY",account_id=scope.account,
             trading_epoch_id=scope.epoch,position_cycle_id=fx.ident.lifecycle_id,runner_version="US_V3",code=fx.symbol)
     need(fx.base==saved_binding["base_payload"] and fx.base["sha256"]==p["contract_sha"]==saved_binding["legacy_sha"])
-    work=DecisionWorkset(scope,frozenset(),frozenset(),frozenset({fx.symbol}),frozenset({fx.symbol}))
+    work=DecisionWorkset(scope,frozenset(),frozenset(),frozenset(),frozenset())
     rt=IsolatedKRSessionRuntime(gateway=g,cash_gate=cash,protection_window=window(scope,"protection_day"),
         entry_window=window(scope),workset=work,clock=lambda:fx.now,writer_term=1)
     fx.rt=rt;fx.probe=SimpleNamespace(table=enrollment)
@@ -217,6 +219,33 @@ def build(engine,mode):
 
 def deny(*a,**kw):raise SettlementConflict("COLD_RECEIPT_ONLY_NO_EXECUTION_AUTHORITY")
 
+def verify_existing_scratch(engine):
+    required={"cc_v4_iso_claim","cc_v4_iso_attempt","cc_v4_iso_reservation","cc_v4_iso_custody",
+        "cc_v4_iso_writer","cc_v4_iso_ack","cc_v4_iso_dispatch","cc_v4_iso_fill_receipt",
+        "cc_v4_iso_cancel_proof","cc_v4_fixture_native_buy_enrollment","cc_v4_fixture_tp1_target",
+        "cc_v4_fixture_kr_selective_attempt_binding","cc_v4_fixture_kr_selective_cancel_source",
+        "cc_v4_fixture_kr_tp1_ordinal2_binding","cc_v4_fixture_kr_tp1_ordinal2_cancel_source",
+        "cc_v4_fixture_kr_tp1_ordinal3_binding","cc_v4_fixture_kr_tp1_ordinal3_raw_source"}
+    if PG:
+        # Verify existing dedicated local CI identity/catalog before any
+        # original metadata constructor. This transaction is read-only.
+        with engine.connect() as c:
+            c.exec_driver_sql("SET TRANSACTION READ ONLY")
+            need(c.exec_driver_sql("SHOW transaction_read_only").scalar_one()=="on")
+            db,user,version=c.exec_driver_sql("SELECT current_database(), current_user, current_setting('server_version_num')").one()
+            need(db=="cc_v4_isolated" and user=="postgres" and 160000<=int(version)<170000)
+            need(required<=set(sa.inspect(c).get_table_names()))
+    else:
+        # Independently open already present SQLite file in URI read-only mode.
+        path=Path(engine.url.database).resolve(strict=True)
+        probe=sa.create_engine("sqlite:///file:"+str(path)+"?mode=ro&uri=true")
+        try:
+            with probe.connect() as c:
+                c.exec_driver_sql("PRAGMA query_only=ON")
+                need(c.exec_driver_sql("PRAGMA query_only").scalar_one()==1)
+                need(required<=set(sa.inspect(c).get_table_names()))
+        finally:probe.dispose()
+
 def run():
     global HINT
     assert len(sys.argv)==3 and sys.argv[2] in ("fault","apply","replay")
@@ -233,6 +262,8 @@ def run():
     status=None;detail="";fault_seen=[];terminal=None
     try:
         try:
+            HINT="EXISTING_DEDICATED_READ_ONLY_DB_IDENTITY"
+            verify_existing_scratch(engine)
             m,src,rr=build(engine,mode)
             HINT="ONLY_ORIGINAL_RECEIPT_DRAIN"
             rt=m.rt
@@ -277,6 +308,8 @@ def run():
             status="RECEIPT_ONLY_HOLD";detail=type(exc).__name__;current={}
         print(json.dumps(dict(pid=os.getpid(),ppid=os.getppid(),status=status,detail=detail,phase_hint=HINT,mode=mode,source_phases=terminal,
             fault_after_original_finalizer=bool(fault_seen),current=current,original_native_drain_only=True,
+            historical_stop_source_flags="KNOWN_SYNTHETIC_ORIGINAL_ADAPTER_CONVENTION_NOT_NEW_CAPTURE_OR_AUTH",
+            first_second_raw_retention="AT_NEW_THIRD_ADMISSION_ONLY",live_roster_empty=True,
             independently_authenticated_source=False,current_live_authority=False,order_authorized=False,stage_authorized=False,
             fake_posts=0,real_orders=0,receipt_only_process=True),sort_keys=True))
     finally:

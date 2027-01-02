@@ -33,6 +33,64 @@ class KRColdReceiptRecovery(KRThirdProspectiveSource):
         self.assertTrue(output["receipt_only_process"])
         return output
 
+    def full_catalog_snapshot(self):
+        # All existing scratch tables, not a selected set of "interesting"
+        # rows. No active constructor or schema mutation in this read.
+        with self.engine.connect() as c:
+            metadata=sa.MetaData();metadata.reflect(bind=c)
+            return {table.name:tuple(sorted((dict(r) for r in c.execute(sa.select(table)).mappings()),key=repr))
+                for table in metadata.tables.values()}
+
+    def assert_exact_positive_delta(self,before,after,*,e,src,rr,key,eid):
+        g=self.g;cash=self.rt._cash_gate.cash
+        changed={}
+        expected={
+            g.actions.name:(dict(action_key=e.identity.action_key),dict(action_state="SATISFIED",
+                cumulative_filled_qty=5,remaining_target_qty=0,active_attempt_id=None),{"updated_at"}),
+            g.attempts.name:(dict(attempt_id=THIRD_SPEC.attempt),dict(attempt_state="FILLED",cumulative_filled_qty=2,
+                authoritative=True),{"updated_at"}),
+            g.reservations.name:(dict(attempt_id=THIRD_SPEC.attempt),dict(filled=2,terminal=True),set()),
+            g.receipts.name:(dict(digest=rr),dict(state="APPLIED"),set()),
+            g.custody.name:(dict(market="KR",account=e.identity.account_id,symbol=self.symbol),None,set()),
+            cash.name:(dict(market="KR",account=e.identity.account_id),None,set()),
+        }
+        added={
+            applications.name:(dict(settlement_key=key),dict(requested_qty=2,applied_qty=2,priced_qty=2,applied_notional=Decimal(52))),
+            evidence.name:(dict(evidence_id=eid),dict(settlement_key=key,confirmed_cumulative_qty=2,execution_price=Decimal(26),execution_qty=None)),
+            src.table.name:(dict(attempt_id=THIRD_SPEC.attempt,phase="TERMINAL"),{}),
+        }
+        self.assertEqual(set(before),set(after))
+        def split(rows,selector):
+            hit=[r for r in rows if all(r[k]==v for k,v in selector.items())]
+            rest=[r for r in rows if not all(r[k]==v for k,v in selector.items())]
+            return hit,rest
+        for name in before:
+            if name in expected:
+                selector,updates,clock_fields=expected[name]
+                old,oldrest=split(before[name],selector);new,newrest=split(after[name],selector)
+                self.assertEqual((1,1),(len(old),len(new)),name);self.assertEqual(oldrest,newrest,name)
+                a,b=old[0],new[0]
+                if name==g.custody.name:
+                    updates=dict(holding=0,orderable=0,uncertain=True,revision=a["revision"]+1,
+                        uncertain_reason=(a["uncertain_reason"] or "UNCLASSIFIED_CUSTODY_FENCE") if a["uncertain"] else "FILL_REQUIRES_FRESH_CUSTODY")
+                    self.assertEqual(2,a["holding"])
+                elif name==cash.name:
+                    updates=dict(uncertain=True,revision=a["revision"]+1)
+                actual_fields={k for k in a if a[k]!=b[k]};self.assertTrue(actual_fields,name)
+                self.assertTrue(actual_fields<=set(updates)|clock_fields,(name,actual_fields))
+                self.assertEqual(a|updates|{k:b[k] for k in clock_fields},b,name)
+                for k in clock_fields:self.assertGreaterEqual(b[k],a[k])
+                changed[name]=sorted(actual_fields)
+            elif name in added:
+                selector,values=added[name]
+                old,oldrest=split(before[name],selector);new,newrest=split(after[name],selector)
+                self.assertEqual((0,1),(len(old),len(new)),name);self.assertEqual(oldrest,newrest,name)
+                self.assertEqual(values,{k:new[0][k] for k in values},name)
+                changed[name]=["exactly_one_new_selected_row"]
+            else:self.assertEqual(before[name],after[name],name)
+        self.assertEqual(set(expected)|set(added),set(changed))
+        return changed
+
     def test_actual_cold_pending_recovery_fault_once_replay_no_authority(self):
         claim,hp,snapshot,cutoff,reader=self.fixture_third();m=self.third;e=self.executor
         self.prospect=src=ProspectiveThird(m)
@@ -116,7 +174,11 @@ class KRColdReceiptRecovery(KRThirdProspectiveSource):
         # and terminal raw sidecar insertion must roll back entire txn.
         f=self.child("fault","FAULT_ROLLBACK");self.assertTrue(f["fault_after_original_finalizer"])
         self.assertEqual(before,self.source_snapshot())
+        # Exact whole scratch catalog before the true successful child.
+        before_catalog=self.full_catalog_snapshot()
         applied=self.child("apply","APPLIED_ONCE")
+        after_catalog=self.full_catalog_snapshot()
+        exact_delta=self.assert_exact_positive_delta(before_catalog,after_catalog,e=e,src=src,rr=rr,key=key,eid=eid)
         self.assertEqual((4,"APPLIED",0,0,True),(applied["source_phases"],applied["current"]["receipt_state"],
             applied["current"]["holding"],applied["current"]["orderable"],applied["current"]["custody_uncertain"]))
         self.assertEqual((before_apps+1,before_evidence+1,4),(self.count(applications),self.count(evidence),self.count(src.table)))
@@ -127,7 +189,8 @@ class KRColdReceiptRecovery(KRThirdProspectiveSource):
             self.assertEqual([("BUY",10,Decimal(250)),("SELL",1,Decimal(26)),("SELL",2,Decimal(52)),("SELL",2,Decimal(52)),("SELL",5,Decimal(120))],
                 sorted(c.execute(sa.select(applications.c.side,applications.c.applied_qty,applications.c.applied_notional)).all()))
         after=self.source_snapshot();replayed=self.child("replay","APPLIED_READ_ONLY_REPLAY")
-        self.assertEqual(after,self.source_snapshot());self.assertEqual((before_apps+1,before_evidence+1),(self.count(applications),self.count(evidence)))
+        self.assertEqual(after,self.source_snapshot());self.assertEqual(after_catalog,self.full_catalog_snapshot())
+        self.assertEqual((before_apps+1,before_evidence+1),(self.count(applications),self.count(evidence)))
         self.assertEqual(["a","stop",ATTEMPT,SPEC.attempt,THIRD_SPEC.attempt],self.transport.requests)
         # Native fill deliberately leaves custody uncertain until a separate
         # new original balance source; no such current source provided here.
@@ -136,5 +199,8 @@ class KRColdReceiptRecovery(KRThirdProspectiveSource):
             actual_original_finalizer_rollback=True,actual_independent_child_apply_once=True,actual_independent_child_applied_replay_no_mutation=True,
             original_stage_target=5,aggregate_filled=5,stored_holding=0,custody_uncertain=True,
             exact_additional_application=1,exact_additional_evidence=1,source_phases=4,
+            whole_catalog_exact_positive_delta=exact_delta,all_prior_and_nonselected_rows_unchanged=True,
+            historical_stop_source_flags="KNOWN_SYNTHETIC_ORIGINAL_ADAPTER_CONVENTION_NOT_NEW_CAPTURE_OR_AUTH",
+            first_second_raw_retention="AT_NEW_THIRD_ADMISSION_ONLY",live_roster_empty=True,
             current_live_authority=False,independent_native_auth=False,order_authorized=False,stage_authorized=False,
             fake_posts_in_child=0,real_orders=0,old_source_not_reconstructed=True),sort_keys=True))
