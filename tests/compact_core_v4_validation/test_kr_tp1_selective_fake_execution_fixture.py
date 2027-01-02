@@ -1,5 +1,5 @@
 """Actual isolated candidate first fake execution; no real order or retry."""
-from datetime import datetime,time,timedelta
+from datetime import datetime,time,timedelta,timezone
 from decimal import Decimal
 from dataclasses import replace
 from unittest.mock import patch
@@ -25,11 +25,15 @@ from trader.settlement.schema import applications
 class KRActualSelectiveFake(KRResidualUnion):
     def tearDown(self):
         if hasattr(self,"executor"):self.executor.meta.drop_all(self.engine)
+        # Original make_ws helper owns a separate entry inbox object; actual
+        # runtime metadata also includes native SELL outcomes. Drop exactly
+        # this test scratch runtime schema on shared local PG before next case.
+        if hasattr(self,"rt"):self.rt.metadata.drop_all(self.engine)
         super().tearDown()
 
     def current_price(self,bid,ask,volume,qty):
         if getattr(self,"late_session_fixture",False) and bid==26 and qty==5 and not getattr(self,"target_created",False):
-            self.now=datetime.combine(self.scope.trading_date,time(15,29,57),ZoneInfo("Asia/Seoul"))
+            self.now=datetime.combine(self.scope.trading_date,time(15,29,57),ZoneInfo("Asia/Seoul")).astimezone(timezone.utc)
             self.assertEqual("BALANCE_SOURCE_VERIFIED",self.rt.refresh_pb1_balance_source(read_balance=lambda s:self.balance(s,5)).source_status)
         return super().current_price(bid,ask,volume,qty)
 
@@ -37,6 +41,9 @@ class KRActualSelectiveFake(KRResidualUnion):
         # Prior independently green source and target full residual union.
         KRActualPriorStopFixture.test_actual_native_soft_stop_fill_same_cycle_overrides_breakout(self)
         self.assertTrue(self.target_created)
+        if getattr(self,"late_session_fixture",False):
+            self.assertEqual(self.first_claim.item.event.observed_at.isoformat(),self.now.isoformat())
+            self.assertEqual("15:29:58",self.now.astimezone(ZoneInfo("Asia/Seoul")).strftime("%H:%M:%S"))
         self.executor=KRSelectiveFakeFixture(self)
         self.assertEqual("CLAIMED",self.event_row(self.first_claim)["state"])
         return self.first_claim,self.first_hp,self.position(5),self.custody()["snapshot_id"]
@@ -272,11 +279,22 @@ class KRActualSelectiveFake(KRResidualUnion):
             self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",self.rt.refresh_custody(symbol=self.symbol,expected_revision=h["revision"],
                 previous_snapshot_id=h["snapshot_id"],new_snapshot_id="post-candidate-zero",broker_holding=0,broker_orderable=0,verified_fresh_custody=True))
             c=self.cashrow()
-            broker=FinalBrokerSnapshot(self.scope,self.now,"b"*64,True,True,"KRW",Decimal(999),())
-            orders=FinalOrderSnapshot(self.scope,self.now,"c"*64,True,(
+            order_witness=dict(fixture_only=True,captured_at=self.now.isoformat(),market="KR",symbol=self.symbol,
+                rows=[["0000000123","BUY",10,"250"],["0000000321","SELL",5,"120"],["0000000777","SELL",5,"130"]])
+            orders=FinalOrderSnapshot(self.scope,self.now,digest(order_witness),True,(
                 FinalOrder(self.symbol,"KRX","0000000123","BUY",10,10,0,0,Decimal(250)),
                 FinalOrder(self.symbol,"KRX","0000000321","SELL",5,5,0,0,Decimal(120)),
                 FinalOrder(self.symbol,"KRX","0000000777","SELL",5,5,0,0,Decimal(130))))
+            reused=FinalBrokerSnapshot(self.scope,self.now,"b"*64,True,True,"KRW",Decimal(999),())
+            self.assertEqual("SELL_CASH_SNAPSHOT_REUSED_OR_STALE",self.rt.refresh_sell_cash(
+                KRSellCashProof(self.scope,c["snapshot_id"],"candidate-cash",c["revision"],1,orders,reused)))
+            unchanged=self.cashrow()
+            self.assertEqual((c["revision"],c["snapshot_id"],True),(unchanged["revision"],unchanged["snapshot_id"],unchanged["uncertain"]))
+            # Fresh explicitly synthetic original complete broker read at
+            # this cutoff, distinct canonical source digest, no KIS I/O.
+            balance_witness=dict(fixture_only=True,captured_at=self.now.isoformat(),market="KR",currency="KRW",spendable="999",holdings=[])
+            broker=replace(reused,source_digest=digest(balance_witness))
+            self.assertNotEqual(reused.source_digest,broker.source_digest)
             self.assertEqual("SELL_CASH_REFRESHED_NO_ORDER_AUTHORITY",self.rt.refresh_sell_cash(
                 KRSellCashProof(self.scope,c["snapshot_id"],"candidate-cash",c["revision"],1,orders,broker)))
             self.assertEqual((0,False),(self.custody()["holding"],self.custody()["uncertain"]))
@@ -286,7 +304,7 @@ class KRActualSelectiveFake(KRResidualUnion):
             self.assertEqual(3,self.count(self.g.attempts));self.assertEqual(1,self.count(e.bindings))
         print("KR_DEDICATED_CANDIDATE_FAKE_FULL",json.dumps(dict(original_buy_qty=10,original_legacy_stop_qty=5,legacy_tp1_qty=1,
             candidate_frozen_qty=5,candidate_actual_fake_posts=1,candidate_partial=2,candidate_terminal_qty=5,candidate_notional="130",
-            final_holding=0,final_broker_fixture_cash="999",native_legacy_proof_rejected=True,typed_sidecar_fault_rollback=True,
+            final_holding=0,final_broker_fixture_cash="999",reused_cash_source_denied=True,native_legacy_proof_rejected=True,typed_sidecar_fault_rollback=True,
             typed_binding_corruption_denied=True,global_preio_orphan_rollback_negatives=self.preio_negative_count,pending_economic_replay_finalizer_guarded=True,old_stage_reader_fenced=True,immutable_first_target_retained=True,
             independent_real_source=False,actual_real_orders=0),sort_keys=True))
 
