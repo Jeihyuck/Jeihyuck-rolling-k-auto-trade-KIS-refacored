@@ -1,0 +1,288 @@
+{
+  "actual": [
+    {
+      "id": 164988056985,
+      "name": "actual-native-writer-comparison (10, journal_orphan)",
+      "data": {
+        "actual_orders": 0,
+        "exact": [
+          [
+            true,
+            true,
+            false
+          ]
+        ],
+        "holds": 10,
+        "mode": "journal_orphan",
+        "original_guard_retained": true,
+        "runtime_change": false,
+        "source_auth": false
+      }
+    },
+    {
+      "id": 164988056987,
+      "name": "actual-native-writer-comparison (5, coherent)",
+      "data": {
+        "actual_orders": 0,
+        "exact": [
+          [
+            false,
+            false,
+            true
+          ]
+        ],
+        "holds": 5,
+        "mode": "coherent",
+        "original_guard_retained": true,
+        "runtime_change": false,
+        "source_auth": false
+      }
+    },
+    {
+      "id": 164988057019,
+      "name": "actual-native-writer-comparison (15, journal_orphan)",
+      "data": {
+        "actual_orders": 0,
+        "exact": [
+          [
+            true,
+            true,
+            false
+          ]
+        ],
+        "holds": 15,
+        "mode": "journal_orphan",
+        "original_guard_retained": true,
+        "runtime_change": false,
+        "source_auth": false
+      }
+    },
+    {
+      "id": 164988057021,
+      "name": "actual-native-writer-comparison (5, journal_orphan)",
+      "data": {
+        "actual_orders": 0,
+        "exact": [
+          [
+            true,
+            true,
+            false
+          ]
+        ],
+        "holds": 5,
+        "mode": "journal_orphan",
+        "original_guard_retained": true,
+        "runtime_change": false,
+        "source_auth": false
+      }
+    },
+    {
+      "id": 164988056947,
+      "name": "actual-native-writer-comparison (10, coherent)",
+      "data": {
+        "actual_orders": 0,
+        "exact": [
+          [
+            false,
+            false,
+            true
+          ]
+        ],
+        "holds": 10,
+        "mode": "coherent",
+        "original_guard_retained": true,
+        "runtime_change": false,
+        "source_auth": false
+      }
+    },
+    {
+      "id": 164988057028,
+      "name": "actual-native-writer-comparison (15, coherent)",
+      "data": {
+        "actual_orders": 0,
+        "exact": [
+          [
+            false,
+            false,
+            true
+          ]
+        ],
+        "holds": 15,
+        "mode": "coherent",
+        "original_guard_retained": true,
+        "runtime_change": false,
+        "source_auth": false
+      }
+    }
+  ],
+  "pure": [
+    "2027-01-02T09:07:16.4320818Z 43 /home/runner/work/_temp/journal_refs.txt",
+    {
+      "actual_orders": 0,
+      "lexical": [
+        [
+          "duplicate-last-healthy",
+          false,
+          "PARITY",
+          null
+        ],
+        [
+          "duplicate-last-target",
+          true,
+          "PARITY",
+          null
+        ],
+        [
+          "ignored-extra-nul",
+          false,
+          "SQL_ERROR",
+          "22P05"
+        ],
+        [
+          "ignored-extra-surrogate",
+          false,
+          "SQL_ERROR",
+          "22P02"
+        ],
+        [
+          "ignored-extra-huge-number",
+          false,
+          "PARITY",
+          null
+        ],
+        [
+          "required-client-nul",
+          false,
+          "SQL_ERROR",
+          "22P05"
+        ],
+        [
+          "required-foreign-nul",
+          false,
+          "SQL_ERROR",
+          "22P05"
+        ],
+        [
+          "valid-surrogate-pair",
+          false,
+          "PARITY",
+          null
+        ]
+      ],
+      "regular": 229,
+      "runtime_change": false,
+      "source_auth": false,
+      "sql_errors": 4
+    },
+    {
+      "actual_history": false,
+      "actual_orders": 0,
+      "cases": [
+        {
+          "old": {
+            "maximum": 0.256146,
+            "mean": 0.2278261,
+            "p95": 0.256146
+          },
+          "plan": [
+            [
+              "Result",
+              1,
+              null
+            ],
+            [
+              "Seq Scan",
+              0,
+              0
+            ]
+          ],
+          "rows": 0,
+          "sql": {
+            "maximum": 0.495706,
+            "mean": 0.4810693,
+            "p95": 0.495706
+          }
+        },
+        {
+          "old": {
+            "maximum": 1.131133,
+            "mean": 0.9336209,
+            "p95": 1.131133
+          },
+          "plan": [
+            [
+              "Result",
+              1,
+              null
+            ],
+            [
+              "Seq Scan",
+              0,
+              100
+            ]
+          ],
+          "rows": 100,
+          "sql": {
+            "maximum": 3.238947,
+            "mean": 3.0462697,
+            "p95": 3.238947
+          }
+        },
+        {
+          "old": {
+            "maximum": 7.263106,
+            "mean": 7.012258300000001,
+            "p95": 7.263106
+          },
+          "plan": [
+            [
+              "Result",
+              1,
+              null
+            ],
+            [
+              "Seq Scan",
+              0,
+              1000
+            ]
+          ],
+          "rows": 1000,
+          "sql": {
+            "maximum": 26.350685,
+            "mean": 26.1553452,
+            "p95": 26.350685
+          }
+        },
+        {
+          "old": {
+            "maximum": 34.479936,
+            "mean": 33.3773483,
+            "p95": 34.479936
+          },
+          "plan": [
+            [
+              "Result",
+              1,
+              null
+            ],
+            [
+              "Seq Scan",
+              0,
+              5000
+            ]
+          ],
+          "rows": 5000,
+          "sql": {
+            "maximum": 132.727384,
+            "mean": 129.6556352,
+            "p95": 132.727384
+          }
+        }
+      ],
+      "runtime_change": false,
+      "source_auth": false,
+      "synthetic_structural_rows": true
+    },
+    "2027-01-02T09:08:01.1787834Z   path: /home/runner/work/_temp/journal_refs.txt"
+  ]
+}
