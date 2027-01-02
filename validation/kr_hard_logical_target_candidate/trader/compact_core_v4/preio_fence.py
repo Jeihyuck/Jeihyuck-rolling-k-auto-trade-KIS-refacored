@@ -127,7 +127,7 @@ class IsolatedPreIOFence:
 
     def arm(self,*,scope:Scope,identity:SemanticActionIdentity,symbol:str,attempt_id:str,
             writer_term:int,custody_snapshot_id:str,verified_fresh_quote:bool,kr_intent:KRSubmitIntent|None=None,
-            kr_quote_deadline:datetime|None=None,kr_expected_custody:tuple[int,int]|None=None,kr_infinite_stage=None) -> _Permit|None:
+            kr_quote_deadline:datetime|None=None,kr_expected_custody:tuple[int,int]|None=None,kr_infinite_stage=None,_kr_hard_arm_ticket=None) -> _Permit|None:
         """Persist possible-send before exposing a one-use process-local permit."""
         if (verified_fresh_quote is not True or not isinstance(scope,Scope) or not isinstance(identity,SemanticActionIdentity)
                 or type(writer_term) is not int or any(not isinstance(v,str) or not v for v in (symbol,attempt_id,custody_snapshot_id))):return None
@@ -167,8 +167,9 @@ class IsolatedPreIOFence:
                 except (ValueError,TypeError,AttributeError):return None
             hard_fixture=getattr(self.g,"_hard_target_fixture",None)
             if hard_fixture is not None and hard_fixture.recognizes(identity):
-                if (self is not hard_fixture.rt._sell_fence or native_intent is None or not hard_fixture.current_leg(conn,identity,symbol,attempt_id,custody,final=False)
+                if (self is not hard_fixture.rt._sell_fence or native_intent is None or not hard_fixture.current_leg(conn,identity,symbol,attempt_id,custody,final=False,arm_ticket=_kr_hard_arm_ticket,native_intent=native_intent)
                         or not self._session.allows(scope,entry=False) or kr_quote_deadline is None or self._session.clock()>kr_quote_deadline):return None
+            elif _kr_hard_arm_ticket is not None:return None
             if self._native is not None:
                 linked=runner_link if runner_link is not None else self._native.linked_item(conn,self._native_outcomes,self._native_events,identity=identity,attempt_id=attempt_id,symbol=symbol)
                 if not self._native.linked_current(linked,self._session.clock()):return None

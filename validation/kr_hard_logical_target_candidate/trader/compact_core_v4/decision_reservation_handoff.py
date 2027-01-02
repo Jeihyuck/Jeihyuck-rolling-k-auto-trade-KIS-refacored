@@ -263,6 +263,7 @@ class IsolatedDecisionReservationHandoff:
                 done=c.execute(e.update().where(e.c.id==event["id"],e.c.state=="CLAIMED",e.c.token==claim.token,
                     e.c.term==claim.term).values(state="DONE",token=None,term=None))
                 if done.rowcount!=1:raise RuntimeError("advisory acknowledgement lost; roll back reservation")
+                if hard_ticket is not None:hard_fixture.post_handoff(c,hard_ticket,self._session.clock if self._session is not None else None)
                 if self._session is not None and not self._session.allows_item(claim.item):raise SessionReservationExpired()
                 if not native_current():raise NativeGenerationExpired()
                 return blocked("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED")
@@ -270,3 +271,9 @@ class IsolatedDecisionReservationHandoff:
             return blocked("NATIVE_QUOTE_GENERATION_FENCED")
         except SessionReservationExpired:
             return blocked(advisory_fence_status(self._session))
+        except Exception as exc:
+            fixture=getattr(self.gateway,"_hard_target_fixture",None)
+            if fixture is not None and fixture.recognizes(identity):
+                from .native_kr_hard_target_diagnostic import HardTargetRollback
+                if isinstance(exc,HardTargetRollback):return blocked(str(exc))
+            raise

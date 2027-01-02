@@ -502,7 +502,11 @@ class IsolatedReservationGateway:
             if not result.acquired:
                 return blocked("SEMANTIC_CLAIM_BLOCKED")
             conn.execute(self.reservations.insert().values(**physical,attempt_id=attempt_id,action_key=identity.action_key,writer_term=writer_term,client_key=client_order_key,requested=qty))
-            if hard_plan is not None:hard_fixture.commit_leg(conn,hard_plan)
+            if hard_plan is not None:
+                hard_fixture.commit_leg(conn,hard_plan)
+                if not account_balance_current(inventory,scope,identity,writer_term,_account_balance_clock,conn=conn,gateway=self):
+                    from .native_kr_hard_target_diagnostic import HardTargetRollback
+                    raise HardTargetRollback("KR_HARD_TARGET_FINAL_SOURCE_FENCED")
             if native_runner:
                 p=_us_runner_proof;payload=p.payload()
                 conn.execute(self.us_runner_proofs.insert().values(attempt_id=attempt_id,account=identity.account_id,

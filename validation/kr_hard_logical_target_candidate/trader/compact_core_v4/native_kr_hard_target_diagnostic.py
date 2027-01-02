@@ -30,6 +30,13 @@ def stamp(x):
     if t.utcoffset() is None:raise ValueError("aware native time")
     return t
 class HardTargetDenied(RuntimeError):pass
+class HardTargetRollback(RuntimeError):pass
+def stable(x):
+    if isinstance(x,(datetime,date)):return x.isoformat()
+    if isinstance(x,Decimal):return str(x)
+    if type(x) is dict:return {k:stable(v) for k,v in x.items()}
+    if isinstance(x,(tuple,list)):return [stable(v) for v in x]
+    return x
 def need(ok,reason="KR_HARD_TARGET_PROOF_UNPROVEN"):
     if not ok:raise HardTargetDenied(reason)
 
@@ -44,6 +51,19 @@ class _Ticket:
     attempt:str
     client:str
     proof:object
+    consumed:bool=False
+
+@dataclass
+class _ArmTicket:
+    fixture:object
+    thread:int
+    identity:object
+    symbol:str
+    attempt:str
+    snapshot:str
+    intent:object
+    deadline:object
+    proof_digest:str
     consumed:bool=False
 
 @dataclass
@@ -111,9 +131,10 @@ class _KRHardLogicalTargetFixture:
     def recognizes(self,identity):
         return (type(identity) is SemanticActionIdentity and identity.env=="practice" and identity.market=="KR"
             and identity.account_id==self.account and identity.strategy_owner=="PB1"
-            and identity.action==ACTION and identity.action_instance is None)
+            and type(identity.action) is str and "HARD_STOP" in identity.action.upper())
     def selects(self,identity):
-        return self.recognizes(identity) and identity.trading_epoch_id==self.scope.epoch and identity.trade_date==self.scope.trading_date
+        return (self.recognizes(identity) and identity.action==ACTION and identity.action_instance is None
+            and identity.trading_epoch_id==self.scope.epoch and identity.trade_date==self.scope.trading_date)
     def _mode(self,c):
         need(self.installed and self.g._hard_target_fixture is self and self.g.claims._hard_target_fixture is self
             and c.engine is self.engine and c.dialect.name=="postgresql" and c.in_transaction())
@@ -131,6 +152,9 @@ class _KRHardLogicalTargetFixture:
         return _Ticket(self,c,c.get_transaction(),get_ident(),claim,identity,attempt,client,proof)
     def _physical(self,symbol):
         return dict(market="KR",account=self.account,symbol=symbol)
+    def arm_ticket(self,runtime,identity,symbol,attempt,snapshot,intent,deadline,row):
+        need(runtime is self.rt and self.selects(identity) and row["attempt_id"]==attempt and row["action_key"]==identity.action_key)
+        return _ArmTicket(self,get_ident(),identity,symbol,attempt,snapshot,intent,deadline,row["native_kr_proof_digest"])
     def _native(self,proof,identity,symbol,qty):
         need(type(proof) is KRProtectionProof and proof.identity==identity and proof.symbol==symbol and symbol!="122630"
             and proof.reason=="EXIT_HARD_STOP" and proof.stage=="FULL_EXIT" and proof.qty==qty
@@ -269,6 +293,17 @@ class _KRHardLogicalTargetFixture:
             and event_identity(item)==e["identity"] and o["native_quote_deadline_digest"]==NativeQuoteGenerationFence.deadline_digest(
                 e["identity"],e["digest"],identity.action_key,leg["attempt"],o["native_quote_deadline"]))
         return p
+    def post_handoff(self,c,ticket,clock):
+        from .balance_custody_evidence import account_balance_current
+        try:
+            self._mode(c);need(type(ticket) is _Ticket and ticket.fixture is self and ticket.consumed and self._context(ticket,c))
+            ident=ticket.identity;symbol=ticket.proof.symbol;leg=self._leg(c,ticket.attempt)["body"]
+            row=c.execute(sa.select(self.g.custody).where(self.g._where(self.g.custody,self._physical(symbol)))).mappings().one_or_none()
+            need(row is not None and row["account_source_proof"]==leg["source"] and row["snapshot_id"]==leg["source"]["snapshot"]
+                and account_balance_current(row,self.scope,ident,self.term,clock,conn=c,gateway=self.g))
+            self._linked(c,ident,symbol,leg)
+        except (HardTargetDenied,KeyError,TypeError,ValueError,AttributeError,ArithmeticError) as e:
+            raise HardTargetRollback("KR_HARD_TARGET_FINAL_SOURCE_FENCED") from e
     def _journal(self,c,identity,symbol,leg,p):
         j=self._one(c,self.g.dispatch_journal,self.g.dispatch_journal.c.attempt_id,leg["attempt"])
         need(j is not None and j["action_key"]==identity.action_key and j["writer_term"]==self.term
@@ -298,6 +333,12 @@ class _KRHardLogicalTargetFixture:
         else:
             need(len(rows)==2 and rows[0]["attempt_id"]==tb["initial_attempt"] and leg["holding"]==leg["orderable"]==leg["requested"]==tb["logical_target"]-tb["initial_requested"]
                 and sha(leg["prior_digest"]))
+        ids={x["attempt_id"] for x in rows}
+        need({x["attempt_id"] for x in conn_rows(c,sa.select(self.g.reservations.c.attempt_id).where(self.g.reservations.c.action_key==identity.action_key).limit(3))}==ids)
+        need({x["attempt_id"] for x in conn_rows(c,sa.select(self.outcomes.c.attempt_id).where(self.outcomes.c.action_key==identity.action_key).limit(3))}==ids)
+        need({x["attempt_id"] for x in conn_rows(c,sa.select(self.g.dispatch_journal.c.attempt_id).where(self.g.dispatch_journal.c.action_key==identity.action_key).limit(3))}<=ids)
+        for table in (self.g.receipts,self.g.ack_bindings):
+            need(c.execute(sa.select(table.c.attempt_id).where(self.g._where(table,self._physical(symbol)),~table.c.attempt_id.in_(ids)).limit(1)).first() is None)
         p=self._linked(c,identity,symbol,leg)
         j=self._journal(c,identity,symbol,leg,p) if journal else None
         return tb,leg,a,t,r,p,j,rows
@@ -317,7 +358,7 @@ class _KRHardLogicalTargetFixture:
             and stamp(j["kr_native_intent"]["submitted_at"])<=stamp(ack["native_received_at"]))
         receipts=conn_rows(c,sa.select(g.receipts).where(g.receipts.c.attempt_id==attempt).limit(MAX_PRIOR_RECEIPTS+1))
         need(0<len(receipts)<=MAX_PRIOR_RECEIPTS)
-        proofs=[];last=None;qty=r["requested"];seen_qty=set()
+        proofs=[];raw_receipts=[];raw_evidence=[];last=None;qty=r["requested"];seen_qty=set()
         for rec in receipts:
             body=rec["body"]
             need(rec["state"]=="APPLIED" and all(rec[k]==v for k,v in self._physical(symbol).items())
@@ -337,9 +378,9 @@ class _KRHardLogicalTargetFixture:
             ev=self._one(c,evidence,evidence.c.evidence_id,eid)
             need(ev is not None and ev["settlement_key"]==key and ev["evidence_digest"]==obs.evidence_digest
                 and ev["confirmed_cumulative_qty"]==obs.cumulative_qty and ev["broker_order_no"]==obs.broker_order_no
-                and ev["evidence_type"]=="KIS_ORDER_CUMULATIVE_ACTUAL"
+                and ev["evidence_type"]=="KIS_ORDER_CUMULATIVE_ACTUAL" and ev["execution_price"]==obs.execution_price and ev["execution_qty"]==obs.execution_qty
                 and all(ev[x]==getattr(obs,x) for x in ("env","market","account_scope","trading_epoch_id","strategy_owner","position_cycle_id","client_order_key","broker_trade_date","exchange","side","currency")))
-            proofs.append([obs.cumulative_qty,str(int(obs.cumulative_notional)),rec["digest"],eid])
+            proofs.append([obs.cumulative_qty,str(int(obs.cumulative_notional)),rec["digest"],eid]);raw_receipts.append(rec);raw_evidence.append(ev)
             if obs.cumulative_qty==qty:last=(obs,key,eid,rec)
         need(last is not None);obs,key,eid,rec=last
         app=self._one(c,applications,applications.c.settlement_key,key)
@@ -347,19 +388,41 @@ class _KRHardLogicalTargetFixture:
             and app["applied_notional"]==obs.cumulative_notional and app["price_status"]=="CONFIRMED" and app["settlement_status"]=="SETTLED"
             and all(app[x]==getattr(obs,x) for x in ("env","market","account_scope","trading_epoch_id","strategy_owner","position_cycle_id","client_order_key","broker_trade_date","exchange","side","currency")))
         proofs.sort(key=lambda x:x[0]);need(all(int(x[1])<int(y[1]) for x,y in zip(proofs,proofs[1:])))
+        match_fields=("env","market","account_scope","trading_epoch_id","strategy_owner","position_cycle_id","client_order_key")
+        inventory_app=conn_rows(c,sa.select(applications).where(*(applications.c[f]==getattr(obs,f) for f in match_fields)).limit(2))
+        inventory_ev=conn_rows(c,sa.select(evidence).where(*(evidence.c[f]==getattr(obs,f) for f in match_fields)).limit(MAX_PRIOR_RECEIPTS+1))
+        need(len(inventory_app)==1 and inventory_app[0]==app and len(inventory_ev)==len(raw_evidence)
+            and {x["evidence_id"] for x in inventory_ev}=={x["evidence_id"] for x in raw_evidence})
+        outcome=self._one(c,self.outcomes,self.outcomes.c.attempt_id,attempt)
+        event=self._one(c,self.events,self.events.c.identity,leg["event_id"])
+        need(outcome is not None and event is not None)
         # PB1 retains original book/row digest and stable fields, not the raw
         # ACK response or exact fill observation clock. ACK time is a lower
         # bound only; the actual prior terminal economics are proved above.
-        return dict(digest=digest([digest(tb),digest(leg),ack["native_receipt_digest"],ack["broker_order_no"],
-            j["token_digest"],j["status"],proofs]),ack_received_at=ack["native_received_at"])
-    def current_leg(self,c,identity,symbol,attempt,custody,*,final):
+        return dict(digest=digest(stable([tb,leg,ack,j,t,r,outcome,event,app,sorted(raw_receipts,key=lambda x:x["digest"]),
+            sorted(raw_evidence,key=lambda x:x["evidence_id"]),proofs])),ack_received_at=ack["native_received_at"])
+    def current_leg(self,c,identity,symbol,attempt,custody,*,final,arm_ticket=None,native_intent=None):
         if not self.recognizes(identity):return True
         try:
             tb,leg,a,t,r,p,j,rows=self._history(c,identity,symbol,attempt,journal=final)
             need(custody["account_source_proof"]==leg["source"] and custody["snapshot_id"]==leg["source"]["snapshot"]
                 and custody["revision"]==leg["source"]["revision"] and custody["holding"]==leg["holding"]
                 and custody["orderable"]==leg["orderable"] and custody["uncertain"] is False
-                and a["active_attempt_id"]==attempt and t["attempt_state"]==("UNRESOLVED" if final else "CREATED"))
+                and a["active_attempt_id"]==attempt and t["attempt_state"]==("UNRESOLVED" if final else "CREATED")
+                and t["cumulative_filled_qty"] is None and t["authoritative"] is False and r["filled"]==0 and r["terminal"] is False and r["native_economics_mode"] is None)
+            expected=(None,None) if final or leg["ordinal"]==2 else (0,tb["logical_target"])
+            need(a["action_state"]==("UNCERTAIN" if final else "IN_FLIGHT") and (a["cumulative_filled_qty"],a["remaining_target_qty"])==expected)
+            for table in (self.g.cancel_proofs,self.g.local_no_send):need(self._one(c,table,table.c.attempt_id,attempt) is None)
+            if final:need(j["status"]=="POSSIBLE_SEND")
+            else:
+                # Reservation schema lacks snapshot; exact original current custody and private runtime ticket establish the intended args.
+                need(type(arm_ticket) is _ArmTicket and arm_ticket.fixture is self and arm_ticket.thread==get_ident() and not arm_ticket.consumed
+                    and arm_ticket.identity==identity and arm_ticket.symbol==symbol and arm_ticket.attempt==attempt and arm_ticket.snapshot==custody["snapshot_id"]
+                    and arm_ticket.proof_digest==leg["proof_digest"] and type(arm_ticket.intent) is KRSubmitIntent
+                    and arm_ticket.intent.portfolio_epoch_id==p["portfolio_epoch"] and arm_ticket.intent.order_type==p["order_type"]
+                    and arm_ticket.deadline==stamp(p["quote_deadline"]) and arm_ticket.intent.submitted_at<=arm_ticket.deadline
+                    and native_intent==arm_ticket.intent.freeze(identity=identity,symbol=symbol,attempt_id=attempt,client_key=r["client_key"],requested_qty=r["requested"]))
+                arm_ticket.consumed=True
             if leg["ordinal"]==2:
                 prior=self._terminal_first(c,identity,symbol,tb,rows[0])
                 need(prior["digest"]==leg["prior_digest"] and a["filled_qty_before_attempt"]==tb["initial_requested"])
