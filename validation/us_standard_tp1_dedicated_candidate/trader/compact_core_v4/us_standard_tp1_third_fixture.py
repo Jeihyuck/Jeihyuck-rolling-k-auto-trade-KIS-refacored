@@ -225,6 +225,12 @@ class USStandardTP1ThirdFixture:
         if self.parent._historical_capture is not None:d["historical_source"]=self.parent._capture_historical_context(c,ctx,d)
         body=_dump(d);proof=USStandardTP1ThirdProof(ctx.claim.scope,identity,ctx.claim.identity,ed,attempt,client,qty,body,_hash(body))
         _check(proof.valid(),"exact private third proof")
+        # Same final pure source freshness as projected B after all history SQL.
+        final_now=self.runtime._gate.clock()
+        _check(ctx.now<=final_now<=proof.deadline and observed<=final_now<observed+timedelta(seconds=30)
+            and self.parent._quote_current(ctx,final_now) and self.runtime._gate.allows_item(ctx.claim.item)
+            and account_balance_current(inventory,ctx.claim.scope,identity,ctx.term,self.runtime._gate.clock),
+            "final pure current source/quote clocks after all SQL")
         return proof
 
     def prepare(self,claim,*,holdings,position,evidence,risk_witness,runner_evidence,prior,attempt_id,writer_term,custody_snapshot_id,verified_fresh_custody):

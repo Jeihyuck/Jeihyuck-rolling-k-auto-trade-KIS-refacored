@@ -288,3 +288,20 @@ def validate_stage(data,*,item,enrollment,ordinal,prior):
              evidence=d["evidence"],risk=d["risk"],runner=d["runner"],stage_clear=True,current_native_quote_proven=True)
         need(expected is not None and expected["classifier_digest"]==data["current_advisory_digest"],"original first actual advisory")
     return True
+
+def validate_live_stage_capture(value,ctx,data,*,writer,custody,binding,poll,owner):
+    """Independent pure equality at actual linked stage, no new source SQL.
+    The controlled capture callback cannot change historical inputs or seal a
+    different historical owner/raw quote while current original decision stays
+    unchanged. No use of cold authority, no actual owner recreation.
+    """
+    d=open_seal(value,"US_HISTORICAL_STAGE_CONTEXT_FIXTURE_V1")
+    wire=d.pop("wire")
+    expected=dict(event_id=ctx.claim.identity,event_digest=encode(ctx.claim.item)[1],decision_at=ctx.now,holdings=ctx.holdings,
+        position=ctx.position,evidence=ctx.evidence,risk=ctx.risk,runner=ctx.runner,prior=ctx.prior,snapshot_id=ctx.snapshot_id,
+        term=ctx.term,claim_token_digest=data["claim_token_digest"],original_full_context_digest=data["current_context_digest"],
+        writer=dict(writer),custody=dict(custody),binding_row=dict(binding),poll=dict(poll))
+    need(pack(d)==pack(expected) and verify_wire(wire,ctx.claim.item.quote)==owner
+         and data["claim_token_digest"]==hash_text(ctx.claim.token) and data["current_context_digest"]==hash_text(_dump(_fixture_value(ctx))),
+         "exact original historical stage capture returned by callback")
+    return True

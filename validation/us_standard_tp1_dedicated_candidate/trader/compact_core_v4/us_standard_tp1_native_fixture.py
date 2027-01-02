@@ -215,6 +215,9 @@ class USStandardTP1FixtureRoute:
         _check(type(result) is dict and set(result)=={"body","digest"} and type(result["body"]) is str
             and 0<len(result["body"].encode())<=262144 and _hash(result["body"])==result["digest"]
             and _dump(_fixture_value(ctx))==old_ctx and _dump(data)==old_data,"exact isolated historical context after capture")
+        from us_tp1_prospective_history_0102 import validate_live_stage_capture
+        _check(validate_live_stage_capture(result,ctx,data,writer=dict(writer),custody=dict(custody),binding=dict(binding),poll=dict(poll),owner=self.owner) is True,
+            "exact original historical stage returned envelope")
         return result
 
     def _build(self,c,ctx,attempt_id):
