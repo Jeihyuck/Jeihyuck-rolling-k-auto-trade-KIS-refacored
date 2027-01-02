@@ -51,6 +51,25 @@ class ActualHardLogicalTargetIntermediate(ActualKRHardResidual):
             writer_term=1,custody_snapshot_id=h.snaps[self.target],verified_fresh_quote=True,kr_intent=intent,
             kr_quote_deadline=datetime.fromisoformat(p["quote_deadline"]),kr_expected_custody=(p["holding"],p["orderable"])))
         self.assertEqual(st,self.target_state(attempt))
+        # Scratch-only own ACK/APPLIED/provisional app/evidence negatives.
+        # Exercise actual rt.arm_sell capability, not missing-ticket shortcut.
+        g=h.g;client="client-"+attempt;phys=dict(market="KR",account=h.account,symbol=self.target)
+        fields=dict(env="practice",market="KR",account_scope=h.account,trading_epoch_id=self.scope.epoch,
+            strategy_owner="PB1",position_cycle_id=identity.lifecycle_id,client_order_key=client,broker_trade_date=self.scope.trading_date,
+            exchange="KRX",side="SELL",currency="KRW")
+        cases=((g.ack_bindings,g.ack_bindings.c.attempt_id,attempt,dict(phys,attempt_id=attempt,side="SELL",trade_date=self.scope.trading_date,exchange="KRX",broker_order_no="0000000998",client_key=client,proof_digest="f"*64)),
+            (g.receipts,g.receipts.c.digest,"e"*64,dict(phys,attempt_id=attempt,digest="e"*64,body={},state="APPLIED")),
+            (applications,applications.c.settlement_key,"scratch-app",dict(fields,settlement_key="scratch-app",requested_qty=3)),
+            (evidence,evidence.c.evidence_id,"scratch-evidence",dict(fields,evidence_id="scratch-evidence",settlement_key="scratch-app",evidence_type="KIS_ORDER_CUMULATIVE_ACTUAL",evidence_digest="d"*64,confirmed_cumulative_qty=0)))
+        for tab,col,key,values in cases:
+            with h.engine.begin() as db:self.assertEqual(1,db.execute(tab.insert().values(**values)).rowcount)
+            try:
+                self.assertIsNone(self.rt.arm_sell(identity=identity,symbol=self.target,attempt_id=attempt,writer_term=1,
+                    custody_snapshot_id=h.snaps[self.target],verified_fresh_quote=True))
+                self.assertIsNone(self.target_state(attempt)["journal"])
+            finally:
+                with h.engine.begin() as db:self.assertEqual(1,db.execute(tab.delete().where(col==key)).rowcount)
+            self.assertEqual(st,self.target_state(attempt))
         self.gate.set();first=self.finish_target()
         self.inspect(first,"LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",qty=3,armed=True,dispatch="FAKE_ACK_LOST")
         self.assertEqual(m,self.marker(identity,attempt));self.assertEqual("SELL:HARD_STOP:FULL_EXIT",first["out"].identity.action)
@@ -78,8 +97,13 @@ class ActualHardLogicalTargetIntermediate(ActualKRHardResidual):
         # retry by providing fresh_validation or an ordinary custody flag.
         direct=h.g.claims.acquire(ident,attempt_id="forged-direct",requested_qty=7,client_order_key="forged-direct",fresh_validation=True)
         self.assertFalse(direct.acquired);self.assertEqual("KR_HARD_TARGET_PROOF_UNPROVEN",direct.reason)
-        for alias in (replace(ident,action_instance="foreign-hard"),replace(ident,action="SELL:EXIT_HARD_STOP:FULL_EXIT")):
+        same_key=replace(ident,env="PRACTICE",market="kr",account_id=" "+ident.account_id+" ",strategy_owner="pb1",action=" sell:hard_stop:full_exit ")
+        self.assertEqual(ident.action_key,same_key.action_key)
+        for alias in (replace(ident,action_instance="foreign-hard"),replace(ident,action="SELL:EXIT_HARD_STOP:FULL_EXIT"),same_key):
             direct=h.g.claims.acquire(alias,attempt_id="forged-hard-alias",requested_qty=7,client_order_key="forged-hard-alias",fresh_validation=True)
+            self.assertFalse(direct.acquired);self.assertEqual("KR_HARD_TARGET_PROOF_UNPROVEN",direct.reason)
+        with h.engine.begin() as db:
+            direct=h.g.claims.acquire(same_key,attempt_id="forged-same-key-conn",requested_qty=7,client_order_key="forged-same-key-conn",fresh_validation=True,_conn=db)
             self.assertFalse(direct.acquired);self.assertEqual("KR_HARD_TARGET_PROOF_UNPROVEN",direct.reason)
         lower=h.g.reserve_sell(scope=self.scope,identity=ident,symbol=self.target,attempt_id="forged-reserve",client_order_key="forged-reserve",
             qty=7,writer_term=1,custody_snapshot_id=h.snaps[self.target],verified_fresh_custody=True)
