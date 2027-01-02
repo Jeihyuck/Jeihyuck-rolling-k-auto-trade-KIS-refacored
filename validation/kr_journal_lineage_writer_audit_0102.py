@@ -33,17 +33,23 @@ for p in tracked:
         aliases={}
         for n in nodes:
             if not isinstance(n,(ast.Assign,ast.AnnAssign)):continue
-            rhs=dotted(n.value)
             targets=n.targets if isinstance(n,ast.Assign) else [n.target]
-            target=set().union(*(target_names(t) for t in targets))
-            kind={"dispatch_journal"} if "dispatch_journal" in rhs else {"outcomes"} if ".outcomes" in rhs else set()
-            if kind:
-                for t in target:aliases.setdefault(t,set()).update(kind)
+            def add_alias(target,value):
+                if isinstance(target,(ast.Tuple,ast.List)) and isinstance(value,(ast.Tuple,ast.List)) and len(target.elts)==len(value.elts):
+                    for a,b in zip(target.elts,value.elts):add_alias(a,b)
+                    return
+                # Only direct table assignments, not a query result/dict.
+                rhs=dotted(value)
+                kind=({"dispatch_journal"} if isinstance(value,ast.Attribute) and value.attr=="dispatch_journal" else
+                    {"outcomes"} if isinstance(value,ast.Attribute) and value.attr in ("outcomes","_native_outcomes") else set())
+                if kind:
+                    for t in target_names(target):aliases.setdefault(t,set()).update(kind)
+            for target in targets:add_alias(target,n.value)
         for n in nodes:
             if not isinstance(n,ast.Call) or not isinstance(n.func,ast.Attribute) or n.func.attr not in ("insert","update","delete"):continue
             recv=dotted(n.func.value);kinds=set()
             if "dispatch_journal" in recv:kinds.add("dispatch_journal")
-            if ".outcomes" in recv:kinds.add("outcomes")
+            if ".outcomes" in recv or recv in ("outcomes","_native_outcomes"):kinds.add("outcomes")
             for name in root_names(n.func.value):
                 kinds.update(aliases.get(name,set()))
             if not kinds:continue
