@@ -1,0 +1,122 @@
+name: Validation-only sealed owned receipt clock with genuine TTL-wait wire heartbeat
+on:
+  push:
+    branches: ["validation-cc-v4-owned-post-receipt-clock-heartbeat-0102"]
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact current #841 transplant, original native source and safety fixtures
+        run: |
+          set -euo pipefail
+          git diff --exit-code 18f57f46a932b926ae8e9e12841183bea6906187 HEAD -- trader migrations tests scripts
+          test "$(git rev-parse HEAD^)" = 5a0dd194c7c91dcb1a9928b6780827110458daa3
+          test "$(git hash-object trader/compact_core_v4/isolated_us_session_driver.py)" = 57c7498e7c50e61ca67384a044cada48bb1d8444
+          test "$(git hash-object trader/compact_core_v4/ws_reconnect_coordinator.py)" = 0968f1f29bbad3f194365b760346c79324599346
+          test "$(git hash-object tests/compact_core_v4_db/test_owned_us_session_driver.py)" = ddce0459c658b4be43a19cc9698e6627e40f69ad
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_protection_gate.py)" = 8e2f149358faeae720c2d72eed10f246d5f9df76
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_lifecycle.py)" = a61a5f48010c98e1485a021ae50fd119c27a7543
+          test "$(git hash-object tests/compact_core_v4_ws_wire/run_wire_isolated.py)" = 52c81ebffebcc1b6f02179b0159e11d261a0cb15
+          test "$(git hash-object trader/compact_core_v4/isolated_ws_supervisor.py)" = e10fa637428c41416e8d2c0a364d5a5ef9d90a98
+          test "$(git hash-object trader/compact_core_v4/loopback_ws_transport.py)" = 4a03cbbc3675abe580693d28c432221a895d0631
+          test "$(git hash-object trader/compact_core_v4/native_ws_ingress.py)" = 656cc6e7a26c5b9ac72686868169a5198d788593
+          test "$(git hash-object validation/test_owned_post_receipt_clock_0102.py)" = 1961953d78f29b3313b6c88ca2c2bb95ee996999
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Actual autonomous real loopback native receiver with physical clock capture
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/mutation-run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_ws_wire/run_wire_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.IPv4Address(addr)
+                      assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          from test_owned_post_receipt_clock_0102 import OwnedClockFixture
+          def run(mode,slot):
+              os.environ["OWNED_CLOCK_MODE"]=mode;os.environ["OWNED_CLOCK_SLOT"]=str(slot)
+              reset_disposable()
+              result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([OwnedClockFixture("test_owned_physical_clock")]))
+              assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          for slot in range(3):
+              for mode in (("legacy","captured") if slot%2==0 else ("captured","legacy")):run(mode,slot)
+          if os.environ["OWNED_CLOCK_LOAD"]=="5":
+              for mode in ("missing","serial","raw","owner","domain","utc_back","mono_back","utc_prior","mono_prior","restamp","future","regression","age_forward"):run(mode,0)
+          PY
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/validation" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 OWNED_CLOCK_LOAD="${{ matrix.load }}" python -B "$RUNNER_TEMP/mutation-run.py" 2>&1 | tee "$RUNNER_TEMP/clock.log"
+          python - "$RUNNER_TEMP/clock.log" "${{ matrix.load }}" <<'PY'
+          import json,statistics,sys
+          from datetime import datetime
+          marker="OWNED_POST_RECEIPT_CLOCK "
+          rows=[json.loads(x.split(marker,1)[1]) for x in open(sys.argv[1]) if marker+"{" in x]
+          n=int(sys.argv[2]);assert len(rows)==(19 if n==5 else 6)
+          assert all(r["n"]==n and r["subscriptions"]==n+8 and r["candidate_ready"]==8 and r["buy_fake"]==1 and r["duplicate"]==0 and not r["auth"] and r["validation_only"] and r["verified_local_stop"] and r["old_generation_denied"] and r["heartbeat"] and r["empty_reads"]>0 and r["new_owner_term"]==2 and r["highwater_preserved"] and r["old_policy_ttl_denied"] and r["ttl_wait_heartbeats"]>0 and r["new_current_synthetic_policy"] and r["sibling_receipts_admitted_in_guard_before_physical_read"] for r in rows)
+          assert all(datetime.fromisoformat(r["actual_host_before"])<=datetime.fromisoformat(r["actual_host_after"]) and datetime.fromisoformat(r["pre_market"])<datetime.fromisoformat(r["post_market"]) for r in rows)
+          for r in rows:
+              mode=r["mode"];aged=mode=="age_forward"
+              assert r["first_status"]==("TRADE" if mode in ("captured","age_forward") else "NO_VERIFIED_TRADE")
+              assert r["old_preserved"]==(mode not in ("captured","age_forward"))
+              assert r["first_captured"]==(mode in ("captured","future","regression","age_forward"))
+              assert r["same_frame_second"]==(mode not in ("future","regression","age_forward"))
+              assert r["second_status"]==("NOT_ATTEMPTED_AGE_CONTROL" if aged else "TRADE")
+              assert (r["second_serial"] is None if aged else r["raw_serial"]!=r["second_serial"])
+              assert (r["sell_fake"],r["receipts"])==((1,4) if aged else (2,6))
+              assert r["age_forward_published_deny"]==aged and (r["aged_event_state"] is not None)==aged
+              assert r["coherent_unsealed_restamp_denied"]==(mode=="restamp")
+              assert r["typed_fault_denied"]==(mode in ("missing","serial","raw","owner","domain","utc_back","mono_back","utc_prior","mono_prior"))
+          groups={m:[r for r in rows if r["mode"]==m] for m in ("legacy","captured")}
+          assert all(len(v)==3 and [r["slot"] for r in v]==[0,1,2] for v in groups.values())
+          print("OWNED_POST_RECEIPT_CLOCK_SUMMARY "+json.dumps(dict(n=n,groups={m:{k:dict(mean=statistics.mean(r[k] for r in v),p95=max(r[k] for r in v),raw=[r[k] for r in v]) for k in ("whole_ms","first_owner_wall_ms","physical_ms","receiver_guard_ms","sibling_guard_elapsed_ms")} for m,v in groups.items()},negative=[r["mode"] for r in rows if r["mode"] not in groups])))
+          PY
+  original-wire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install SQLAlchemy==2.0.44 websockets==15.0.1 PyYAML==6.0.5
+      - name: Original physical wire/default protocol controls
+        run: |
+          set -euo pipefail
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python -B tests/compact_core_v4_ws_wire/run_wire_isolated.py 2>&1 | tee "$RUNNER_TEMP/original-wire.log"
+          grep -E 'Ran 5 tests' "$RUNNER_TEMP/original-wire.log"

@@ -165,7 +165,7 @@ class ReadSlot:
             if cross is not None:cross["physical_ready"].set()
             try:frame=self.original_receive()
             except BaseException as exc:
-                self.receive_errors.append((type(exc).__name__,repr(exc)))
+                self.receive_errors.append((type(exc).__name__,repr(exc),repr(exc.__cause__),repr(getattr(getattr(self.transport,"_conn",None),"recv_exc",None))))
                 end=mono();host_end=actual_utc()
                 self.book.actual(self.s.owner,self.transport,start,end,host_start,host_end)
                 self.invalidate();raise
@@ -454,8 +454,28 @@ class OwnedClockFixture(OwnedDriverTest):
                 old_owner=coord.supervisor.owner;self.assertEqual(tuple(acks[0]),keys)
                 old_policy=c.policy;old_policy_sha=sha256(canonical(old_policy).encode()).hexdigest()
                 deadline=time.monotonic()+18
-                while c.now-old_policy["snapshot_at"]<=old_policy["max_snapshot_age"]:
-                    self.assertLess(time.monotonic(),deadline);time.sleep(.05)
+                # The exact loopback preconnected socket has a 2s
+                # physical idle timeout (observed disconnect in the
+                # retained no-heartbeat 5c736/5a0dd controls). Keep the
+                # deliberately long TTL wait physically alive with the
+                # existing KIS PINGPONG control, never a trade or policy
+                # re-stamp. Same control schedule in every arm.
+                heartbeat_wait_count=0
+                while heartbeat_wait_count==0 or c.now-old_policy["snapshot_at"]<=old_policy["max_snapshot_age"]:
+                    self.assertLess(time.monotonic(),deadline)
+                    self.assertTrue(self.gate.is_current(old_owner))
+                    heartbeat=json.dumps(dict(header=dict(tr_id="PINGPONG")))
+                    before=len(cap.records);self.send(queues[0],heartbeat)
+                    self.until(lambda:any(r["frame"]==heartbeat for r in cap.records[before:]),seconds=1)
+                    hr=next(r for r in cap.records[before:] if r["frame"]==heartbeat)
+                    self.assertEqual(("HEARTBEAT",None,False),(hr["status"],hr["observed"],hr["trade"]))
+                    self.assertIs(old_owner,coord.supervisor.owner)
+                    self.assertTrue(self.gate.is_current(old_owner));self.assertTrue(coord.supervisor._running)
+                    heartbeat_wait_count+=1
+                    time.sleep(.5)
+                self.assertGreater(heartbeat_wait_count,0)
+                self.assertFalse(any(r["trade"] for r in cap.records))
+                self.assertEqual(0,c.count(c.g.actions));self.assertEqual(0,c.count(c.buy.reserved))
                 old_ttl,_,old_admission=evaluate_us_frozen_entry_policy(scope=c.us,symbol=c.symbol,style=c.inputs["style"],now=c.now,final_qty=2,**old_policy)
                 self.assertEqual("US_POLICY_EVIDENCE_UNPROVEN",old_ttl);self.assertIsNone(old_admission)
                 self.source_refresh()
@@ -599,7 +619,7 @@ class OwnedClockFixture(OwnedDriverTest):
                 print("OWNED_POST_RECEIPT_CLOCK "+json.dumps(dict(n=n,mode=mode,slot=slot,subscriptions=len(keys),candidate_ready=8,
                     first_status=first["status"],second_status=second["status"] if second else "NOT_ATTEMPTED_AGE_CONTROL",first_captured=first["observed"] is not None,coherent_unsealed_restamp_denied=first["unsealed_would_pass"],typed_fault_denied=first["typed_fault_denied"],
                     same_frame_second=second_frame==cross["frame"],old_preserved=not clean and not aged,raw_serial=raw.serial,second_serial=second["physical"].serial if second else None,
-                    age_forward_published_deny=aged,aged_event_state=aged_state,old_policy_ttl_denied=True,new_current_synthetic_policy=True,
+                    age_forward_published_deny=aged,aged_event_state=aged_state,old_policy_ttl_denied=True,new_current_synthetic_policy=True,ttl_wait_heartbeats=heartbeat_wait_count,
                     native_source= cross["source"].isoformat(),pre_market=first["preclock"].isoformat(),post_market=domain.at(raw.physical_return).isoformat(),
                     actual_host_before=raw.host_start.isoformat(),actual_host_after=raw.host_return.isoformat(),physical_ms=(raw.physical_return-raw.physical_start)/1e6,
                     receiver_guard_ms=(raw.physical_return-cross["guard_entered"])/1e6,sibling_receipts_admitted_in_guard_before_physical_read=True,
