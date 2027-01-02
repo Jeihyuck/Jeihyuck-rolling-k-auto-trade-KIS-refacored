@@ -117,6 +117,11 @@ class KRActualThirdFinal(KRActualSecondPartialCancel):
             self.assertEqual((KIND,MODE,3,5,2,3,2,1,1,self.base["sha256"]),
                 (p["kind"],p["attempt_mode"],p["ordinal"],p["root_target_qty"],p["qty"],p["prior_fill"],
                 p["prior_first_fill"],p["prior_second_fill"],p["legacy_proposal"]["qty"],p["contract_sha"]))
+            with self.engine.begin() as c:
+                m.locked(c);v=m.local_retry(c)
+                with self.assertRaises(ValueError):
+                    with m.second.exact_third_prior(c,v["a"],v["own"]+[(self.g.dispatch_journal,"attempt_id","unverified-foreign")]):
+                        self.fail("foreign projection entered")
             # Coherent late prior quantity changes must block preIO.
             with self.engine.begin() as c:
                 self.g.claims.record_observation(e.identity,attempt_id=SPEC.attempt,state="PARTIALLY_FILLED",

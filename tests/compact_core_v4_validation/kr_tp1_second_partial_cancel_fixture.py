@@ -116,9 +116,27 @@ class KRSecondPartialCancelFixture(KRSelectedRetryFixture):
             and action==one(c,self.g.actions,action_key=self.identity.action_key)
             and action["target_qty"]==5 and action["filled_qty_before_attempt"]==3
             and one(c,self.g.attempts,attempt_id=THIRD_SPEC.attempt) is not None
-            and (self.g.attempts,"attempt_id",THIRD_SPEC.attempt) in extra
-            and (self.g.reservations,"attempt_id",THIRD_SPEC.attempt) in extra
-            and (self.rt._sell.outcomes,"attempt_id",THIRD_SPEC.attempt) in extra)
+            and type(extra) is list)
+        # Never accept arbitrary exclusions from a caller. Independently
+        # derive every possible key of the exact third attempt, including
+        # the actual receipt and its own application/evidence identity.
+        from trader.compact_core_v4.settlement_inbox import _decode_sell_receipt
+        attempt=THIRD_SPEC.attempt
+        expected=[(self.g.attempts,"attempt_id",attempt),(self.g.reservations,"attempt_id",attempt),
+            (self.rt._sell.outcomes,"attempt_id",attempt)]
+        for tab in (self.g.dispatch_journal,self.g.ack_bindings):
+            if one(c,tab,attempt_id=attempt) is not None:expected.append((tab,"attempt_id",attempt))
+        rows=c.execute(sa.select(self.g.receipts).where(self.g.receipts.c.attempt_id==attempt).limit(2)).mappings().all()
+        need(len(rows)<=1)
+        if rows:
+            rr=rows[0];_,actual,obs,a,phys=_decode_sell_receipt(rr,rr["digest"])
+            need(actual==self.identity and a==attempt and phys==self.physical and obs.client_order_key==THIRD_SPEC.client)
+            expected.append((self.g.receipts,"digest",rr["digest"]))
+            key=canonical_settlement_key(obs);eid=_evidence_id(obs)
+            if one(c,applications,settlement_key=key) is not None:expected.append((applications,"settlement_key",key))
+            if one(c,evidence,evidence_id=eid) is not None:expected.append((evidence,"evidence_id",eid))
+        need(len(extra)==len(expected) and all(any(t is et and k==ek and v==ev for et,ek,ev in expected) for t,k,v in extra)
+            and len({(id(t),k,v) for t,k,v in extra})==len(expected))
         token=self.third_prior.set((c,action,tuple(extra)))
         try:yield
         finally:self.third_prior.reset(token)
