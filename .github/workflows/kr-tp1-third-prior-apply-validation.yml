@@ -1,0 +1,221 @@
+name: KR exact selected third prior-prefix pre-economic native apply validation only
+on:
+  push:
+    branches: [cc-v4-kr-tp1-third-prior-apply-0102-validation]
+permissions:
+  contents: read
+jobs:
+  original-native-buy-context:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [0,1]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 20
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11
+      - name: Dedicated NEW proof fake native handoff, preIO and exact settlement
+        run: |
+          test "$(git rev-parse HEAD^)" = "954dc2024f377890fa42051175fd114f93c05856"
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^)" = "d232515e7375610fc4e94e9bcbdd788dbb818827"
+          test "$(git hash-object tests/compact_core_v4_validation/kr_tp1_third_final_fixture.py)" = "0aad452ea5797ab2c2fdde18b39ea3fde938d27d"
+          test "$(git hash-object tests/compact_core_v4_validation/test_kr_tp1_third_final_fixture.py)" = "8ea94477e0739e3937f1775785d431eb2e141937"
+          test "$(git hash-object trader/compact_core_v4/decision_reservation_handoff.py)" = "0114393d4daef7a0f5b4fc754c4fe5e48e5ab8bc"
+          test "$(git hash-object tests/compact_core_v4_validation/kr_tp1_third_prospective_source_fixture.py)" = "4dabff373294c56884befe14a1cc7c7ba7afe304"
+          test "$(git hash-object tests/compact_core_v4_validation/test_kr_tp1_third_prospective_source_fixture.py)" = "790ff9d1457e72284a6b3dfb0480f76a9ea7fe05"
+          test "$(git hash-object tests/compact_core_v4_validation/kr_tp1_third_prospective_cold_inspect.py)" = "aa5660e87254dcee8ecf392f7a6a9f1d435cd6b6"
+          test "$(git hash-object tests/compact_core_v4_validation/kr_tp1_third_cold_receipt_child.py)" = "84d0674b00af87477078da7554c583f8b28846be"
+          test "$(git hash-object tests/compact_core_v4_validation/test_kr_tp1_third_cold_receipt_recovery.py)" = "5cfcf0bad5efe99da028f58a796bb3db23a018b9"
+          test "$(git hash-object trader/compact_core_v4/kr_selective_tp1_review.py)" = "f4be9d1804a5c2f0ffde9817fd32466c2b20b4b9"
+          test "$(git hash-object tests/compact_core_v4_validation/tp1_native_buy_enrollment_probe.py)" = "f7af3a5ac8f4fab6d2833edceec230f0406f9d5f"
+          test "$(git hash-object tests/compact_core_v4_validation/tp1_common_target_fixture_registry.py)" = "3cc7202538baa33d050948849c6d4f9f43cde33e"
+          test "$(git hash-object tests/compact_core_v4_validation/tp1_common_typed_contract_bridge.py)" = "0a536fa1417e578c509266a7cd6560b5158bf3c2"
+          test "$(git hash-object tests/compact_core_v4_validation/test_tp1_native_buy_enrollment_fixture.py)" = "e4e7ba571d8a0a3d41d9fcfbee3ab04f95a5dbce"
+          test "$(git hash-object tests/compact_core_v4_validation/kr_tp1_candidate_bridge.py)" = "d5206dae158409a083040348193e0b6be41ad85d"
+          test "$(git hash-object tests/compact_core_v4_validation/test_kr_tp1_actual_typed_union_fixture.py)" = "3d8374c82f38ced63c748d7c2a6340a6f5091661"
+          test "$(git hash-object tests/compact_core_v4_validation/kr_tp1_prior_stop_fixture_proof.py)" = "4dc461e8225042403f8844431a62133b4e5349fd"
+          test "$(git hash-object tests/compact_core_v4_validation/test_kr_tp1_actual_prior_stop_fixture.py)" = "7e23ada36a197fbe1ac04ae6148e6e9b9c3a1de8"
+          test "$(git hash-object tests/compact_core_v4_validation/tp1_common_kr_prior_stop_registry.py)" = "ee8db6c2276cc045a697ab0c3b9b1f3c59f43de4"
+          test "$(git hash-object tests/compact_core_v4_validation/test_kr_tp1_residual_typed_target_fixture.py)" = "d17f7826a2b2b4910aaa51704fdaff3c6c84d2fb"
+          test "$(git hash-object tests/compact_core_v4_validation/kr_tp1_selective_fake_execution_fixture.py)" = "959df4e5f7d5c79941bc3c65bd96a25a4716d5bc"
+          test "$(git hash-object tests/compact_core_v4_validation/test_kr_tp1_selective_fake_execution_fixture.py)" = "6b1b6274eaf27bda42ec7a4aa4073607612f00fe"
+          test "$(git hash-object tests/compact_core_v4_validation/tp1_common_orderless_continuation.py)" = "1179e4f47aa3bc834d4b4aa6e85eec7fbbcd5d49"
+          test "$(git hash-object tests/compact_core_v4_validation/kr_tp1_selected_cancel_fixture.py)" = "77aa7d2d00a9f572ed8527e05e3e6b75858e8963"
+          test "$(git hash-object tests/compact_core_v4_validation/test_kr_tp1_selected_cancel_fixture.py)" = "e7274bc973746b23a0eb98a677830910ed894f60"
+          test "$(git hash-object tests/compact_core_v4_validation/kr_tp1_keep25_fixture.py)" = "f0ea34baedfdcd6107378fdab85e8270fa59c8ac"
+          test "$(git hash-object tests/compact_core_v4_validation/test_kr_tp1_keep25_fixture.py)" = "f022a0af81a97d11097e1f1cba92dc56ed6966c6"
+          test "$(git hash-object trader/compact_core_v4/kr_tp_stage_ledger.py)" = "b34ee2fb3b93c27df099176fb9a63c2aedd08130"
+          test "$(git hash-object tests/compact_core_v4_validation/kr_tp1_first_stage_reader_fixture.py)" = "36007f81e81e03971573ffba18715aa7f64a26d2"
+          test "$(git hash-object tests/compact_core_v4_validation/kr_tp1_typed_downstream_fixture.py)" = "a9eaace74feb90c061fabdc68bae8624cd4793d6"
+          test "$(git hash-object tests/compact_core_v4_validation/test_kr_tp1_typed_downstream_fixture.py)" = "78e912e7c85a9c129b314ee2f00dc9adfa0b236f"
+          test "$(git hash-object tests/compact_core_v4_validation/test_kr_tp1_retry_baseline_fixture.py)" = "56d9912955821e92bdf1cd18f4a04193a3bc59ac"
+          test "$(git hash-object tests/compact_core_v4_validation/kr_tp1_selected_retry_fixture.py)" = "720a8a0498a8d3e1ab8352fc47f6f0d22f6d614d"
+          test "$(git hash-object tests/compact_core_v4_validation/test_kr_tp1_selected_retry_fixture.py)" = "21997d189ad4bad5f484e962d95dc59b9137145b"
+          test "$(git hash-object trader/compact_core_v4/settlement_inbox.py)" = "bb4ea4821159e07ac471b1583b3a9ccab25976e9"
+          test "$(git hash-object tests/compact_core_v4_db/test_settlement_inbox.py)" = "d33a42bb288fcd2263446bff2e56729f66ed9e37"
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_receipt_runtime.py)" = "9756f22e31da8c2b2d64cb025ecdd2b732f85bde"
+          test "$(git hash-object tests/compact_core_v4_validation/kr_tp1_second_partial_cancel_fixture.py)" = "16226440b05cfdb05983fd01e435d8d6a918f625"
+          test "$(git hash-object tests/compact_core_v4_validation/test_kr_tp1_second_partial_cancel_fixture.py)" = "0f25280c6cc4a0ada565012a4f4cb70627efda3a"
+          test "$(git hash-object trader/compact_core_v4/cancel_recovery.py)" = "d57bd4d9674646752722b57c55a4967a975ed8de"
+          test "$(git hash-object tests/compact_core_v4_db/test_cancel_recovery.py)" = "4565a213d8beb665a6ee0ca46e21de13a642e53a"
+          test "$(git hash-object tests/compact_core_v4_validation/kr_tp1_third_snapshot_fixture.py)" = "2343f0ff69d3133b2ed11a1f07886c969ab62a64"
+          test "$(git hash-object tests/compact_core_v4_validation/tp1_common_exact_raw_fingerprint.py)" = "97564594310fc90bebdd545daa356a399eba68a9"
+          test "$(git hash-object tests/compact_core_v4_validation/tp1_common_verified_kr_fixture_tuple.py)" = "30fc96419f913ca296c491d21a843b104d07234a"
+          test "$(git hash-object tests/compact_core_v4_validation/test_kr_tp1_third_native_profile.py)" = "52f445e3c6a239eb687e2d6b72279f39a094112e"
+          test "$(git hash-object tests/compact_core_v4_validation/kr_tp1_third_cold_inspect.py)" = "9be50f47101086b862d78370327f3f05fdc0a454"
+          test "$(git hash-object tests/compact_core_v4_validation/kr_tp1_third_prior_apply_fixture.py)" = "c2419549af6e231a10bca34d804584735286f28c"
+          test "$(git hash-object tests/compact_core_v4_validation/test_kr_tp1_third_prior_apply_fixture.py)" = "917d8f9cfce76f83689195a08bbf3abc6170e7c4"
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations scripts)" = "$(printf '%s\n' trader/compact_core_v4/cancel_recovery.py trader/compact_core_v4/decision_reservation_handoff.py trader/compact_core_v4/kr_selective_tp1_review.py trader/compact_core_v4/kr_tp_stage_ledger.py trader/compact_core_v4/settlement_inbox.py)"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/tests/compact_core_v4_validation" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=${{ matrix.pg }} python - <<'PY'
+          import os,sys,unittest
+          def guard(event,args):
+              if event in {"subprocess.Popen","os.system","socket.sendto"}:
+                  raise RuntimeError("External process/transport prohibited")
+              if event in {"socket.connect","socket.connect_ex"}:
+                  if not (os.getenv("CC_V4_ISOLATED_PG")=="1" and isinstance(args[1],tuple) and args[1][:2]==("127.0.0.1",5432)):
+                      raise RuntimeError("Only dedicated local PG permitted")
+              if event=="socket.getaddrinfo" and args[0] not in {"127.0.0.1","localhost"}:
+                  raise RuntimeError("No external DNS")
+          sys.addaudithook(guard)
+          names = ["test_actual_dedicated_first_candidate_fake_full_lifecycle","test_late_final_account_sql_quote_expiry_keeps_possible_send","test_late_final_account_ttl_expiry_no_retry","test_late_final_account_sql_session_boundary","test_native_hard_soft_other_priority_preserved"]
+          loader=unittest.defaultTestLoader
+          selected=unittest.TestSuite([loader.loadTestsFromName("test_kr_tp1_selective_fake_execution_fixture.KRActualSelectiveFake."+n) for n in names])
+          legacy=loader.loadTestsFromName("test_kr_session_runtime.KRRuntimeProtection")
+          assert selected.countTestCases()==5 and legacy.countTestCases()==8
+          cancel_names=["test_actual_partial_cancel_terminal_source_and_stage_fence","test_actual_full_closed_no_phantom_and_keep25_diagnostic_only"]
+          terminal=unittest.TestSuite([loader.loadTestsFromName("test_kr_tp1_selected_cancel_fixture.KRSelectedCancelFixture."+n) for n in cancel_names])
+          stages=loader.loadTestsFromName("test_kr_tp_stage_ledger.KRExactTPStages")
+          assert terminal.countTestCases()==2 and stages.countTestCases()==8
+          keep_names=["test_actual_keep25_native_first_fill_and_typed_prefix_read_only","test_actual_keep25_frozen_original_after_new_native_price_class_change"]
+          keep=unittest.TestSuite([loader.loadTestsFromName("test_kr_tp1_keep25_fixture.KRKeep25Fixture."+n) for n in keep_names])
+          assert keep.countTestCases()==2
+          down_names=["test_actual_typed_legacy_tp2_tp3_and_same_day_runner_hold","test_actual_hard_stop_unblocked_by_bad_typed_stage_prefix"]
+          downstream=unittest.TestSuite([loader.loadTestsFromName("test_kr_tp1_typed_downstream_fixture.KRDownstreamNativeFixture."+n) for n in down_names])
+          assert downstream.countTestCases()==2
+          baseline=loader.loadTestsFromName("test_kr_tp1_retry_baseline_fixture.KRRetryBaseline.test_actual_cancelled_original_retry_baseline_and_rollback")
+          retry_names=["test_actual_ordinal2_same_root_full_native_receipt_and_rollback","test_actual_selected_retry_preserves_original_hard_priority","test_actual_retry_final_native_quote_fence_preserves_possible_send"]
+          retry=unittest.TestSuite([loader.loadTestsFromName("test_kr_tp1_selected_retry_fixture.KRActualOrdinal2."+n) for n in retry_names])
+          assert baseline.countTestCases()==1 and retry.countTestCases()==3
+          core=loader.loadTestsFromName("test_settlement_inbox.SettlementInboxContract")
+          kr_names=["test_original_ack_without_full_book_then_partial_final_after_close_restart","test_restart_discovers_pending_receipts_in_quantity_order_without_digest_memory","test_pending_discovery_bounds_and_preserves_review_debt","test_worker_defers_only_lock_unavailable_then_continues_and_replays","test_receipt_worker_lock_budget_rejects_invalid_limits","test_worker_does_not_swallow_admin_cancel_or_disconnect","test_current_worker_not_starved_by_historical_prefix","test_current_selector_reviews_all_rows_of_mixed_attempt_and_isolates_cursor","test_pending_page_batch_reads_remain_bounded_at_32_attempts","test_native_receipt_settles_during_balance_circuit_without_new_send","test_native_kr_sell_cash_and_official_close_review","test_before_arm_no_ack_or_receipt_even_matching_fields","test_no_synthetic_or_wrong_token_or_generic_ack","test_exact_book_type_time_scope_quantity_conservation","test_native_sell_receipt_one_snapshot_read_before_inbox","test_native_sell_ack_projection_rejects_each_mismatched_identity","test_receipt_rollback_preserves_original_cash_and_custody","test_applied_digest_corruption_rejected_and_ack_identity_conflict","test_raw_exact_receipt_without_verified_book_cannot_be_promoted"]
+          kr_receipt=unittest.TestSuite([loader.loadTestsFromName("test_kr_receipt_runtime.KRReceiptRuntimeTest."+n) for n in kr_names])
+          assert core.countTestCases()==10 and kr_receipt.countTestCases()==19
+          second=loader.loadTestsFromName("test_kr_tp1_second_partial_cancel_fixture.KRActualSecondPartialCancel.test_actual_second_partial_cancel_base0_rollback_base2_orderless_only")
+          cancel_names=["test_partial_fill_and_exact_cancellation_releases_only_after_refresh","test_zero_fill_cancellation_does_not_change_holding","test_missing_or_incomplete_proof_does_not_release","test_missing_original_ack_never_releases","test_filled_quantity_without_economic_ledger_not_accepted","test_pending_fill_blocks_terminal_proof","test_atomic_rollback_on_cancel_terminal_projection","test_late_claim_read_stops_next_query","test_late_terminal_update_rolls_back_then_exact_replay","test_us_recovery_budget_never_blocks_other_symbol_after_deferral","test_boundary_batch_shares_deadline_and_keeps_untouched_reservations"]
+          original_cancel=unittest.TestSuite([loader.loadTestsFromName("test_cancel_recovery.CancelRecoveryContract."+n) for n in cancel_names])
+          assert second.countTestCases()==1 and original_cancel.countTestCases()==11
+          third_names=["test_actual_third_final_base0_rollback_verified_base3_no_fourth","test_actual_third_last_native_account_sql_quote_ttl_fence","test_actual_third_original_hard_priority_preserved"]
+          third=unittest.TestSuite([loader.loadTestsFromName("test_kr_tp1_third_final_fixture.KRActualThirdFinal."+n) for n in third_names])
+          assert third.countTestCases()==3
+          result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite((selected,terminal,keep,downstream,legacy,stages,baseline,retry,core,kr_receipt,second,original_cancel,third)))
+          raise SystemExit(0 if result.wasSuccessful() and result.testsRun==75 and not result.skipped else 1)
+          PY
+      - name: Exact prospective raw native four-phase capture and independent cold proof
+        run: |
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/tests/compact_core_v4_validation" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=${{ matrix.pg }} python - <<'PY'
+          import os,sys,unittest,tempfile
+          from pathlib import Path
+          child=str((Path.cwd()/"tests/compact_core_v4_validation/kr_tp1_third_prospective_cold_inspect.py").resolve())
+          allowed_env={k:os.environ[k] for k in ("PATH","HOME","PYTHONPATH","CC_V4_ISOLATED_PG","US_KIS_GLOBAL_RATE_GOVERNOR","PYTHON_DOTENV_DISABLED")}
+          def guard(event,args):
+              if event=="subprocess.Popen":
+                  executable,argv,cwd,env=args
+                  valid=(os.fsdecode(executable)==sys.executable and type(argv) in (list,tuple) and len(argv)==3
+                      and argv[0]==sys.executable and argv[1]==child and cwd is None and env==allowed_env)
+                  if valid and os.getenv("CC_V4_ISOLATED_PG")=="1":
+                      valid=argv[2]=="--pg"
+                  elif valid:
+                      p=Path(argv[2]).resolve(strict=True)
+                      valid=(p.name=="gateway.sqlite" and p.is_file() and p.parent.name.startswith("tmp")
+                          and p.parent.parent==Path(tempfile.gettempdir()).resolve())
+                  if not valid:raise RuntimeError("Only exact read-only scratch cold child process permitted")
+              if event in {"os.system","socket.sendto"}:
+                  raise RuntimeError("External process/transport prohibited")
+              if event in {"socket.connect","socket.connect_ex"}:
+                  if not (os.getenv("CC_V4_ISOLATED_PG")=="1" and isinstance(args[1],tuple) and args[1][:2]==("127.0.0.1",5432)):
+                      raise RuntimeError("Only dedicated local PG permitted")
+              if event=="socket.getaddrinfo" and args[0] not in {"127.0.0.1","localhost"}:
+                  raise RuntimeError("No external DNS")
+          sys.addaudithook(guard)
+          from test_kr_tp1_third_prospective_source_fixture import KRThirdProspectiveSource
+          case=KRThirdProspectiveSource("test_prospective_exact_raw_all_phases_atomic_and_cold")
+          result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite((case,)))
+          raise SystemExit(0 if result.wasSuccessful() and result.testsRun==1 and not result.skipped else 1)
+          PY
+      - name: Exact true cold receipt-only original pending native recovery
+        run: |
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/tests/compact_core_v4_validation" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=${{ matrix.pg }} python - <<'PY'
+          import os,sys,unittest,tempfile
+          from pathlib import Path
+          child=str((Path.cwd()/"tests/compact_core_v4_validation/kr_tp1_third_cold_receipt_child.py").resolve())
+          allowed_env={k:os.environ[k] for k in ("PATH","HOME","PYTHONPATH","CC_V4_ISOLATED_PG","US_KIS_GLOBAL_RATE_GOVERNOR","PYTHON_DOTENV_DISABLED")}
+          def guard(event,args):
+              if event=="subprocess.Popen":
+                  executable,argv,cwd,env=args
+                  valid=(os.fsdecode(executable)==sys.executable and type(argv) in (list,tuple) and len(argv)==4
+                      and argv[0]==sys.executable and argv[1]==child and argv[3] in ('fault','apply','replay') and cwd is None and env==allowed_env)
+                  if valid and os.getenv("CC_V4_ISOLATED_PG")=="1":
+                      valid=argv[2]=="--pg"
+                  elif valid:
+                      p=Path(argv[2]).resolve(strict=True)
+                      valid=(p.name=="gateway.sqlite" and p.is_file() and p.parent.name.startswith("tmp")
+                          and p.parent.parent==Path(tempfile.gettempdir()).resolve())
+                  if not valid:raise RuntimeError("Only exact read-only scratch cold child process permitted")
+              if event in {"os.system","socket.sendto"}:
+                  raise RuntimeError("External process/transport prohibited")
+              if event in {"socket.connect","socket.connect_ex"}:
+                  if not (os.getenv("CC_V4_ISOLATED_PG")=="1" and isinstance(args[1],tuple) and args[1][:2]==("127.0.0.1",5432)):
+                      raise RuntimeError("Only dedicated local PG permitted")
+              if event=="socket.getaddrinfo" and args[0] not in {"127.0.0.1","localhost"}:
+                  raise RuntimeError("No external DNS")
+          sys.addaudithook(guard)
+          from test_kr_tp1_third_cold_receipt_recovery import KRColdReceiptRecovery
+          case=KRColdReceiptRecovery("test_actual_cold_pending_recovery_fault_once_replay_no_authority")
+          result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite((case,)))
+          raise SystemExit(0 if result.wasSuccessful() and result.testsRun==1 and not result.skipped else 1)
+          PY
+      - name: Exact isolated native apply prior-prefix guard and matched three pairs
+        run: |
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/tests/compact_core_v4_validation" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=${{ matrix.pg }} python - <<'PY'
+          import os,sys,unittest
+          def guard(event,args):
+              if event in {"subprocess.Popen","os.system","socket.sendto"}:
+                  raise RuntimeError("External process/transport prohibited")
+              if event in {"socket.connect","socket.connect_ex"}:
+                  if not (os.getenv("CC_V4_ISOLATED_PG")=="1" and isinstance(args[1],tuple) and args[1][:2]==("127.0.0.1",5432)):
+                      raise RuntimeError("Only dedicated local PG permitted")
+              if event=="socket.getaddrinfo" and args[0] not in {"127.0.0.1","localhost"}:
+                  raise RuntimeError("No external DNS")
+          sys.addaudithook(guard)
+          from test_kr_tp1_third_native_profile import KRThirdNativeProfile
+          from test_kr_tp1_third_prior_apply_fixture import KRPriorApplyNativeControls,KRPriorApplyFaults,KRPriorApplyProfile
+          names=("test_actual_third_final_base0_rollback_verified_base3_no_fourth",
+                 "test_actual_third_last_native_account_sql_quote_ttl_fence","test_actual_third_original_hard_priority_preserved")
+          cases=[KRPriorApplyNativeControls(name) for name in names]
+          cases.append(KRPriorApplyFaults("test_exact_prior_only_in_apply_mutation_and_post_dml_guard"))
+          for idx in range(1,4):
+              original=KRThirdNativeProfile("test_exact_third_profile_sample");original.sample="original-"+str(idx)
+              candidate=KRPriorApplyProfile("test_exact_third_prior_apply_profile");candidate.sample="guarded-"+str(idx)
+              cases.extend((original,candidate) if idx%2 else (candidate,original))
+          suite=unittest.TestSuite(cases);assert suite.countTestCases()==10
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          raise SystemExit(0 if result.wasSuccessful() and result.testsRun==10 and not result.skipped else 1)
+          PY
