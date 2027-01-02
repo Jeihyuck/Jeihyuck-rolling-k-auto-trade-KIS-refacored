@@ -69,7 +69,7 @@ def _us_account_source_current(custody,scope,term,clock,conn,gateway,proof,old_o
     # deferred or active attempted source cannot use the retained old roster.
     current=conn.execute(sa.select(poll.c.verified_token,poll.c.verified_source_digest,poll.c.verified_roster).where(
         gateway._where(poll,dict(market="US",account=proof["account"])),poll.c.failures==0,
-        poll.c.next_ms==0,poll.c.active_token.is_(None))).mappings().one_or_none()
+        poll.c.next_ms==0,poll.c.active_token.is_(None),poll.c.lease_until_ms.is_(None))).mappings().one_or_none()
     if current is None:return False
     token=current["verified_token"];roster=current["verified_roster"]
     if type(roster) is not dict or set(roster)!={"observed","rows_sha256","rows"} or type(roster["observed"]) is not str:

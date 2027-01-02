@@ -6,7 +6,7 @@ from pathlib import Path
 MARK="COMMON_NATIVE_SOURCE_LOSS_PAIRED "
 def summarize(path):
     rows=[json.loads(s[len(MARK):]) for s in Path(path).read_text().splitlines() if s.startswith(MARK)]
-    assert len(rows)==80
+    assert len(rows)==82
     groups={}
     for r in rows:
         assert r["real_orders"]==0 and r["order_authorized"] is False
@@ -14,7 +14,7 @@ def summarize(path):
         assert r["variant"] in ("original","candidate")
         group=groups.setdefault(key,{})
         assert r["variant"] not in group;group[r["variant"]]=r
-    assert len(groups)==40 and all(set(g)=={"original","candidate"} for g in groups.values())
+    assert len(groups)==41 and all(set(g)=={"original","candidate"} for g in groups.values())
     healthy={};safety=[];kr_parity=[]
     for key,g in sorted(groups.items()):
         market,kind,phase=key;o=g["original"];c=g["candidate"]
@@ -46,8 +46,8 @@ def summarize(path):
             assert all(x["latest_only_not_intermediate_history_proof"] and x["no_intermediate_send"] for x in (o,c))
         if kind.startswith("tamper_"):
             assert all(x["exact_fixture_rows_restored"] and x["consumed_permit_not_reused"] for x in (o,c))
-    assert len(safety)==19 and len(kr_parity)==16 and len(healthy)==4
-    return dict(load=rows[0]["load"],cases=40,actual_rows=80,us_new_source_loss_denied=len(safety),kr_exact_sql_and_result_parity=len(kr_parity),
+    assert len(safety)==20 and len(kr_parity)==16 and len(healthy)==4
+    return dict(load=rows[0]["load"],cases=41,actual_rows=82,us_new_source_loss_denied=len(safety),kr_exact_sql_and_result_parity=len(kr_parity),
         healthy_same_latest_policy_retained=healthy,us_safety=safety,
         latest_only_not_intermediate_history_proof=True,no_real_orders=True,no_product_authority=True,
         descriptive_profile_only_not_full_tick=True,raw_rows=rows)

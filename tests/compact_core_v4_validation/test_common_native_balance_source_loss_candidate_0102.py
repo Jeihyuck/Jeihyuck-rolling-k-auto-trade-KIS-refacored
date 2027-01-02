@@ -410,6 +410,10 @@ class USSourceLossBaseline(SourceLossCases,original.USAccountBalanceRefresh):
                 c.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(account_source_proof=bad))
             elif kind=="missing_poll":
                 self.assertEqual(1,c.execute(poll.delete().where(self.g._where(poll,key))).rowcount)
+            elif kind=="lease_only":
+                self.assertIsNone(oldpoll["active_token"]);self.assertIsNone(oldpoll["lease_until_ms"])
+                self.assertEqual(1,c.execute(poll.update().where(self.g._where(poll,key))
+                    .values(lease_until_ms=int(self.now.timestamp()*1000)+30000)).rowcount)
             else:
                 roster=deepcopy(oldpoll["verified_roster"]);token=oldpoll["verified_token"];dg=oldpoll["verified_source_digest"]
                 if kind=="current_digest":dg="e"*64
@@ -443,6 +447,7 @@ class USSourceLossBaseline(SourceLossCases,original.USAccountBalanceRefresh):
     def test_tamper_old_digest(self):self._exercise_tamper("old_digest")
     def test_tamper_missing_poll(self):self._exercise_tamper("missing_poll")
     def test_tamper_current_token(self):self._exercise_tamper("current_token")
+    def test_tamper_lease_only(self):self._exercise_tamper("lease_only")
     def test_tamper_current_digest(self):self._exercise_tamper("current_digest")
     def test_tamper_wrong_rows_digest(self):self._exercise_tamper("wrong_rows_digest")
     def test_tamper_duplicate_roster(self):self._exercise_tamper("duplicate_roster")
