@@ -1,0 +1,237 @@
+{
+  "passed": [
+    {
+      "id": 164984859988,
+      "name": "active-callback-edges (5, expired)",
+      "data": {
+        "actual_orders": 0,
+        "callback_invocations": 1,
+        "case": "expired",
+        "holds": 5,
+        "marker_revision": 38,
+        "marker_state": "CURRENT",
+        "production_continuation": false,
+        "ready": true,
+        "resume_status": "EXACT_SAME_TICKET_READY",
+        "second": "KR_NATIVE_SOURCE_DEBT_UNPROVEN",
+        "sibling_fake": 1,
+        "sibling_gross": 940,
+        "sibling_ms": 126.8553470000029,
+        "source_auth": false,
+        "target_fake": 0,
+        "wait_ms": 151.8071550000002
+      }
+    },
+    {
+      "id": 164984859637,
+      "name": "active-callback-edges (5, stop)",
+      "data": {
+        "actual_orders": 0,
+        "callback_invocations": 1,
+        "case": "stop",
+        "holds": 5,
+        "marker_revision": 38,
+        "marker_state": "READING",
+        "production_continuation": false,
+        "ready": false,
+        "resume_status": "EXACT_SOURCE_OR_CLAIM_UNPROVEN",
+        "second": null,
+        "sibling_fake": 1,
+        "sibling_gross": 940,
+        "sibling_ms": 116.7463170000076,
+        "source_auth": false,
+        "target_fake": 0,
+        "wait_ms": 125.13481199999887
+      }
+    },
+    {
+      "id": 164984859914,
+      "name": "active-callback-edges (5, superseded)",
+      "data": {
+        "actual_orders": 0,
+        "callback_invocations": 1,
+        "case": "superseded",
+        "holds": 5,
+        "marker_revision": 38,
+        "marker_state": "CURRENT",
+        "production_continuation": false,
+        "ready": true,
+        "resume_status": "EXACT_SAME_TICKET_READY",
+        "second": "KR_NATIVE_SOURCE_DEBT_UNPROVEN",
+        "sibling_fake": 1,
+        "sibling_gross": 940,
+        "sibling_ms": 148.26170099999558,
+        "source_auth": false,
+        "target_fake": 0,
+        "wait_ms": 166.84848699999577
+      }
+    },
+    {
+      "id": 164984859833,
+      "name": "active-callback-edges (10, expired)",
+      "data": {
+        "actual_orders": 0,
+        "callback_invocations": 1,
+        "case": "expired",
+        "holds": 10,
+        "marker_revision": 38,
+        "marker_state": "CURRENT",
+        "production_continuation": false,
+        "ready": true,
+        "resume_status": "EXACT_SAME_TICKET_READY",
+        "second": "KR_NATIVE_SOURCE_DEBT_UNPROVEN",
+        "sibling_fake": 1,
+        "sibling_gross": 940,
+        "sibling_ms": 96.07970999999793,
+        "source_auth": false,
+        "target_fake": 0,
+        "wait_ms": 113.86009299999955
+      }
+    },
+    {
+      "id": 164984859957,
+      "name": "active-callback-edges (10, stop)",
+      "data": {
+        "actual_orders": 0,
+        "callback_invocations": 1,
+        "case": "stop",
+        "holds": 10,
+        "marker_revision": 38,
+        "marker_state": "READING",
+        "production_continuation": false,
+        "ready": false,
+        "resume_status": "EXACT_SOURCE_OR_CLAIM_UNPROVEN",
+        "second": null,
+        "sibling_fake": 1,
+        "sibling_gross": 940,
+        "sibling_ms": 166.5713480000477,
+        "source_auth": false,
+        "target_fake": 0,
+        "wait_ms": 178.49704300004987
+      }
+    },
+    {
+      "id": 164984859868,
+      "name": "active-callback-edges (10, superseded)",
+      "data": {
+        "actual_orders": 0,
+        "callback_invocations": 1,
+        "case": "superseded",
+        "holds": 10,
+        "marker_revision": 38,
+        "marker_state": "CURRENT",
+        "production_continuation": false,
+        "ready": true,
+        "resume_status": "EXACT_SAME_TICKET_READY",
+        "second": "KR_NATIVE_SOURCE_DEBT_UNPROVEN",
+        "sibling_fake": 1,
+        "sibling_gross": 940,
+        "sibling_ms": 97.20518300002823,
+        "source_auth": false,
+        "target_fake": 0,
+        "wait_ms": 121.08588599994619
+      }
+    },
+    {
+      "id": 164984859834,
+      "name": "active-callback-edges (15, expired)",
+      "data": {
+        "actual_orders": 0,
+        "callback_invocations": 1,
+        "case": "expired",
+        "holds": 15,
+        "marker_revision": 38,
+        "marker_state": "CURRENT",
+        "production_continuation": false,
+        "ready": true,
+        "resume_status": "EXACT_SAME_TICKET_READY",
+        "second": "KR_NATIVE_SOURCE_DEBT_UNPROVEN",
+        "sibling_fake": 1,
+        "sibling_gross": 940,
+        "sibling_ms": 104.93874499999833,
+        "source_auth": false,
+        "target_fake": 0,
+        "wait_ms": 126.25419600000498
+      }
+    },
+    {
+      "id": 164984860048,
+      "name": "active-callback-edges (15, stop)",
+      "data": {
+        "actual_orders": 0,
+        "callback_invocations": 1,
+        "case": "stop",
+        "holds": 15,
+        "marker_revision": 38,
+        "marker_state": "READING",
+        "production_continuation": false,
+        "ready": false,
+        "resume_status": "EXACT_SOURCE_OR_CLAIM_UNPROVEN",
+        "second": null,
+        "sibling_fake": 1,
+        "sibling_gross": 940,
+        "sibling_ms": 91.05657700000336,
+        "source_auth": false,
+        "target_fake": 0,
+        "wait_ms": 97.30713800000501
+      }
+    },
+    {
+      "id": 164984859863,
+      "name": "active-callback-edges (15, superseded)",
+      "data": {
+        "actual_orders": 0,
+        "callback_invocations": 1,
+        "case": "superseded",
+        "holds": 15,
+        "marker_revision": 38,
+        "marker_state": "CURRENT",
+        "production_continuation": false,
+        "ready": true,
+        "resume_status": "EXACT_SAME_TICKET_READY",
+        "second": "KR_NATIVE_SOURCE_DEBT_UNPROVEN",
+        "sibling_fake": 1,
+        "sibling_gross": 940,
+        "sibling_ms": 97.16196299999069,
+        "source_auth": false,
+        "target_fake": 0,
+        "wait_ms": 113.04758300002504
+      }
+    }
+  ],
+  "failed": [
+    {
+      "id": 164984859798,
+      "name": "active-callback-edges (15, new_minute)",
+      "lines": [
+        "2027-01-02T08:58:40.6077350Z WARNING:trader.kis_wrapper:[KR_KIS_HTTP][NETWORK_ERROR] rid=e2af9d7d105042f4abd4b273f0f6a715 endpoint=inquire-time-itemchartprice type=AssertionError elapsed_sec=15.001",
+        "2027-01-02T08:58:40.7394105Z FAIL: test_actual_edges (test_kr_active_callback_edges_0102.ActiveReadingEdges.test_actual_edges)",
+        "2027-01-02T08:58:40.7408609Z   File \"/home/runner/work/Jeihyuck-rolling-k-auto-trade-KIS-refacored/Jeihyuck-rolling-k-auto-trade-KIS-refacored/validation/test_kr_active_callback_edges_0102.py\", line 79, in test_actual_edges",
+        "2027-01-02T08:58:40.7414969Z   File \"/home/runner/work/Jeihyuck-rolling-k-auto-trade-KIS-refacored/Jeihyuck-rolling-k-auto-trade-KIS-refacored/validation/test_kr_native_source_debt_baseline_0102.py\", line 156, in hard_sibling",
+        "2027-01-02T08:58:40.7508899Z AssertionError: KR autonomous worker progress timeout: {'state': 'WAIT_FRESH_NATIVE', 'worker_state': 'ACTIVE_THREADS', 'owner_current': True, 'subscription_ready': True, 'roster_current': True, 'roster_unchanged': True, 'missing_required': (), 'required_symbols': ('100000', '100001', '100002', '100003', '100004', '100005', '100006', '100007', '100008', '100009', '100010', '100011', '100012', '100013', '100014'), 'durable_roster_current': True, 'durable_held': ('100000', '100001', '100002', '100003', '100004', '100005', '100006', '100007', '100008', '100009', '100010', '100011', '100012', '100013', '100014'), 'runtime_missing': (), 'roster_checked_age_ms': 337.56494000000714, 'feed_snapshot_age_ms': 0.10287800000696734, 'native_current': False, 'feed': {'005930': 'FRESH_NATIVE_TWO_SIDED', '005931': 'FRESH_NATIVE_UNPROVEN', '005932': 'FRESH_NATIVE_UNPROVEN', '005933': 'FRESH_NATIVE_UNPROVEN', '005934': 'FRESH_NATIVE_UNPROVEN', '005935': 'FRESH_NATIVE_UNPROVEN', '005936': 'FRESH_NATIVE_UNPROVEN', '005937': 'FRESH_NATIVE_UNPROVEN', '100000': 'FRESH_NATIVE_TWO_SIDED', '100001': 'FRESH_NATIVE_TWO_SIDED', '100002': 'FRESH_NATIVE_TWO_SIDED', '100003': 'FRESH_N"
+      ]
+    },
+    {
+      "id": 164984859808,
+      "name": "active-callback-edges (5, new_minute)",
+      "lines": [
+        "2027-01-02T08:58:41.2918431Z WARNING:trader.kis_wrapper:[KR_KIS_HTTP][NETWORK_ERROR] rid=fc3775e06feb4a679bdebbb936037c26 endpoint=inquire-time-itemchartprice type=AssertionError elapsed_sec=15.002",
+        "2027-01-02T08:58:41.3850258Z FAIL: test_actual_edges (test_kr_active_callback_edges_0102.ActiveReadingEdges.test_actual_edges)",
+        "2027-01-02T08:58:41.3860853Z   File \"/home/runner/work/Jeihyuck-rolling-k-auto-trade-KIS-refacored/Jeihyuck-rolling-k-auto-trade-KIS-refacored/validation/test_kr_active_callback_edges_0102.py\", line 79, in test_actual_edges",
+        "2027-01-02T08:58:41.3865749Z   File \"/home/runner/work/Jeihyuck-rolling-k-auto-trade-KIS-refacored/Jeihyuck-rolling-k-auto-trade-KIS-refacored/validation/test_kr_native_source_debt_baseline_0102.py\", line 156, in hard_sibling",
+        "2027-01-02T08:58:41.3929732Z AssertionError: KR autonomous worker progress timeout: {'state': 'WAIT_FRESH_NATIVE', 'worker_state': 'ACTIVE_THREADS', 'owner_current': True, 'subscription_ready': True, 'roster_current': True, 'roster_unchanged': True, 'missing_required': (), 'required_symbols': ('100000', '100001', '100002', '100003', '100004'), 'durable_roster_current': True, 'durable_held': ('100000', '100001', '100002', '100003', '100004'), 'runtime_missing': (), 'roster_checked_age_ms': 63.354106999980786, 'feed_snapshot_age_ms': 0.05248599998708414, 'native_current': False, 'feed': {'005930': 'FRESH_NATIVE_TWO_SIDED', '005931': 'FRESH_NATIVE_UNPROVEN', '005932': 'FRESH_NATIVE_UNPROVEN', '005933': 'FRESH_NATIVE_UNPROVEN', '005934': 'FRESH_NATIVE_UNPROVEN', '005935': 'FRESH_NATIVE_UNPROVEN', '005936': 'FRESH_NATIVE_UNPROVEN', '005937': 'FRESH_NATIVE_UNPROVEN', '100000': 'FRESH_NATIVE_TWO_SIDED', '100001': 'FRESH_NATIVE_TWO_SIDED', '100002': 'FRESH_NATIVE_TWO_SIDED', '100003': 'FRESH_NATIVE_TWO_SIDED', '100004': 'FRESH_NATIVE_TWO_SIDED'}, 'protection_status': {'100000': 'KR_BLOCKED_OR_UNPROVEN_DECISION', '100001': 'KR_NO_ORDER_HEALTH_UNVERIFIED:KR_NATIVE_PROTECTION_NOT_TRIGGERED', "
+      ]
+    },
+    {
+      "id": 164984859854,
+      "name": "active-callback-edges (10, new_minute)",
+      "lines": [
+        "2027-01-02T08:58:34.5190201Z WARNING:trader.kis_wrapper:[KR_KIS_HTTP][NETWORK_ERROR] rid=1ebef13ea44b4c9aab4b075c84ef9493 endpoint=inquire-time-itemchartprice type=AssertionError elapsed_sec=15.001",
+        "2027-01-02T08:58:34.7956335Z FAIL: test_actual_edges (test_kr_active_callback_edges_0102.ActiveReadingEdges.test_actual_edges)",
+        "2027-01-02T08:58:34.7965290Z   File \"/home/runner/work/Jeihyuck-rolling-k-auto-trade-KIS-refacored/Jeihyuck-rolling-k-auto-trade-KIS-refacored/validation/test_kr_active_callback_edges_0102.py\", line 79, in test_actual_edges",
+        "2027-01-02T08:58:34.7967963Z   File \"/home/runner/work/Jeihyuck-rolling-k-auto-trade-KIS-refacored/Jeihyuck-rolling-k-auto-trade-KIS-refacored/validation/test_kr_native_source_debt_baseline_0102.py\", line 156, in hard_sibling",
+        "2027-01-02T08:58:34.7999497Z AssertionError: KR autonomous worker progress timeout: {'state': 'WAIT_FRESH_NATIVE', 'worker_state': 'ACTIVE_THREADS', 'owner_current': True, 'subscription_ready': True, 'roster_current': True, 'roster_unchanged': True, 'missing_required': (), 'required_symbols': ('100000', '100001', '100002', '100003', '100004', '100005', '100006', '100007', '100008', '100009'), 'durable_roster_current': True, 'durable_held': ('100000', '100001', '100002', '100003', '100004', '100005', '100006', '100007', '100008', '100009'), 'runtime_missing': (), 'roster_checked_age_ms': 307.00700500000266, 'feed_snapshot_age_ms': 0.07164799998804483, 'native_current': False, 'feed': {'005930': 'FRESH_NATIVE_TWO_SIDED', '005931': 'FRESH_NATIVE_UNPROVEN', '005932': 'FRESH_NATIVE_UNPROVEN', '005933': 'FRESH_NATIVE_UNPROVEN', '005934': 'FRESH_NATIVE_UNPROVEN', '005935': 'FRESH_NATIVE_UNPROVEN', '005936': 'FRESH_NATIVE_UNPROVEN', '005937': 'FRESH_NATIVE_UNPROVEN', '100000': 'FRESH_NATIVE_TWO_SIDED', '100001': 'FRESH_NATIVE_TWO_SIDED', '100002': 'FRESH_NATIVE_TWO_SIDED', '100003': 'FRESH_NATIVE_TWO_SIDED', '100004': 'FRESH_NATIVE_TWO_SIDED', '100005': 'FRESH_NATIVE_TWO_SIDED', '100006': "
+      ]
+    }
+  ]
+}
