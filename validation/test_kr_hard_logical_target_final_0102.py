@@ -7,7 +7,9 @@ import os
 from time import monotonic
 import sqlalchemy as sa
 import test_owned_kr_session_driver as k
-from trader.settlement.core import SettlementConflict
+from trader.settlement.core import SettlementConflict,canonical_settlement_key,_evidence_id
+from threading import Barrier
+from unittest.mock import patch
 from trader.settlement.schema import applications,evidence
 from trader.compact_core_v4.settlement_inbox import _decode_sell_receipt
 from test_kr_hard_logical_target_base0_0102 import ActualHardLogicalTargetIntermediate,CASE,canonical
@@ -38,6 +40,39 @@ class ActualHardLogicalFinal(ActualHardLogicalTargetIntermediate):
         except SettlementConflict as e:self.assertEqual("KR_HARD_TARGET_RECEIPT_UNPROVEN",str(e))
         else:self.fail("selected raw observation bypassed original native book proof")
         self.assertEqual(before,self.economic_snapshot());self.check_pending(d)
+    def receipt_observation(self,d):
+        with self.h.engine.connect() as db:r=db.execute(sa.select(self.h.g.receipts).where(self.h.g.receipts.c.digest==d)).mappings().one()
+        return _decode_sell_receipt(r,d)[2]
+    def scratch_pair(self,d,*,both):
+        # Isolated corruption only. NO economic application or ledger change.
+        o=self.receipt_observation(d);key=canonical_settlement_key(o);eid=_evidence_id(o)
+        fields={f:getattr(o,f) for f in ("env","market","account_scope","trading_epoch_id","strategy_owner","position_cycle_id","client_order_key","broker_trade_date","exchange","side","currency")}
+        with self.h.engine.begin() as db:
+            self.assertEqual(1,db.execute(applications.insert().values(**fields,settlement_key=key,requested_qty=o.requested_qty,
+                applied_qty=0,applied_notional=Decimal(0),priced_qty=0,price_status="PRICE_PENDING",settlement_status="QUANTITY_PENDING")).rowcount)
+            if both:self.assertEqual(1,db.execute(evidence.insert().values(**fields,evidence_id=eid,settlement_key=key,
+                broker_order_no=o.broker_order_no,evidence_type=o.evidence_type,evidence_digest=o.evidence_digest,
+                confirmed_cumulative_qty=o.cumulative_qty,execution_price=o.execution_price,execution_qty=o.execution_qty)).rowcount)
+        try:self.no_apply(d,"KR_HARD_TARGET_PENDING_REPLAY_UNPROVEN" if both else "KR_HARD_TARGET_INSERTION_UNPROVEN")
+        finally:
+            with self.h.engine.begin() as db:
+                if both:self.assertEqual(1,db.execute(evidence.delete().where(evidence.c.evidence_id==eid)).rowcount)
+                self.assertEqual(1,db.execute(applications.delete().where(applications.c.settlement_key==key)).rowcount)
+        self.check_pending(d)
+    def same_pending_race(self,d):
+        # Both exact original drain invocations reach settle_atomic only after
+        # the original PENDING read/decode. No fake INSERT result or row state.
+        import trader.compact_core_v4.settlement_inbox as inbox
+        original=inbox.settle_atomic;both=Barrier(2,timeout=5);entered=[]
+        def wait(*args,**kwargs):
+            entered.append(1);both.wait();return original(*args,**kwargs)
+        def drain():
+            try:return self.rt.receipts.drain_sell(d)
+            except SettlementConflict as e:return str(e)
+        with patch.object(inbox,"settle_atomic",wait),ThreadPoolExecutor(max_workers=2,thread_name_prefix="actual-same-pending") as pool:
+            futures=[pool.submit(drain) for _ in range(2)];result=[f.result(timeout=10) for f in futures]
+        self.assertEqual(2,len(entered));self.assertEqual(["APPLIED","KR_HARD_TARGET_PENDING_REPLAY_UNPROVEN"],sorted(result))
+        before=self.economic_snapshot();self.assertEqual("APPLIED",self.rt.receipts.drain_sell(d));self.assertEqual(before,self.economic_snapshot())
     def ack(self,selected,broker,*,negative=False):
         h=self.h;out=selected["out"]
         if negative:
@@ -77,7 +112,7 @@ class ActualHardLogicalFinal(ActualHardLogicalTargetIntermediate):
             self.assertTrue(proof.account_proven);self.assertEqual(frozenset(h.symbols),proof.pb1_symbols)
         self.bind_current(self.target,proof);self.bind_current(self.sibling,proof)
     def test_actual_logical_hard_final(self):
-        self.assertEqual("lower_orderable",CASE);self.assertIn(FINAL,("normal","late_prior_conflict","lower_residual","prior_tamper","active_final","first_unknown"))
+        self.assertEqual("lower_orderable",CASE);self.assertIn(FINAL,("normal","late_prior_conflict","lower_residual","prior_tamper","active_final","first_unknown","projection_faults"))
         h=self.h;g=h.g;began=monotonic();cash0=self.cash_revision();self.initial();first,first_marker=self.first()
         if FINAL=="first_unknown":
             prior=self.target_state(first["attempt"]);self.assertEqual(("UNCERTAIN",10,None,None,first["attempt"]),prior["action"])
@@ -159,16 +194,32 @@ class ActualHardLogicalFinal(ActualHardLogicalTargetIntermediate):
             else:self.fail("contradictory prior native full amount applied")
             self.assertEqual(before,self.economic_snapshot());self.check_pending(d)
             second_d=self.historical_receipt(second,"0000000702",4);self.check_pending(second_d)
+            self.scratch_pair(second_d,both=True)
             self.no_apply(second_d,"KR_HARD_TARGET_PRIOR_ECONOMICS_UNPROVEN")
             self.assertEqual(7,self.custody()[self.target]["holding"])
             self.assertEqual(2,h.count(applications));self.assertEqual(4,h.count(evidence));self.assertEqual(6,h.count(g.receipts))
             self.assertEqual(cash0+4,self.cash_revision())
             return self.output(began,first,second,sibling,prior_reason+" / later_second_PENDING")
-        self.one_good_receipt(second,"0000000702",4,raw_negative=True)
+        if FINAL=="projection_faults":
+            partial_d=self.historical_receipt(second,"0000000702",4);self.check_pending(partial_d)
+            self.receipt_raw_negative(partial_d);self.scratch_pair(partial_d,both=False);self.scratch_pair(partial_d,both=True)
+            self.same_pending_race(partial_d)
+        else:self.one_good_receipt(second,"0000000702",4,raw_negative=True)
         partial=self.target_state(second["attempt"])
         self.assertEqual(("PARTIALLY_SATISFIED",10,7,3,second["attempt"]),partial["action"])
         self.assertEqual((7,4,False),partial["reservation"]);self.assertEqual(3,self.custody()[self.target]["holding"])
-        self.one_good_receipt(second,"0000000702",7)
+        if FINAL=="projection_faults":
+            full_d=self.historical_receipt(second,"0000000702",7);self.check_pending(full_d)
+            o=self.receipt_observation(partial_d);eid=_evidence_id(o)
+            with h.engine.begin() as db:
+                old=db.execute(sa.select(evidence).where(evidence.c.evidence_id==eid)).mappings().one()
+                self.assertIsNone(old["execution_qty"])
+                self.assertEqual(1,db.execute(evidence.update().where(evidence.c.evidence_id==eid).values(execution_qty=777)).rowcount)
+            try:self.no_apply(full_d,"KR_HARD_TARGET_INSERTION_UNPROVEN")
+            finally:
+                with h.engine.begin() as db:self.assertEqual(1,db.execute(evidence.update().where(evidence.c.evidence_id==eid).values(execution_qty=old["execution_qty"])).rowcount)
+            self.assertEqual("APPLIED",self.rt.receipts.drain_sell(full_d))
+        else:self.one_good_receipt(second,"0000000702",7)
         final=self.target_state(second["attempt"])
         self.assertEqual(("SATISFIED",10,10,0,None),final["action"]);self.assertEqual(("FILLED",7,True),final["attempt"])
         self.assertEqual((7,7,True),final["reservation"]);self.assertEqual(0,self.custody()[self.target]["holding"])
@@ -180,7 +231,7 @@ class ActualHardLogicalFinal(ActualHardLogicalTargetIntermediate):
         self.assertEqual((2,3,3,3,3,6,3,6),(h.count(g.actions),h.count(g.attempts),h.count(g.reservations),h.count(g.dispatch_journal),h.count(g.ack_bindings),h.count(g.receipts),h.count(applications),h.count(evidence)))
         self.assertEqual(cash0+6,self.cash_revision());self.assertEqual([("SELL",3,Decimal(282)),("SELL",7,Decimal(658)),("SELL",10,Decimal(940))],
             sorted((s,q,Decimal(v)) for s,q,v in self.applications_exact()))
-        self.output(began,first,second,sibling,"both_exact_legs_settled")
+        self.output(began,first,second,sibling,"both_exact_legs_settled_with_insertion_replay_race_faults" if FINAL=="projection_faults" else "both_exact_legs_settled")
     def output(self,began,first,second,sibling,outcome):
         h=self.h;g=h.g;target=self.custody()[self.target];peer=self.custody()[self.sibling]
         self.assertEqual(0,peer["holding"]);self.assertTrue(all(self.custody()[s]["holding"]==10 for s in h.symbols if s not in (self.target,self.sibling)))

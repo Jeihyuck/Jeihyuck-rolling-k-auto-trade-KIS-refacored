@@ -8,6 +8,8 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 import json
+from threading import get_ident
+from types import MappingProxyType
 
 import sqlalchemy as sa
 from trader.execution_state import SemanticActionIdentity
@@ -377,7 +379,16 @@ class IsolatedSettlementInbox:
                     self._locked_scope(conn,physical,identity.trading_epoch_id)
                     self._check_observation(conn,identity,physical,attempt,obs,native_proof=receipt["native_kr_book_proof"],body=body)
             return receipt["state"]
+        hard_fixture=getattr(self.g,"_hard_target_fixture",None)
+        selected_hard=hard_fixture is not None and hard_fixture.recognizes(identity)
+        insertion_witness=None
+        projected=False
+        def observe_insertions(conn,app_count,evidence_count,row,evidence_id):
+            nonlocal insertion_witness
+            if insertion_witness is not None:raise SettlementConflict("KR_HARD_TARGET_INSERTION_UNPROVEN")
+            insertion_witness=(conn,conn.get_transaction(),get_ident(),app_count,evidence_count,MappingProxyType(dict(row)),evidence_id)
         def apply(conn, observation, decision):
+            nonlocal projected
             custody=self._locked_scope(conn,physical,identity.trading_epoch_id)
             r=self._check_observation(conn,identity,physical,attempt,observation,native_proof=receipt["native_kr_book_proof"],body=body)
             if r["filled"]+decision.qty_delta!=observation.cumulative_qty or custody["holding"]<decision.qty_delta or (r["terminal"] and decision.qty_delta):
@@ -389,8 +400,11 @@ class IsolatedSettlementInbox:
                 # A new raw witness of identical economics is audit-only.
                 return
             base_qty=0
-            hard_fixture=getattr(self.g,"_hard_target_fixture",None)
-            if hard_fixture is not None and hard_fixture.recognizes(identity):
+            if selected_hard:
+                if (insertion_witness is None or insertion_witness[0] is not conn or insertion_witness[1] is not conn.get_transaction()
+                        or insertion_witness[2]!=get_ident() or projected or not conn.in_transaction()):
+                    raise SettlementConflict("KR_HARD_TARGET_INSERTION_UNPROVEN")
+                hard_fixture.receipt_projection(conn,identity,physical["symbol"],attempt,r,observation,decision,receipt,insertion_witness[3:])
                 base_qty=hard_fixture.receipt_base(conn,identity,physical["symbol"],attempt,r)
             if identity.market=="US" and identity.strategy_owner=="TQQQ_INFINITE":
                 from .tqqq_exit_ledger import verified_partial_attempt_base
@@ -429,6 +443,7 @@ class IsolatedSettlementInbox:
             reason = (custody["uncertain_reason"] or "UNCLASSIFIED_CUSTODY_FENCE") if custody["uncertain"] else "FILL_REQUIRES_FRESH_CUSTODY"
             conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(holding=remaining,orderable=min(custody["orderable"],remaining),uncertain=True,
                        uncertain_reason=reason,revision=custody["revision"]+1))
+            if selected_hard:projected=True
         # Receipt acknowledgement now commits with native evidence, custody,
         # cash and watermark. Legacy PENDING after a former split commit can
         # still replay through the same immutable evidence key.
@@ -436,9 +451,20 @@ class IsolatedSettlementInbox:
         def validate_replay(conn,observation):
             self._locked_scope(conn,physical,identity.trading_epoch_id)
             self._check_observation(conn,identity,physical,attempt,observation,native_proof=receipt["native_kr_book_proof"],body=body)
+            if selected_hard:
+                # No selected historical split-commit recovery: old PENDING
+                # plus existing evidence cannot manufacture native authority.
+                raise SettlementConflict("KR_HARD_TARGET_PENDING_REPLAY_UNPROVEN")
         def finalize(conn,observation,replayed):
             self._locked_scope(conn,physical,identity.trading_epoch_id)
+            if selected_hard:
+                if (replayed or not projected or insertion_witness is None or insertion_witness[0] is not conn
+                        or insertion_witness[1] is not conn.get_transaction() or insertion_witness[2]!=get_ident()):
+                    raise SettlementConflict("KR_HARD_TARGET_FINALIZER_UNPROVEN")
+                current_r=self._check_observation(conn,identity,physical,attempt,observation,native_proof=receipt["native_kr_book_proof"],body=body)
+                hard_fixture.finalize_projection(conn,identity,physical["symbol"],attempt,current_r,observation,receipt)
             _finalize_receipt(conn,self.g.receipts,receipt,replayed=replayed)
-        settle_atomic(self.engine,obs,apply,validate_replay=validate_replay if standard_us_numeric_receipt(
-            obs.market,obs.strategy_owner,obs.broker_order_no) else None,finalize_receipt=finalize,prepare_transaction=prepare)
+        settle_atomic(self.engine,obs,apply,validate_replay=validate_replay if selected_hard or standard_us_numeric_receipt(
+            obs.market,obs.strategy_owner,obs.broker_order_no) else None,finalize_receipt=finalize,prepare_transaction=prepare,
+            **({"observe_insertions":observe_insertions} if selected_hard else {}))
         return "APPLIED"

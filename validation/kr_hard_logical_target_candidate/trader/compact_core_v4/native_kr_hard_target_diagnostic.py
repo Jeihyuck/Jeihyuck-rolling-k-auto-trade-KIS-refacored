@@ -451,6 +451,108 @@ class _KRHardLogicalTargetFixture:
             need(type(native_proof) is dict and verify_native_kr_book_proof(native_proof,body=body))
         except (HardTargetDenied,KeyError,ValueError,TypeError,AttributeError,ArithmeticError) as e:
             raise SettlementConflict("KR_HARD_TARGET_RECEIPT_UNPROVEN") from e
+    def _own_receipt_observation(self,rec,identity,symbol,attempt,leg,ack):
+        body=rec["body"]
+        need(all(rec[k]==v for k,v in self._physical(symbol).items()) and rec["attempt_id"]==attempt
+            and digest(body)==rec["digest"] and body["attempt_id"]==attempt and body["symbol"]==symbol
+            and verify_native_kr_book_proof(rec["native_kr_book_proof"],body=body))
+        ident=dict(body["identity"]);ident["trade_date"]=date.fromisoformat(ident["trade_date"])
+        need(SemanticActionIdentity(**ident)==identity)
+        raw=dict(body["observation"]);raw["broker_trade_date"]=date.fromisoformat(raw["broker_trade_date"])
+        raw["execution_price"]=Decimal(raw["execution_price"]);raw["cumulative_notional"]=Decimal(raw["cumulative_notional"])
+        o=ExactKRCumulativeSellObservation(**raw)
+        need(o.env=="practice" and o.market=="KR" and o.account_scope==self.account and o.trading_epoch_id==self.scope.epoch
+            and o.strategy_owner=="PB1" and o.position_cycle_id==identity.lifecycle_id and o.client_order_key==leg["client"]
+            and o.broker_order_no==ack["broker_order_no"] and o.broker_trade_date==self.scope.trading_date
+            and o.exchange=="KRX" and o.side=="SELL" and o.currency=="KRW" and o.requested_qty==leg["requested"]
+            and type(o.cumulative_qty) is int and 0<o.cumulative_qty<=o.requested_qty)
+        return o
+    def _exact_evidence(self,c,o):
+        key=canonical_settlement_key(o);eid=_evidence_id(o);ev=self._one(c,evidence,evidence.c.evidence_id,eid)
+        need(ev is not None and ev["settlement_key"]==key and ev["evidence_digest"]==o.evidence_digest
+            and ev["confirmed_cumulative_qty"]==o.cumulative_qty and ev["broker_order_no"]==o.broker_order_no
+            and ev["evidence_type"]=="KIS_ORDER_CUMULATIVE_ACTUAL" and ev["execution_price"]==o.execution_price and ev["execution_qty"]==o.execution_qty
+            and all(ev[x]==getattr(o,x) for x in ("env","market","account_scope","trading_epoch_id","strategy_owner","position_cycle_id","client_order_key","broker_trade_date","exchange","side","currency")))
+        return eid
+    def _exact_application(self,row,o,eid):
+        need(row is not None and row["settlement_key"]==canonical_settlement_key(o) and row["last_evidence_id"]==eid
+            and row["requested_qty"]==o.requested_qty and row["priced_qty"]==row["applied_qty"]==o.cumulative_qty
+            and row["applied_notional"]==o.cumulative_notional and row["price_status"]=="CONFIRMED"
+            and row["settlement_status"]==("SETTLED" if o.cumulative_qty==o.requested_qty else "PARTIALLY_SETTLED")
+            and all(row[x]==getattr(o,x) for x in ("env","market","account_scope","trading_epoch_id","strategy_owner","position_cycle_id","client_order_key","broker_trade_date","exchange","side","currency")))
+    def _own_ack(self,c,identity,symbol,attempt,leg,j):
+        ack=self._one(c,self.g.ack_bindings,self.g.ack_bindings.c.attempt_id,attempt)
+        need(ack is not None and all(ack[k]==v for k,v in self._physical(symbol).items()) and ack["side"]=="SELL"
+            and ack["trade_date"]==self.scope.trading_date and ack["exchange"]=="KRX" and ack["client_key"]==leg["client"]
+            and sha(ack["native_receipt_digest"]) and sha(ack["proof_digest"])
+            and stamp(j["kr_native_intent"]["submitted_at"])<=stamp(ack["native_received_at"]))
+        return ack
+    def receipt_projection(self,c,identity,symbol,attempt,r,obs,decision,receipt,insertions):
+        # Called under original writer/custody locks, after original exact
+        # application's INSERT/lock and NEW evidence INSERT on same transaction.
+        # No synthetic application placeholder, split-commit or novel no-op replay.
+        try:
+            tb,leg,a,t,r,p,j,rows=self._history(c,identity,symbol,attempt,r)
+            app_count,ev_count,row,new_eid=insertions;old=r["filled"]
+            base=0 if leg["ordinal"]==1 else tb["initial_requested"]
+            need(type(app_count) is int and type(ev_count) is int and ev_count==1 and app_count==(1 if old==0 else 0))
+            need(type(obs) is ExactKRCumulativeSellObservation and type(old) is int and 0<=old<obs.cumulative_qty<=leg["requested"]
+                and r["terminal"] is False and r["native_economics_mode"]=="KR_EXACT_CUMULATIVE_V1"
+                and a["active_attempt_id"]==attempt and a["filled_qty_before_attempt"]==base
+                and (a["cumulative_filled_qty"],a["remaining_target_qty"])==(base+old,tb["logical_target"]-base-old)
+                and a["action_state"]==("IN_FLIGHT" if old==0 else "PARTIALLY_SATISFIED")
+                and t["attempt_state"]==("ACKED" if old==0 else "PARTIALLY_FILLED")
+                and t["cumulative_filled_qty"]==old and t["authoritative"] is True
+                and decision.qty_delta==obs.cumulative_qty-old and decision.priced_qty==obs.cumulative_qty
+                and decision.price_status=="CONFIRMED" and new_eid==decision.evidence_id==_evidence_id(obs)
+                and decision.settlement_key==canonical_settlement_key(obs))
+            for table in (self.g.cancel_proofs,self.g.local_no_send):need(self._one(c,table,table.c.attempt_id,attempt) is None)
+            ack=self._own_ack(c,identity,symbol,attempt,leg,j)
+            receipts=conn_rows(c,sa.select(self.g.receipts).where(self.g.receipts.c.attempt_id==attempt).limit(MAX_PRIOR_RECEIPTS+1))
+            need(0<len(receipts)<=MAX_PRIOR_RECEIPTS)
+            prior=[];seen=set();new=None
+            for rec in receipts:
+                o=self._own_receipt_observation(rec,identity,symbol,attempt,leg,ack);eid=self._exact_evidence(c,o)
+                need(o.cumulative_qty not in seen);seen.add(o.cumulative_qty)
+                if rec["digest"]==receipt["digest"]:
+                    need(rec==receipt and rec["state"]=="PENDING" and o==obs and eid==new_eid)
+                    new=rec
+                else:
+                    need(rec["state"]=="APPLIED" and o.cumulative_qty<=old and eid!=new_eid)
+                    prior.append((o,eid))
+            need(new is not None)
+            prior.sort(key=lambda pair:pair[0].cumulative_qty)
+            need(all(x[0].cumulative_notional<y[0].cumulative_notional for x,y in zip(prior,prior[1:])))
+            match=("env","market","account_scope","trading_epoch_id","strategy_owner","position_cycle_id","client_order_key")
+            app_rows=conn_rows(c,sa.select(applications).where(*(applications.c[f]==getattr(obs,f) for f in match)).limit(2))
+            ev_rows=conn_rows(c,sa.select(evidence).where(*(evidence.c[f]==getattr(obs,f) for f in match)).limit(MAX_PRIOR_RECEIPTS+1))
+            need(len(app_rows)==1 and app_rows[0]==row and len(ev_rows)==len(prior)+1
+                and {x["evidence_id"] for x in ev_rows}=={new_eid}|{eid for _,eid in prior})
+            if old==0:
+                need(not prior and row["applied_qty"]==row["priced_qty"]==0 and row["applied_notional"]==0
+                    and row["price_status"]=="PRICE_PENDING" and row["settlement_status"]=="QUANTITY_PENDING"
+                    and row["last_evidence_id"] is None and decision.notional_delta==obs.cumulative_notional)
+            else:
+                need(bool(prior) and prior[-1][0].cumulative_qty==old)
+                o,eid=prior[-1];self._exact_application(row,o,eid)
+                need(obs.cumulative_notional>o.cumulative_notional and decision.notional_delta==obs.cumulative_notional-o.cumulative_notional)
+        except (HardTargetDenied,KeyError,ValueError,TypeError,AttributeError,ArithmeticError) as e:
+            raise SettlementConflict("KR_HARD_TARGET_INSERTION_UNPROVEN") from e
+    def finalize_projection(self,c,identity,symbol,attempt,r,obs,receipt):
+        try:
+            tb,leg,a,t,r,p,j,rows=self._history(c,identity,symbol,attempt,r)
+            ack=self._own_ack(c,identity,symbol,attempt,leg,j)
+            rec=self._one(c,self.g.receipts,self.g.receipts.c.digest,receipt["digest"])
+            need(rec==receipt and rec["state"]=="PENDING" and self._own_receipt_observation(rec,identity,symbol,attempt,leg,ack)==obs)
+            eid=self._exact_evidence(c,obs);self._exact_application(self._one(c,applications,applications.c.settlement_key,canonical_settlement_key(obs)),obs,eid)
+            base=0 if leg["ordinal"]==1 else tb["initial_requested"];total=base+obs.cumulative_qty;full=obs.cumulative_qty==r["requested"]
+            need(r["filled"]==obs.cumulative_qty and r["terminal"]==full and t["cumulative_filled_qty"]==obs.cumulative_qty
+                and t["attempt_state"]==("FILLED" if full else "PARTIALLY_FILLED") and t["authoritative"] is True
+                and a["cumulative_filled_qty"]==total and a["remaining_target_qty"]==tb["logical_target"]-total
+                and a["active_attempt_id"]==(None if full else attempt)
+                and a["action_state"]==("SATISFIED" if total==tb["logical_target"] else "PARTIALLY_SATISFIED"))
+        except (HardTargetDenied,KeyError,ValueError,TypeError,AttributeError,ArithmeticError) as e:
+            raise SettlementConflict("KR_HARD_TARGET_FINALIZER_UNPROVEN") from e
     def receipt_base(self,c,identity,symbol,attempt,r):
         if not self.recognizes(identity):return 0
         try:
