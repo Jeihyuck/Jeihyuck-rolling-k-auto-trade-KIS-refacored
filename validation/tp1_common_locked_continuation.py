@@ -118,11 +118,13 @@ class BoundedLinkedInventory:
     evidence:tuple=()
     typed_proofs:tuple=()
     market_sources:tuple=()
+    market_roots:tuple=()
+    cash_refreshes:tuple=()
     fingerprint:str|None=None
     order_authorized:bool=False
 
 
-def read_bounded_linked_inventory(c,*,runtime,identity,symbol,prior,market_proof_table,market_source_tables,mode):
+def read_bounded_linked_inventory(c,*,runtime,identity,symbol,prior,root_anchor,market_proof_table,market_source_tables,market_root_tables,mode):
     """One bounded linked projection + complete dedicated fixture closure.
 
     No write/commit, no KIS I/O, no order permission. Caller holds original
@@ -139,7 +141,12 @@ def read_bounded_linked_inventory(c,*,runtime,identity,symbol,prior,market_proof
             and type(market_source_tables) is tuple and 1<=len(market_source_tables)<=4
             and all(type(tab) is sa.Table and {"kind","body","digest"}<=set(tab.c.keys()) and
                     ("attempt" in tab.c or "attempt_id" in tab.c) for tab in market_source_tables)
-            and len({tab.name for tab in market_source_tables})==len(market_source_tables),"INVENTORY_CONTEXT_UNPROVEN")
+            and len({tab.name for tab in market_source_tables})==len(market_source_tables)
+            and type(root_anchor) is StageTargetRoot and root_anchor.valid() and root_anchor.identity==i and root_anchor.symbol==symbol
+            and type(market_root_tables) is tuple and len(market_root_tables)==2
+            and all(type(tab) is sa.Table and {"market","account","owner","cycle","contract_sha","body","digest"}<=set(tab.c.keys()) for tab in market_root_tables)
+            and sum("stage" in tab.c for tab in market_root_tables)==1
+            and len({tab.name for tab in market_root_tables})==2,"INVENTORY_CONTEXT_UNPROVEN")
         keys={i.action_key}|{p.identity.action_key for p in prior}
         prior_ids={p.attempt_id for p in prior}
         need(len(keys)==len(prior)+1 and len(prior_ids)==len(prior),"PRIOR_ROOT_INVENTORY_UNPROVEN")
@@ -250,12 +257,30 @@ def read_bounded_linked_inventory(c,*,runtime,identity,symbol,prior,market_proof
                 and is_sha(row["digest"]) and hash_text(row["body"])==row["digest"] for row in rows),
                 "RETAINED_MARKET_SOURCE_INVENTORY_UNPROVEN")
             market_sources.append((tab.name,tuple(rows)))
+        root_rows=[];buy_ids={p.attempt_id for p in prior if p.side=="BUY"}
+        need(len(buy_ids)==1,"PRIOR_BUY_ROOT_UNPROVEN")
+        for tab in market_root_tables:
+            rows=[dict(x) for x in c.execute(sa.select(tab).limit(2)).mappings().all()]
+            need(len(rows)==1,"RETAINED_MARKET_ROOT_INVENTORY_UNPROVEN");row=rows[0]
+            need(row["market"]==i.market and row["account"]==i.account_id and row["owner"]==i.strategy_owner and row["cycle"]==i.lifecycle_id
+                and row["contract_sha"]==root_anchor.candidate_sha and type(row["body"]) is str and 0<len(row["body"])<=MAX_MARKET_SOURCE_BODY
+                and len(row["body"].encode("utf-8"))<=MAX_MARKET_SOURCE_BODY and is_sha(row["digest"]) and hash_text(row["body"])==row["digest"]
+                and (row["stage"]=="TP1" and row["digest"]==root_anchor.target_digest and row["body"]==root_anchor.target_body
+                     if "stage" in tab.c else row["attempt_id"] in buy_ids and row["digest"]==root_anchor.original_buy_enrollment),
+                 "RETAINED_MARKET_ROOT_INVENTORY_UNPROVEN")
+            root_rows.append((tab.name,tuple(rows)))
+        refresh=[dict(x) for x in c.execute(sa.select(cash.cash_refreshes).limit(len(buy_ids)+1)).mappings().all()]
+        need(set(_unique(refresh,"attempt_id","ORIGINAL_CASH_REFRESH_INVENTORY_UNPROVEN"))==buy_ids
+            and all(row["market"]==i.market and row["account"]==i.account_id and text(row["snapshot_id"])
+                and text(row["previous_snapshot_id"]) and row["snapshot_id"]!=row["previous_snapshot_id"]
+                and text(row["proof_digest"]) for row in refresh),"ORIGINAL_CASH_REFRESH_INVENTORY_UNPROVEN")
         fingerprint=digest(dict(linked={tab.name:_rows_digest(list(by_table[tab].values())) for tab in tables},
             events=_rows_digest(events),receipts=_rows_digest(rec),cancel=_rows_digest(cancel),
             applications=_rows_digest(apps),evidence=_rows_digest(evid),typed_proofs=_rows_digest(proof_rows),
-            market_sources={name:_rows_digest(rows) for name,rows in market_sources}))
+            market_sources={name:_rows_digest(rows) for name,rows in market_sources},
+            market_roots={name:_rows_digest(rows) for name,rows in root_rows},cash_refreshes=_rows_digest(refresh)))
         return BoundedLinkedInventory("BOUNDED_LINKED_INVENTORY_AUDIT_ONLY",tuple(linked),tuple(events),tuple(rec),tuple(cancel),
-            tuple(apps),tuple(evid),tuple(proof_rows),tuple(market_sources),fingerprint)
+            tuple(apps),tuple(evid),tuple(proof_rows),tuple(market_sources),tuple(root_rows),tuple(refresh),fingerprint)
     except IncompleteInventory as exc:return fail(str(exc))
     except (ValueError,TypeError,KeyError,IndexError,AttributeError,ArithmeticError,RuntimeError,sa.exc.SQLAlchemyError):
         return fail("LINKED_INVENTORY_SOURCE_UNPROVEN")
@@ -390,7 +415,7 @@ class LockedContinuationAudit:
     stage_completed:bool=False
 
 
-def read_locked_continuation(c,*,runtime,identity,symbol,writer_term,snapshot_id,market_proof_table,market_source_tables,
+def read_locked_continuation(c,*,runtime,identity,symbol,writer_term,snapshot_id,market_proof_table,market_source_tables,market_root_tables,
         read_root,read_leg,read_current,verify_market_inventory,mode):
     """Exact original fixture writer/custody locks + read-only audit only.
 
@@ -440,7 +465,8 @@ def read_locked_continuation(c,*,runtime,identity,symbol,writer_term,snapshot_id
             and buys[0].quantity-sum(p.quantity for p in prior if p.side=="SELL")==root.initial_holding,"PRIOR_ROOT_CONSERVATION_UNPROVEN")
         def inventory_read():
             return read_bounded_linked_inventory(c,runtime=runtime,identity=i,symbol=symbol,prior=prior,
-                market_proof_table=market_proof_table,market_source_tables=market_source_tables,mode=mode)
+                root_anchor=root,market_proof_table=market_proof_table,market_source_tables=market_source_tables,
+                market_root_tables=market_root_tables,mode=mode)
         inventory=inventory_read()
         need(inventory.status=="BOUNDED_LINKED_INVENTORY_AUDIT_ONLY",inventory.status)
         stage=sorted((x for x in inventory.linked if x.action["action_key"]==i.action_key),key=lambda x:x.attempt["attempt_no"])

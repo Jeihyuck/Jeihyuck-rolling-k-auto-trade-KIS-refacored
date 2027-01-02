@@ -632,7 +632,8 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                 return (build_root(c)==rr and len(legs)==1 and build_leg(c,rr)==legs[0]
                     and build_current(c,rr)==cust and prior==common_root(c)[1])
             kw=dict(runtime=rt,identity=sell,symbol=symbol,writer_term=1,snapshot_id=fresh_snap,
-                market_proof_table=g.us_standard_tp1_proofs,market_source_tables=(source_table,),read_root=common_root,read_leg=common_leg,
+                market_proof_table=g.us_standard_tp1_proofs,market_source_tables=(source_table,),
+                market_root_tables=(reg.native_enrollment,reg.targets),read_root=common_root,read_leg=common_leg,
                 read_current=common_current,verify_market_inventory=common_market_inventory,mode=MODE)
             start_locked=perf_counter()
             locked=read_locked_continuation(db,**kw)
@@ -709,12 +710,40 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                 denied=read_locked_continuation(db,**(kw|{"read_current":after_raw}))
                 self.assertEqual(2,calls4[0]);self.assertEqual("CURRENT_CUSTODY_OR_DEBT_UNPROVEN",denied.status)
                 self.assertFalse(denied.order_authorized);sp.rollback()
+            # The same final no-callback compare must protect the original
+            # candidate target, typed BUY commitment and terminal cash refresh.
+            def mutate_root_after_current(table,field):
+                calls_local=[0]
+                def source(c,rr,inventory):
+                    value=build_current(c,rr);calls_local[0]+=1
+                    if calls_local[0]==2:
+                        original=c.execute(sa.select(table)).mappings().one();obj=json.loads(original["body"])
+                        obj[field]="coherently-rehashed-after-current"
+                        canonical=dump(obj)
+                        c.execute(table.update().values(body=canonical,digest=dg(obj)))
+                    return value
+                with db.begin_nested() as sp:
+                    denied=read_locked_continuation(db,**(kw|{"read_current":source}))
+                    self.assertEqual(2,calls_local[0]);self.assertEqual("CURRENT_CUSTODY_OR_DEBT_UNPROVEN",denied.status)
+                    self.assertFalse(denied.order_authorized);sp.rollback()
+            mutate_root_after_current(reg.targets,"decision_price")
+            mutate_root_after_current(reg.native_enrollment,"native_evidence")
+            calls5=[0]
+            def after_refresh(c,rr,inventory):
+                value=build_current(c,rr);calls5[0]+=1
+                if calls5[0]==2:c.execute(self.buy.cash_refreshes.delete().where(self.buy.cash_refreshes.c.attempt_id=="a"))
+                return value
+            with db.begin_nested() as sp:
+                denied=read_locked_continuation(db,**(kw|{"read_current":after_refresh}))
+                self.assertEqual(2,calls5[0]);self.assertEqual("CURRENT_CUSTODY_OR_DEBT_UNPROVEN",denied.status)
+                self.assertFalse(denied.order_authorized);sp.rollback()
             restored=read_locked_continuation(db,**kw)
             self.assertEqual(locked,restored)
             print("COMMON_LOCKED_CONTINUATION_ACTUAL_US",dict(load=n,stage_roots=2,selected_attempts=1,remaining=2,
                 diagnostic_qty=locked.continuation.diagnostic_qty,source_inventory_digest=locked.inventory_digest,
                 typed_incomplete_sources=4,unscoped_orphan_controls=2,exact_evidence_corruption_denied=True,
                 fresh_action_change_denied=True,after_current_poll_change_denied=True,after_current_raw_rehash_denied=True,
+                after_current_target_and_enrollment_rehash_denied=True,after_current_cash_refresh_removal_denied=True,
                 restored=True,order_authorized=False,stage_completed=False,
                 local_audit_ms=locked_ms,raw_source_authenticated=False),flush=True)
         # Neither current dedicated first-claim route nor exact old generic
