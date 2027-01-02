@@ -67,14 +67,14 @@ class KRKeep25Fixture(KRSelectedCancelFixture):
         oid=_buy_row(c,self.rt,buy,rows);need(set(rows)=={oid})
         need(self.verify_keep_historical(b,original_item=item,enrollment=buy))
 
-    def verify_keep_current_source(self,c,buy,claim,hp,decision):
+    def verify_keep_current_source(self,c,buy,claim,hp,decision,*,initial=True):
         item,proof,book,cutoff=self._keep_capture
         need(item==claim.item and hp==proof and cutoff==item.event.observed_at)
         h,stop=read_same_day_history_fixture(c,runtime=self.rt,buy=buy,scope=claim.scope,symbol=self.symbol,
             decision_at=item.event.observed_at,current_book=book,current_book_observed_at=cutoff)
         need(stop is None)
         rr,expected=self.keep_decision(item,buy,hp.proven[0].quantity,hp.proven[0].orderable,h,book,cutoff)
-        need(decision==expected and rr.classification=="KEEP25" and rr.reason==REASON and rr.target_qty==2)
+        need(decision==expected and (not initial or (rr.classification=="KEEP25" and rr.reason==REASON and rr.target_qty==2)))
 
     def verify_keep_current(self,decision,*,claim,holdings,enrollment):
         try:
@@ -135,6 +135,21 @@ class KRKeep25Fixture(KRSelectedCancelFixture):
             c.execute(evidence.update().where(evidence.c.evidence_id==er["evidence_id"]).values(execution_price=Decimal(26)))
         self.assertEqual("FIXTURE_ENROLLMENT_UNPROVEN",self._freeze(claim,hp,decision).status)
         with self.engine.begin() as c:c.execute(evidence.update().where(evidence.c.evidence_id==er["evidence_id"]).values(execution_price=er["execution_price"]))
+        # Raw specialized or refresh orphan roots and unrelated fixture
+        # enrollment/target rows cannot be hidden by selected-symbol filters.
+        for table,values in (
+            (self.g.us_runner_proofs,dict(attempt_id="keep-orphan-runner",account=self.account,cycle="other",stage="RUNNER_FINAL",payload={},proof_digest="e"*64)),
+            (self.g.tqqq_cancel_proofs,dict(attempt_id="keep-orphan-special-cancel",digest="e"*64,body={})),
+            (self.rt._cash_gate.cash_refreshes,dict(attempt_id="keep-orphan-cash",market="KR",account=self.account,
+                snapshot_id="orphan-cash-new",previous_snapshot_id="orphan-cash-old",proof_digest="e"*64)),
+            (self.probe.table,dict(market="KR",account=self.account,owner="PB1",cycle="other",attempt_id="keep-orphan-enroll",
+                contract_sha="e"*64,body="{}",digest="e"*64)),
+            (self.registry.targets,dict(market="KR",account=self.account,owner="PB1",cycle="other",stage="TP1",symbol=self.symbol,
+                contract_sha="e"*64,body="{}",digest="e"*64))):
+            with self.engine.begin() as c:c.execute(table.insert().values(**values))
+            self.assertEqual("FIXTURE_ENROLLMENT_UNPROVEN",self._freeze(claim,hp,decision).status)
+            filtercol="attempt_id" if "attempt_id" in values else "cycle"
+            with self.engine.begin() as c:c.execute(table.delete().where(table.c[filtercol]==values[filtercol]))
         self.first_target=self._freeze(claim,hp,decision)
         self.assertEqual("FIRST_TARGET_FROZEN_AUDIT_ONLY",self.first_target.status)
         self.assertFalse(self.first_target.order_authorized)
@@ -199,6 +214,10 @@ class KRKeep25Fixture(KRSelectedCancelFixture):
                 token_digest="1"*64,action_key="e"*64,writer_term=1,snapshot_id="orphan",status="POSSIBLE_SEND",kr_native_intent=None))
             self.assertIsNone(e.preio.arm_selected(ATTEMPT,snapshot))
             with self.engine.begin() as c:c.execute(self.g.dispatch_journal.delete().where(self.g.dispatch_journal.c.attempt_id=="keep-orphan-preio"))
+            with self.engine.begin() as c:c.execute(self.g.us_runner_quote_refresh.insert().values(attempt_id="keep-orphan-preio-runner",
+                event_id="e"*64,proof={},original_digest="e"*64))
+            self.assertIsNone(e.preio.arm_selected(ATTEMPT,snapshot))
+            with self.engine.begin() as c:c.execute(self.g.us_runner_quote_refresh.delete().where(self.g.us_runner_quote_refresh.c.attempt_id=="keep-orphan-preio-runner"))
             permit=e.preio.arm_selected(ATTEMPT,snapshot);self.assertIsNotNone(permit)
             self.assertEqual("FAKE_ACK_OBSERVED",e.preio.dispatch_selected(permit,self.transport))
             self.assertEqual("PERMIT_INVALID_OR_SPENT",e.preio.dispatch_selected(permit,self.transport))
@@ -231,6 +250,11 @@ class KRKeep25Fixture(KRSelectedCancelFixture):
             self.assertEqual({},ledger.states);self.assertEqual((),ledger.eligible_runner_stages)
             # Historical first-target source survives current capture discard.
             self._keep_capture=None
+            self.assertEqual(prefix,x.audit(cap,balance=native)[2])
+            with self.engine.begin() as c:c.execute(self.g.tqqq_exit_proofs.insert().values(attempt_id="keep-orphan-prefix",
+                market="US",account=self.account,epoch="other",cycle="other",stage_group="OTHER",payload={},proof_digest="e"*64))
+            self.assertEqual("FIXTURE_KR_TERMINAL_UNPROVEN",x.audit(cap,balance=native)[0].status)
+            with self.engine.begin() as c:c.execute(self.g.tqqq_exit_proofs.delete().where(self.g.tqqq_exit_proofs.c.attempt_id=="keep-orphan-prefix"))
             self.assertEqual(prefix,x.audit(cap,balance=native)[2])
             retained=self.registry.read_audit(scope=self.scope,symbol=self.symbol,cycle=self.ident.lifecycle_id,contract_sha=self.original_buy.candidate_sha)
             self.assertEqual(("ORIGINAL_TARGET_AUDIT_ONLY",self.first_target.digest),(retained.status,retained.digest))

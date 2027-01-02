@@ -39,9 +39,13 @@ def verify_buy_only(c,*,runtime,buy):
     j=unique(g.dispatch_journal,"attempt_id",{attempt})[attempt]
     ack=unique(g.ack_bindings,"attempt_id",{attempt})[attempt]
     unique(runtime._cash_gate.reserved,"attempt_id",{attempt})
+    unique(runtime._cash_gate.cash_refreshes,"attempt_id",{attempt})
     unique(runtime._buy.outcomes,"attempt_id",{attempt})
     need(not rows(g.reservations,1) and not rows(runtime._sell.outcomes,1)
-        and not rows(g.cancel_proofs,1) and not rows(g.local_no_send,1))
+        and not rows(g.cancel_proofs,1) and not rows(g.local_no_send,1)
+        and not rows(g.tqqq_cancel_proofs,1) and not rows(g.tqqq_exit_proofs,1)
+        and not rows(g.us_runner_proofs,1) and not rows(g.us_runner_quote_refresh,1)
+        and not rows(runtime._cash_gate.sell_cash_refreshes,1))
     need(a["action_state"]=="SATISFIED" and a["active_attempt_id"] is None and a["target_qty"]==a["cumulative_filled_qty"]==buy.verified_applied_qty
         and a["remaining_target_qty"]==0 and t["attempt_state"]=="FILLED" and t["authoritative"] is True
         and t["requested_qty"]==t["cumulative_filled_qty"]==buy.verified_applied_qty)
@@ -79,15 +83,24 @@ class KRKeepTargetRegistry(TypedNativeTargetRegistry):
             verify_current_target=fx.verify_keep_current,verify_historical_target=fx.verify_keep_historical)
         self.fx=fx
 
+    def exact_registry_inventory(self,c,key,buy,*,first):
+        enroll=c.execute(sa.select(self.native_enrollment).limit(2)).mappings().all()
+        need(len(enroll)==1 and enroll[0]["attempt_id"]==buy.context.attempt_id
+            and all(enroll[0][k]==key[k] for k in ("market","account","owner","cycle")))
+        targets=c.execute(sa.select(self.targets).limit(2)).mappings().all()
+        if first:need(not targets)
+        else:need(len(targets)==1 and all(targets[0][k]==key[k] for k in key))
+
     def _row(self,c,table,key):
         p=super()._row(c,table,key)
         if p is None or table is not self.enrollments or self._current_fixture.get() is None:return p
         try:
             claim,hp,d=self._current_fixture.get()
-            if FixtureRegistry._row(self,c,self.targets,key) is None:
-                _,buy=self._native_projection(c,key);need(buy is not None)
-                self.fx.verify_keep_current_source(c,buy,claim,hp,d)
-                verify_buy_only(c,runtime=self.runtime,buy=buy)
+            first=FixtureRegistry._row(self,c,self.targets,key) is None
+            _,buy=self._native_projection(c,key);need(buy is not None)
+            self.exact_registry_inventory(c,key,buy,first=first)
+            self.fx.verify_keep_current_source(c,buy,claim,hp,d,initial=first)
+            verify_buy_only(c,runtime=self.runtime,buy=buy)
             return p
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):return None
 
@@ -96,6 +109,7 @@ class KRKeepTargetRegistry(TypedNativeTargetRegistry):
         if result is None:return None
         try:
             b=json.loads(result.body);_,buy=self._native_projection(c,key);need(buy is not None)
+            self.exact_registry_inventory(c,key,buy,first=False)
             self.fx.verify_saved_absence(c,buy,b)
             return result
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):return None
