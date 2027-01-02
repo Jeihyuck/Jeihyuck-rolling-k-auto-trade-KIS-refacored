@@ -37,7 +37,7 @@ jobs:
       - name: Exact original and validation files only; ephemeral candidate copy
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = dcb198372f33b472587a6f2c927edd3ea3aca470
+          test "$(git rev-parse HEAD^)" = faa7dc3d992ec27d523bfed3bfd15ac0aa660524
           git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests migrations scripts
           test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = ef880405bdcae2e2d039238459074cd029978af9
           test "$(git hash-object trader/compact_core_v4/decision_reservation_handoff.py)" = d3eec09a685d3b22bf03e6dd334fb5f1c48b9b59
@@ -101,7 +101,7 @@ jobs:
           test "$(git hash-object validation/test_us_tp1_ordinal2_candidate_0102.py)" = ce3653e3bdebc7f0af911921a5524aea1852684c
           test "$(git hash-object validation/tp1_common_locked_continuation.py)" = 3390fe5cbf713ecdc74db10a5efa967033497c77
           test "$(git hash-object validation/us_tp1_completion_audit.py)" = d850f291c6eca7a2b1444e966f0efa66ef1bf198
-          test "$(git hash-object validation/test_us_tp1_third_actual_cold_receipt_0102.py)" = 7cc4e13ff0d0883f5179706f83e2d48b294c8fb3
+          test "$(git hash-object validation/test_us_tp1_third_actual_cold_receipt_0102.py)" = f22223198182f828cc7a545b35b20ce3a683268c
           test "$(git hash-object validation/test_us_tp1_stage_completion_full_0102.py)" = eebdf5f713fa0e9ecf3d071f60efb13d11d4fa04
           test "$(git hash-object validation/us_tp1_original_cancel_recovery.py)" = d5f0d7d640abc44059dcda8e67b95db38994cdd9
           test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/cancel_recovery.py)" = b04c4f69d3697a9e002d187bb66df22ad9d5cf4f
@@ -110,8 +110,8 @@ jobs:
           test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_standard_tp1_third_fixture.py)" = 342d67d429c80ec33dc379c99f0b9cca4980c189
           cp validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_standard_tp1_third_fixture.py trader/compact_core_v4/us_standard_tp1_third_fixture.py
           test "$(git hash-object trader/compact_core_v4/us_standard_tp1_third_fixture.py)" = 342d67d429c80ec33dc379c99f0b9cca4980c189
-          test "$(git hash-object validation/us_tp1_cold_receipt_worker_0102.py)" = 440f073e291bdffe6072ea43a5b7a8d7905e6c13
-          test "$(git hash-object validation/us_tp1_cold_history_receipt_0102.py)" = af3cb79adbf2e7396c9bf6efa3818000e8117e04
+          test "$(git hash-object validation/us_tp1_cold_receipt_worker_0102.py)" = 7785e40d81737b94b18de272fa7e03298b15d9e4
+          test "$(git hash-object validation/us_tp1_cold_history_receipt_0102.py)" = 3b4932166681424f45b20f1a5b921d761d8df01b
           test "$(git hash-object validation/us_tp1_prospective_history_0102.py)" = 45efb02dfc2ec9822dcc1fd2f54a0e88a3b0f662
           python -m pip install -r requirements.txt
           python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1
