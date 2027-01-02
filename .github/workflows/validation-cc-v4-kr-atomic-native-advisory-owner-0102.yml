@@ -1,0 +1,123 @@
+name: Validation-only atomic work-bearing KR advisory owner and stale finish
+on:
+  push:
+    branches: ["validation-cc-v4-kr-atomic-native-advisory-owner-0102"]
+permissions:
+  contents: read
+jobs:
+  selected-native-advisory-atomic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+        case: [empty,stale,credential_busy,owner_busy,lane_wait_rotation,finish_lost,retire_wait]
+        include:
+          - {load: 5, case: legacy_bypass}
+          - {load: 5, case: non_native_finish_lost}
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original held preimages plus scoped validation-only owner fence
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/held" 23f069b9394dca2d09f2a7a877154c0269263fd4
+          test "$(git rev-parse HEAD^)" = 2c4e1e229067eb0579b3c0efba8a12966cc74c75
+          git diff --exit-code HEAD^ HEAD -- trader tests migrations scripts
+          test "$(git hash-object validation/test_kr_owner_source_mixed_version_baseline_0102.py)" = 24cfb094689d80d178be2b8717b8b2a1fdcfa85a
+          test "$(git hash-object validation/test_kr_atomic_native_advisory_owner_0102.py)" = e9f4ccd873dcc68c92b8c2811610b4b1f85b3e9f
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/durable_decision_inbox.py")" = 9c96a67a5226ec8332101a3c9ae560a70eaf8311
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/isolated_kr_session_driver.py")" = 0359757ec7ccbfabb6e0aed8326d7f31c66ed4a7
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/isolated_us_session_driver.py")" = 3373cc2ba91a107a0ebbe85cd4770d5628b2e1e8
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/owned_native_minute_entry.py")" = 446c54e9e907a6e7219865e9eb1a795901a5a8cc
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/owned_native_balance_cadence.py")" = 0bf81f678e45eb60fc33213b6f0b10412890aea3
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/durable_ws_owner.py")" = 946c3195a2bc625ee1327f788d32fb7f0f1099ed
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/isolated_ws_supervisor.py")" = e10fa637428c41416e8d2c0a364d5a5ef9d90a98
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/ws_reconnect_coordinator.py")" = 0968f1f29bbad3f194365b760346c79324599346
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/native_quote_runtime_bridge.py")" = 9ca7209f31a518cf94dd58cb7b9de155ece0d383
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/ws_owner.py")" = 34f93f10f7c820aec91a3a50b32fcd90ca64c097
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/kr_session_runtime.py")" = bf62860864554fb0a649798f1ee965efab8b5144
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/kis_wrapper.py")" = 3453cdb170ee390b9c2adc4dff08692279080d0d
+          test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_owned_kr_session_driver.py")" = 57f5151047289609896d56424926cfbb6c2d447a
+          test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_owned_us_session_driver.py")" = 492265ddcd8bbc2a1462068c45fb008d074d2f9f
+          git -C "$RUNNER_TEMP/held" diff --exit-code HEAD -- trader tests migrations scripts
+          if git -C "$RUNNER_TEMP/held" grep -n -E '(\.gate|\.ws_gate|\.native_gate|\._gate)\._lock' -- trader/compact_core_v4; then echo "External gate lock reference needs independent qualification"; exit 1; else test "$?" = 1; fi
+          test "$(git hash-object validation/kr_atomic_advisory_owner_candidate/trader/compact_core_v4/native_advisory_owner_guard_diagnostic.py)" = 34a52dabfd6a839da829e08306aac4b0fc3bd177
+          cp validation/kr_atomic_advisory_owner_candidate/trader/compact_core_v4/native_advisory_owner_guard_diagnostic.py "$RUNNER_TEMP/held/trader/compact_core_v4/native_advisory_owner_guard_diagnostic.py"
+          test "$(git hash-object validation/kr_atomic_advisory_owner_candidate/trader/compact_core_v4/durable_decision_inbox.py)" = d99cd5715db10c2592f86d063c061ff5bcf89b49
+          cp validation/kr_atomic_advisory_owner_candidate/trader/compact_core_v4/durable_decision_inbox.py "$RUNNER_TEMP/held/trader/compact_core_v4/durable_decision_inbox.py"
+          test "$(git hash-object validation/kr_atomic_advisory_owner_candidate/trader/compact_core_v4/kr_session_runtime.py)" = 8133d2a97df761f5fbd81c751af2e24e8e2dfdb0
+          cp validation/kr_atomic_advisory_owner_candidate/trader/compact_core_v4/kr_session_runtime.py "$RUNNER_TEMP/held/trader/compact_core_v4/kr_session_runtime.py"
+          test "$(git hash-object validation/kr_atomic_advisory_owner_candidate/trader/compact_core_v4/native_quote_runtime_bridge.py)" = 2cab9f09aee473fdfb40c3d63c46f556c21d3118
+          cp validation/kr_atomic_advisory_owner_candidate/trader/compact_core_v4/native_quote_runtime_bridge.py "$RUNNER_TEMP/held/trader/compact_core_v4/native_quote_runtime_bridge.py"
+          cd "$RUNNER_TEMP/held"
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1
+          mkdir -p "$RUNNER_TEMP/font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: Exact physical fixture closure and original native source callback
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/held"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$GITHUB_WORKSPACE/validation" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice STRATEGY_ENV=practice KIS_HTTP_BLOCK=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_MINUTE_LOAD="${{ matrix.load }}" KR_OWNER_SOURCE_CASE=stale_protection_claim KR_NATIVE_ADVISORY_ATOMIC_CASE="${{ matrix.case }}" CANO=00000000 ACNT_PRDT_CD=01 SOURCE_ROOT="$PWD" python - <<'PY' | tee "$RUNNER_TEMP/owner.log"
+          import os,sys,unittest,hashlib,requests,psycopg2
+          from pathlib import Path
+          from contextlib import closing
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          requests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError("no real HTTP"))
+          with closing(psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")) as db:
+              db.set_session(readonly=True)
+              with db.cursor() as c:
+                  c.execute("SELECT current_database(),current_user,current_setting('server_version_num'),current_setting('transaction_read_only'),to_regclass('public.cc_v4_iso_ws_owner')")
+                  name,user,v,ro,prior=c.fetchone()
+                  assert (name,user,ro,prior)==("cc_v4_isolated","postgres","on",None) and v.startswith("16")
+          from trader.compact_core_v4 import native_advisory_owner_guard_diagnostic,durable_decision_inbox,isolated_kr_session_driver,isolated_us_session_driver,owned_native_minute_entry,owned_native_balance_cadence,durable_ws_owner,isolated_ws_supervisor,ws_reconnect_coordinator,native_quote_runtime_bridge,ws_owner,kr_session_runtime
+          from trader import kis_wrapper as k
+          for mod,path,blob in [
+              (native_advisory_owner_guard_diagnostic,"trader/compact_core_v4/native_advisory_owner_guard_diagnostic.py","34a52dabfd6a839da829e08306aac4b0fc3bd177"),
+              (durable_decision_inbox,"trader/compact_core_v4/durable_decision_inbox.py","d99cd5715db10c2592f86d063c061ff5bcf89b49"),
+              (isolated_kr_session_driver,"trader/compact_core_v4/isolated_kr_session_driver.py","0359757ec7ccbfabb6e0aed8326d7f31c66ed4a7"),
+              (isolated_us_session_driver,"trader/compact_core_v4/isolated_us_session_driver.py","3373cc2ba91a107a0ebbe85cd4770d5628b2e1e8"),
+              (owned_native_minute_entry,"trader/compact_core_v4/owned_native_minute_entry.py","446c54e9e907a6e7219865e9eb1a795901a5a8cc"),
+              (owned_native_balance_cadence,"trader/compact_core_v4/owned_native_balance_cadence.py","0bf81f678e45eb60fc33213b6f0b10412890aea3"),
+              (durable_ws_owner,"trader/compact_core_v4/durable_ws_owner.py","946c3195a2bc625ee1327f788d32fb7f0f1099ed"),
+              (isolated_ws_supervisor,"trader/compact_core_v4/isolated_ws_supervisor.py","e10fa637428c41416e8d2c0a364d5a5ef9d90a98"),
+              (ws_reconnect_coordinator,"trader/compact_core_v4/ws_reconnect_coordinator.py","0968f1f29bbad3f194365b760346c79324599346"),
+              (native_quote_runtime_bridge,"trader/compact_core_v4/native_quote_runtime_bridge.py","2cab9f09aee473fdfb40c3d63c46f556c21d3118"),
+              (ws_owner,"trader/compact_core_v4/ws_owner.py","34f93f10f7c820aec91a3a50b32fcd90ca64c097"),
+              (kr_session_runtime,"trader/compact_core_v4/kr_session_runtime.py","8133d2a97df761f5fbd81c751af2e24e8e2dfdb0"),
+              (k,"trader/kis_wrapper.py","3453cdb170ee390b9c2adc4dff08692279080d0d")]:
+              actual=Path(mod.__file__).resolve();assert actual==Path(os.environ["SOURCE_ROOT"])/path
+              b=actual.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()==blob
+          from test_kr_atomic_native_advisory_owner_0102 import AtomicNativeAdvisoryOwner
+          r=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([AtomicNativeAdvisoryOwner("test_selected_atomic_native_advisory")]))
+          assert r.testsRun==1 and r.wasSuccessful() and not r.skipped
+          PY
+          test "$(grep -c '^KR_ATOMIC_NATIVE_ADVISORY ' "$RUNNER_TEMP/owner.log")" = 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kr-atomic-native-advisory-${{ matrix.load }}-${{ matrix.case }}
+          path: ${{ runner.temp }}/owner.log
