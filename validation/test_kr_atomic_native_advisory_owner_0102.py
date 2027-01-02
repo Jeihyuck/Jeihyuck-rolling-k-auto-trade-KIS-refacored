@@ -25,7 +25,7 @@ CASE=os.environ["KR_NATIVE_ADVISORY_ATOMIC_CASE"]
 class AtomicNativeAdvisoryOwner(ActualOwnerSourceBaseline):
     def setUp(self):
         super().setUp();self.assertEqual("stale_protection_claim",MODE)
-        self.assertIn(CASE,("empty","stale","credential_busy","owner_busy","lane_wait_rotation","finish_lost","retire_wait","legacy_bypass"))
+        self.assertIn(CASE,("empty","stale","credential_busy","owner_busy","lane_wait_rotation","finish_lost","retire_wait","legacy_bypass","non_native_finish_lost"))
         self.trace=[];self.trace_lock=Lock();self.guard_calls=[];self.guard_lock=Lock();self.old_guard=None
         h=self.h;reg=self.registry
         def sql(c,cursor,stmt,params,ctx,many):
@@ -211,6 +211,33 @@ class AtomicNativeAdvisoryOwner(ActualOwnerSourceBaseline):
             # Same-symbol CLAIMED unresolved retained; independent other
             # native holding can progress using original per-symbol lane.
             edge["owner_loss_before_stale_finish_claim_retained"]=True
+            healthy_ms=self.healthy_new(h.symbols[1]);self.assertEqual([claimed],self.event_snapshot(identity=oldrow["identity"]))
+            self.current_stop()
+        elif CASE=="non_native_finish_lost":
+            # Exact original generic non-native advisory. Never a price or
+            # source authorization, existing bridge normally returns retry.
+            from trader.compact_core_v4.decision_events import DecisionEvent,EventKind,ClockSource
+            from trader.compact_core_v4.shared_quotes import QuoteSnapshot
+            item=DecisionEvent(self.scope,s,EventKind.QUOTE,"fixture-generic-observer","fixture-generic-generation",1,
+                h.t.now,h.t.now,ClockSource.LOCAL_RECEIPT_PROXY)
+            quote=QuoteSnapshot(item,Decimal(94),Decimal(94),Decimal(95))
+            self.assertEqual(("QUEUED",),self.rt.offer_quote(quote))
+            oldrow=self.event_snapshot(symbol=s)[0];self.assertEqual("PENDING",oldrow["state"])
+            entered=Event();release=Event();self.addCleanup(release.set);original=self.rt._inbox._finish
+            def paused(claim,**kw):
+                self.assertEqual(oldrow["identity"],claim.identity);self.assertTrue(kw["retry"])
+                entered.set();self.assertTrue(release.wait(15));return original(claim,**kw)
+            with patch.object(self.rt._inbox,"_finish",side_effect=paused),ThreadPoolExecutor(max_workers=1,thread_name_prefix="atomic-nonnative-finish") as pool:
+                fut=pool.submit(self.old_bridge.claim_protection,Lane.PB1_PROTECTION,term=1)
+                try:
+                    self.assertTrue(entered.wait(15));claimed=self.event_snapshot(identity=oldrow["identity"])[0]
+                    self.assertEqual("CLAIMED",claimed["state"]);lane=self.lane_snapshot()
+                    self.close_and_retire_old();self.attach(self.newer.bridge)
+                finally:release.set()
+                got=fut.result(timeout=10)
+            self.assertEqual(("NATIVE_DURABLE_OWNER_FINISH_FENCED",None),(got.status,got.claim))
+            self.assert_exact_unchanged(claimed,lane);self.close_old_cleanup()
+            edge["owner_loss_before_original_nonnative_return_claim_retained"]=True
             healthy_ms=self.healthy_new(h.symbols[1]);self.assertEqual([claimed],self.event_snapshot(identity=oldrow["identity"]))
             self.current_stop()
         elif CASE=="retire_wait":
