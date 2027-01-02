@@ -37,7 +37,7 @@ jobs:
       - name: Exact original and validation files only; ephemeral candidate copy
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = b9e8dc562aeb5a693770325e1b5a04282ef66b0b
+          test "$(git rev-parse HEAD^)" = 8a2439360df0c04b9752a4e295f4eb5575ac43be
           git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests migrations scripts
           test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = ef880405bdcae2e2d039238459074cd029978af9
           test "$(git hash-object trader/compact_core_v4/decision_reservation_handoff.py)" = d3eec09a685d3b22bf03e6dd334fb5f1c48b9b59
@@ -52,7 +52,7 @@ jobs:
           test "$(git hash-object tests/compact_core_v4_db/test_us_runner_quote_refresh.py)" = 6a3b76ac8a9947379ddebfbb75a231db1ef1d1e5
           test "$(git hash-object tests/compact_core_v4_db/test_us_session_runtime.py)" = 1e9716676e209411e87070ef104f9b47e42f7691
           test "$(git hash-object tests/compact_core_v4_db/test_kr_session_runtime.py)" = ced375c19d2ada18d7898e1290f3a80227f64230
-          test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_standard_tp1_native_fixture.py)" = 34332490aa04ba8d2e5a46b926b4788971af0901
+          test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_standard_tp1_native_fixture.py)" = d185cb2be1be485c25c74b8698594bfbc154776e
           test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/reservation_gateway.py)" = b2d817ff52ae3a6edfc0974f44d640fb4f351572
           test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/decision_reservation_handoff.py)" = 777e34c4dda1d8c3a204e4f034e48d9b17629c3d
           test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/preio_fence.py)" = 14cf06a17075e688011a2189ed381b94905b4c9c
@@ -72,10 +72,10 @@ jobs:
           test "$(git hash-object validation/us_standard_tp1_dedicated_dependencies/us_tp1_native_target.py)" = d56c64a2038116d324b3c06f1ca0132787afc028
           test "$(git hash-object validation/test_us_tp1_prior_daily_0102.py)" = 8e652f71d837e20d45820b24d83098812bb20a5f
           test "$(git hash-object validation/tp1_native_buy_enrollment_probe.py)" = f7af3a5ac8f4fab6d2833edceec230f0406f9d5f
-          test "$(git hash-object validation/tp1_common_target_fixture_registry.py)" = d8651a7a5cf52945623659ee77a69b40ab706327
+          test "$(git hash-object validation/tp1_common_target_fixture_registry.py)" = 05640fdc1dbd51d5911c82bfc8ffb87c46989783
           test "$(git hash-object validation/tp1_common_typed_contract_bridge.py)" = 0a536fa1417e578c509266a7cd6560b5158bf3c2
           cp validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_standard_tp1_native_fixture.py trader/compact_core_v4/us_standard_tp1_native_fixture.py
-          test "$(git hash-object trader/compact_core_v4/us_standard_tp1_native_fixture.py)" = 34332490aa04ba8d2e5a46b926b4788971af0901
+          test "$(git hash-object trader/compact_core_v4/us_standard_tp1_native_fixture.py)" = d185cb2be1be485c25c74b8698594bfbc154776e
           cp validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/reservation_gateway.py trader/compact_core_v4/reservation_gateway.py
           test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = b2d817ff52ae3a6edfc0974f44d640fb4f351572
           cp validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/decision_reservation_handoff.py trader/compact_core_v4/decision_reservation_handoff.py
@@ -92,26 +92,26 @@ jobs:
           test "$(git hash-object trader/compact_core_v4/us_tp1_native_buy_review.py)" = dde4ad7ceabaa29c137a87d2319540a31f3f789b
           cp validation/us_standard_tp1_dedicated_dependencies/us_tp1_native_target.py trader/compact_core_v4/us_tp1_native_target.py
           test "$(git hash-object trader/compact_core_v4/us_tp1_native_target.py)" = d56c64a2038116d324b3c06f1ca0132787afc028
-          test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_standard_tp1_second_fixture.py)" = 5c41c2fccd950d768adcd10a927bad1e1bb5a684
+          test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_standard_tp1_second_fixture.py)" = 3fe07a0713479d898aaa39577acc84c5a6b87f25
           cp validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_standard_tp1_second_fixture.py trader/compact_core_v4/us_standard_tp1_second_fixture.py
-          test "$(git hash-object trader/compact_core_v4/us_standard_tp1_second_fixture.py)" = 5c41c2fccd950d768adcd10a927bad1e1bb5a684
+          test "$(git hash-object trader/compact_core_v4/us_standard_tp1_second_fixture.py)" = 3fe07a0713479d898aaa39577acc84c5a6b87f25
           test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/settlement_inbox.py)" = 532ac898a27058f7d798add183656449490fca28
           cp validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/settlement_inbox.py trader/compact_core_v4/settlement_inbox.py
           test "$(git hash-object trader/compact_core_v4/settlement_inbox.py)" = 532ac898a27058f7d798add183656449490fca28
           test "$(git hash-object validation/test_us_tp1_ordinal2_candidate_0102.py)" = ce3653e3bdebc7f0af911921a5524aea1852684c
           test "$(git hash-object validation/tp1_common_locked_continuation.py)" = 3390fe5cbf713ecdc74db10a5efa967033497c77
           test "$(git hash-object validation/us_tp1_completion_audit.py)" = d850f291c6eca7a2b1444e966f0efa66ef1bf198
-          test "$(git hash-object validation/test_us_tp1_third_cold_prospective_history_0102.py)" = 31cbac2e9d692f591eb3d3d72e2b759e37bd7c33
+          test "$(git hash-object validation/test_us_tp1_third_cold_prospective_history_0102.py)" = 2b5e6440d1e86bf69f9586410453a5df426e32b4
           test "$(git hash-object validation/test_us_tp1_stage_completion_full_0102.py)" = eebdf5f713fa0e9ecf3d071f60efb13d11d4fa04
           test "$(git hash-object validation/us_tp1_original_cancel_recovery.py)" = d5f0d7d640abc44059dcda8e67b95db38994cdd9
           test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/cancel_recovery.py)" = b04c4f69d3697a9e002d187bb66df22ad9d5cf4f
           cp validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/cancel_recovery.py trader/compact_core_v4/cancel_recovery.py
           test "$(git hash-object trader/compact_core_v4/cancel_recovery.py)" = b04c4f69d3697a9e002d187bb66df22ad9d5cf4f
-          test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_standard_tp1_third_fixture.py)" = f40170c5ca1badfc8774fe578ee76a80c27f397b
+          test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_standard_tp1_third_fixture.py)" = 342d67d429c80ec33dc379c99f0b9cca4980c189
           cp validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_standard_tp1_third_fixture.py trader/compact_core_v4/us_standard_tp1_third_fixture.py
-          test "$(git hash-object trader/compact_core_v4/us_standard_tp1_third_fixture.py)" = f40170c5ca1badfc8774fe578ee76a80c27f397b
-          test "$(git hash-object validation/us_tp1_cold_prospective_history_0102.py)" = 998fb638a15ad863f5106fe47c78fdddb70f3fa7
-          test "$(git hash-object validation/us_tp1_prospective_history_0102.py)" = 2208f8048b4cf8b7e59e3cdf74b8e2f6907f98c9
+          test "$(git hash-object trader/compact_core_v4/us_standard_tp1_third_fixture.py)" = 342d67d429c80ec33dc379c99f0b9cca4980c189
+          test "$(git hash-object validation/us_tp1_cold_prospective_history_0102.py)" = 64ee15865a71fc0e2858efa1684294a5c5523209
+          test "$(git hash-object validation/us_tp1_prospective_history_0102.py)" = 3e2c0072c03c4a565925781225a54520afb7f286
           python -m pip install -r requirements.txt
           python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1
           mkdir -p "$RUNNER_TEMP/font"
@@ -149,7 +149,7 @@ jobs:
                   name,user,v,ro,prior=c.fetchone()
                   assert (name,user,ro,prior)==("cc_v4_isolated","postgres","on",None) and v.startswith("16")
           for name,path,blob in (
-              ("trader.compact_core_v4.us_standard_tp1_native_fixture","trader/compact_core_v4/us_standard_tp1_native_fixture.py","34332490aa04ba8d2e5a46b926b4788971af0901"),
+              ("trader.compact_core_v4.us_standard_tp1_native_fixture","trader/compact_core_v4/us_standard_tp1_native_fixture.py","d185cb2be1be485c25c74b8698594bfbc154776e"),
               ("trader.compact_core_v4.reservation_gateway","trader/compact_core_v4/reservation_gateway.py","b2d817ff52ae3a6edfc0974f44d640fb4f351572"),
               ("trader.compact_core_v4.decision_reservation_handoff","trader/compact_core_v4/decision_reservation_handoff.py","777e34c4dda1d8c3a204e4f034e48d9b17629c3d"),
               ("trader.compact_core_v4.preio_fence","trader/compact_core_v4/preio_fence.py","14cf06a17075e688011a2189ed381b94905b4c9c"),
@@ -160,7 +160,7 @@ jobs:
               ("trader.compact_core_v4.us_tp1_native_target","trader/compact_core_v4/us_tp1_native_target.py","d56c64a2038116d324b3c06f1ca0132787afc028"),
               ("test_us_tp1_prior_daily_0102","validation/test_us_tp1_prior_daily_0102.py","8e652f71d837e20d45820b24d83098812bb20a5f"),
               ("tp1_native_buy_enrollment_probe","validation/tp1_native_buy_enrollment_probe.py","f7af3a5ac8f4fab6d2833edceec230f0406f9d5f"),
-              ("tp1_common_target_fixture_registry","validation/tp1_common_target_fixture_registry.py","d8651a7a5cf52945623659ee77a69b40ab706327"),
+              ("tp1_common_target_fixture_registry","validation/tp1_common_target_fixture_registry.py","05640fdc1dbd51d5911c82bfc8ffb87c46989783"),
               ("tp1_common_typed_contract_bridge","validation/tp1_common_typed_contract_bridge.py","0a536fa1417e578c509266a7cd6560b5158bf3c2"),
               ("us_tp1_native_cancel_fixture","validation/us_tp1_native_cancel_fixture.py","fe37d69da8875098feb3cd45f1ab41a6345ff841"),
               ("tp1_common_orderless_continuation","validation/tp1_common_orderless_continuation.py","fe3b50e2c1daf9eb41859af2de0c61838d97efaa"),
@@ -168,10 +168,10 @@ jobs:
               ("trader.us.data_provider","trader/us/data_provider.py","68a1f97e526a5ca9de9231c76bccbc63b2e18eba"),
               ("trader.compact_core_v4.cancel_recovery","trader/compact_core_v4/cancel_recovery.py","b04c4f69d3697a9e002d187bb66df22ad9d5cf4f"),
               ("trader.compact_core_v4.settlement_inbox","trader/compact_core_v4/settlement_inbox.py","532ac898a27058f7d798add183656449490fca28"),
-              ("trader.compact_core_v4.us_standard_tp1_second_fixture","trader/compact_core_v4/us_standard_tp1_second_fixture.py","5c41c2fccd950d768adcd10a927bad1e1bb5a684"),
+              ("trader.compact_core_v4.us_standard_tp1_second_fixture","trader/compact_core_v4/us_standard_tp1_second_fixture.py","3fe07a0713479d898aaa39577acc84c5a6b87f25"),
               ("tp1_common_locked_continuation","validation/tp1_common_locked_continuation.py","3390fe5cbf713ecdc74db10a5efa967033497c77"),
               ("us_tp1_completion_audit","validation/us_tp1_completion_audit.py","d850f291c6eca7a2b1444e966f0efa66ef1bf198"),
-              ("trader.compact_core_v4.us_standard_tp1_third_fixture","trader/compact_core_v4/us_standard_tp1_third_fixture.py","f40170c5ca1badfc8774fe578ee76a80c27f397b"),
+              ("trader.compact_core_v4.us_standard_tp1_third_fixture","trader/compact_core_v4/us_standard_tp1_third_fixture.py","342d67d429c80ec33dc379c99f0b9cca4980c189"),
               ("trader.execution_claims","trader/execution_claims.py","c0f28353f75a197d09d0644d65cb8095f1e8d4a9"),
               ("trader.us.entry_exit_contract","trader/us/entry_exit_contract.py","d84e58e89c664e0176ad42c8dfa7757e8afb7fd7"),
               ("trader.us.market_state_overlay","trader/us/market_state_overlay.py","89ce9b24c99506b95db712e4c04f785a87968694")):
@@ -180,7 +180,7 @@ jobs:
               b=actual.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()==blob
           helper=importlib.import_module("us_tp1_prospective_history_0102")
           actual=Path(helper.__file__).resolve();assert actual==Path(os.environ["SOURCE_ROOT"])/"validation/us_tp1_prospective_history_0102.py"
-          b=actual.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()=="2208f8048b4cf8b7e59e3cdf74b8e2f6907f98c9"
+          b=actual.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()=="3e2c0072c03c4a565925781225a54520afb7f286"
           from test_us_tp1_third_cold_prospective_history_0102 import NativeUSOrdinal2Completion
           case=NativeUSOrdinal2Completion("test_actual_three_terminal_legs_final_remainder_one")
           result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([case]))
