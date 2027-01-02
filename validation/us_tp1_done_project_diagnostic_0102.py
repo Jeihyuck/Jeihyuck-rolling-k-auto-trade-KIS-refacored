@@ -52,14 +52,14 @@ def observe_done_project(fixture,invoke):
             start_ms=(started[0]-record["start"])/1e6,end_ms=(now-record["start"])/1e6,
             cursor_ms=(now-started[0])/1e6,cursor_thread_cpu_ms=(cpu-started[1])/1e6))
 
-    def wrapped(instance,proof,phase,*a,**kw):
+    def wrapped(instance,c,proof,phase,*a,**kw):
         if active:raise AssertionError("unexpected nested _project")
         before_source=dict(fixture._common_source_counts)
         payload_bytes=len(proof.body.encode("utf-8"))
         rec=dict(index=len(traces)+1,phase=phase,payload_bytes=payload_bytes,gc=[],sql=[],gc_open={},sql_open={})
         # Time original body only; observer construction is outside duration.
         rec["start"]=perf_counter_ns();cpu_start=thread_time_ns();active.append(rec)
-        try:return orig(instance,proof,phase,*a,**kw)
+        try:return orig(instance,c,proof,phase,*a,**kw)
         finally:
             end=perf_counter_ns();cpu_end=thread_time_ns()
             assert active.pop() is rec
