@@ -94,7 +94,8 @@ def debt_selects(j,*,account,symbol,client,cycle,event,attempt,action):
         sa.select(j.c.attempt_id).where(*target,j.c.lineage_event==event).limit(1),
     )
 def debt_exists(c,j,**keys):
-    return c.execute(sa.select(sa.exists(sa.union_all(*debt_selects(j,**keys))))).scalar_one()
+    union=sa.union_all(*debt_selects(j,**keys)).subquery()
+    return c.execute(sa.select(sa.select(sa.literal(1)).select_from(union).exists())).scalar_one()
 
 class _JournalLineageFixture:
     """Disposable PG invariant for validation ONLY, not migration/release."""
