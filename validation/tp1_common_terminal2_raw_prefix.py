@@ -33,10 +33,10 @@ def _tables(runtime,registry,source):
     # Every original raw DB source used by terminal_second, typed BUY,
     # retained target, completion and current source; no arbitrary extras.
     return ((g.writer,4),(g.custody,128),(g.binding,128),(g.balance_poll_state,4),
-        (g.actions,8),(g.attempts,8),(cash.reserved,8),(g.reservations,8),
+        (g.actions,8),(g.attempts,8),(cash.cash,4),(cash.reserved,8),(g.reservations,8),
         (g.ack_bindings,8),(g.dispatch_journal,8),(runtime._buy.outcomes,8),
-        (runtime._sell.outcomes,8),(runtime._inbox.events,256),(g.receipts,64),
-        (g.cancel_proofs,8),(applications,16),(evidence,128),(cash.cash_refreshes,8),
+        (runtime._sell.outcomes,8),(runtime._inbox.lanes,32),(runtime._inbox.symbols,256),(runtime._inbox.events,256),(g.receipts,64),
+        (g.cancel_proofs,8),(applications,16),(evidence,128),(cash.cash_refreshes,8),(cash.sell_cash_refreshes,8),
         (registry.native_enrollment,4),(registry.targets,4),(source,16),
         (g.us_standard_tp1_proofs,8),(g.us_standard_tp1_second_proofs,8),(g.us_standard_tp1_third_proofs,0),
         (g.local_no_send,8),(g.tqqq_cancel_proofs,8),(g.tqqq_exit_proofs,8),

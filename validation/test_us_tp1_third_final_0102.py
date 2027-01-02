@@ -1232,7 +1232,7 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
                             t0=perf_counter();baseline=anchor_ctx.read();local_raw_ms=(perf_counter()-t0)*1000
                         finally:sa.event.remove(db,"before_cursor_execute",observe_read)
                         self.assertEqual(RAW_TERMINAL2_FINGERPRINT_ONLY,baseline.status)
-                        self.assertEqual(29,len(baseline.counts));self.assertEqual(32,len(selects))
+                        self.assertEqual(33,len(baseline.counts));self.assertEqual(36,len(selects))
                         self.assertFalse(baseline.order_authorized);self.assertEqual(64,len(baseline.fingerprint))
                         actual=authority3._clean_read(db,sell,symbol,1,snap2)
                         self.assertIsNotNone(actual);self.assertEqual((1,1),tuple(x.filled_qty for x in actual[2]))
@@ -1241,6 +1241,7 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
                         prior_raw=dict(one(db,source_table,dict(attempt=stage2,kind="SECOND_CANCEL_SOURCE")))
                         prior_econ=one(db,applications,dict(client_order_key=sp.client_key))
                         self.assertIsNotNone(prior_econ)
+                        claim_row=one(db,rt._inbox.events,dict(identity=third_claim.identity));self.assertIsNotNone(claim_row)
                         badraw=json.loads(prior_raw["body"]);badraw["query_id"]="raw-prefix-coherent-mutation"
                         badmarker=json.loads(prior_marker["payload"]);badmarker["qty"]=999
                         controls=[
@@ -1259,6 +1260,12 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
                             ("missing_poll",lambda:db.execute(g.balance_poll_state.delete().where(g.balance_poll_state.c.market=="US",
                                 g.balance_poll_state.c.account==sell.account_id))),
                             ("missing_refresh",lambda:db.execute(rt._cash_gate.cash_refreshes.delete())),
+                            ("cash_revision",lambda:db.execute(rt._cash_gate.cash.update().where(rt._cash_gate.cash.c.market=="US",
+                                rt._cash_gate.cash.c.account==sell.account_id).values(revision=rt._cash_gate.cash.c.revision+1))),
+                            ("claim_lane_fairness",lambda:db.execute(rt._inbox.lanes.update().where(rt._inbox.lanes.c.key==claim_row["lane_key"])
+                                .values(last_claimed_symbol="RAW_FIXTURE_MUTATION"))),
+                            ("claim_symbol_roster",lambda:db.execute(rt._inbox.symbols.delete().where(rt._inbox.symbols.c.lane_key==claim_row["lane_key"],
+                                rt._inbox.symbols.c.symbol==symbol))),
                             ("owner_binding",lambda:db.execute(g.binding.update().where(g._where(g.binding,
                                 dict(**physical,epoch=sell.trading_epoch_id))).values(owner="OTHER_FIXTURE"))),
                             ("writer_term",lambda:db.execute(g.writer.update().where(g._where(g.writer,dict(market="US",account=sell.account_id))).values(term=2))),
