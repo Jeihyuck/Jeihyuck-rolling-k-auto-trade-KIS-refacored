@@ -37,7 +37,7 @@ class USNativeReadProjection:
             data=dict(raw["observation"]);data["broker_trade_date"]=date.fromisoformat(data["broker_trade_date"])
             data["execution_price"]=Decimal(data["execution_price"])
             self.keys=_seed(SettlementObservation(**data))
-        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):
+        except (ValueError,TypeError,KeyError,IndexError,AttributeError,ArithmeticError,RuntimeError):
             self.keys=None
         other=t.alias("us_tp1_other_buy_attempt")
         pending=rr.alias("us_tp1_pending_buy_receipt")
@@ -67,8 +67,10 @@ class USNativeReadProjection:
             .outerjoin(evidence,evidence.c.evidence_id==self.keys[1] if self.keys is not None else sa.false()))
         tables=(en,out,ev,r,a,t,rr,k,j,refresh,applications,evidence)
         flags=(other_exists,pending_exists,cancel_exists,peer_exists)
-        row=c.execute(sa.select(*tables,*flags).select_from(source)
-            .where(g._where(en,enrollment_key)).limit(2)).mappings().one_or_none()
+        rows=self._rows(c,sa.select(*tables,*flags).select_from(source)
+            .where(g._where(en,enrollment_key)).limit(2))
+        self.cardinality_valid=len(rows)<=1
+        row=rows[0] if len(rows)==1 else None
         self.other_attempt,self.pending,self.cancelled,self.alias_conflict=(True,True,True,True) if row is None else tuple(row[f] for f in flags)
         if not all(type(v) is bool for v in (self.other_attempt,self.pending,self.cancelled,self.alias_conflict)):
             raise ValueError("exact projected presence flags")
@@ -76,13 +78,15 @@ class USNativeReadProjection:
             self.rows[table]=None if row is None or any(row[col] is None for col in table.primary_key.columns) else {
                 col.name:row[col] for col in table.columns}
         self.fingerprint=digest(_primitive(dict(keys=self.keys,rows={table.name:self.rows[table] for table in tables},
-            flags=(self.other_attempt,self.pending,self.cancelled,self.alias_conflict))))
+            flags=(self.other_attempt,self.pending,self.cancelled,self.alias_conflict),cardinality_valid=self.cardinality_valid)))
+    @staticmethod
+    def _rows(c,query):return c.execute(query).mappings().all()
     def matches(self,c,*,runtime,enrollment_table,enrollment_key,identity,symbol,receipt_digest):
-        return (self.c is c and self.runtime is runtime and self.enrollment_table is enrollment_table
+        return (self.cardinality_valid and self.c is c and self.runtime is runtime and self.enrollment_table is enrollment_table
             and self.enrollment_key==enrollment_key and self.identity==identity and self.symbol==symbol
             and self.receipt_digest==receipt_digest and c.in_transaction())
     def one(self,table,where):
-        if table not in self.rows:raise ValueError("unexpected projected lookup")
+        if not self.cardinality_valid or table not in self.rows:raise ValueError("unexpected projected lookup")
         row=self.rows[table]
         if row is None or any(row[k]!=v for k,v in where.items()):return None
         return row

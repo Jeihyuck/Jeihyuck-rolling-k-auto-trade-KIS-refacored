@@ -828,6 +828,7 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                 ("missing_ack",bad,lambda:delete(acktable,dict(attempt_id=aid))),
                 ("missing_journal",bad,lambda:delete(g.dispatch_journal,dict(attempt_id=aid))),
                 ("missing_receipt",bad,lambda:delete(g.receipts,dict(digest=reg.original_receipt_digest))),
+                ("malformed_receipt_seed",bad,lambda:update(g.receipts,dict(digest=reg.original_receipt_digest),body={"observation":[]})),
                 ("missing_application",bad,lambda:delete(applications,dict(settlement_key=ek))),
                 ("missing_evidence",bad,lambda:delete(settlement_evidence,dict(evidence_id=eid))),
                 ("missing_cash_refresh",bad,lambda:delete(rt._cash_gate.cash_refreshes,dict(attempt_id=aid))),
@@ -847,6 +848,20 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                     self.assertEqual((status,left),(right.status,right),label)
                     self.assertFalse(right.order_authorized);sp.rollback()
                 self.assertEqual(expected_buy,native_read());self.assertEqual(expected_buy,native_read(True));labels.append(label)
+            # Exact original BUY outcome has unique attempt_id; physical
+            # duplicate fanout is impossible under its actual constraints.
+            # Also prove projected reader rejects any future duplicate rows.
+            with db.begin_nested() as sp:
+                with self.assertRaises(sa.exc.IntegrityError):
+                    copyrow(outcome,dict(attempt_id=aid),identity="f"*64)
+                sp.rollback()
+            raw_rows=USNativeReadProjection._rows
+            def duplicate_result(c,q):
+                rows=raw_rows(c,q)
+                self.assertEqual(1,len(rows));return list(rows)+list(rows)
+            with patch.object(USNativeReadProjection,"_rows",side_effect=duplicate_result):
+                self.assertEqual(bad,native_read(True).status)
+            self.assertEqual(expected_buy,native_read());self.assertEqual(expected_buy,native_read(True))
             # Untrusted receipt-key seed drift: perturb only its first use.
             native_seed=source_module._seed;seed_calls=[0]
             def altered_seed(obs0):
@@ -899,7 +914,7 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
             exact_result=read_locked_continuation(db,**old_kw)
             self.assertEqual(exact_result,read_locked_continuation(db,**new_kw))
             print("COMMON_US_TYPED_SINGLE_SNAPSHOT_PARITY",dict(load=n,controls=labels,restored=len(labels),seed_drift=True,
-                after_market_callback_mutation_denied=True,old_split_wrong_audit=True,new_same_snapshot_denied=True,
+                duplicate_physical_outcome_constraint_and_projected_fanout_denied=True,after_market_callback_mutation_denied=True,old_split_wrong_audit=True,new_same_snapshot_denied=True,
                 no_authority=True,original_callbacks_preserved=True),flush=True)
             from tp1_locked_projection_benchmark_0102 import compare_exact_locked_reads
             summary=compare_exact_locked_reads(db,lambda:read_locked_continuation(db,**old_kw),
