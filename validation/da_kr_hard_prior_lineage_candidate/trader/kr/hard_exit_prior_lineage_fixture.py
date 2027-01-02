@@ -71,7 +71,13 @@ def inspect_prior(mode,runtime,proof,identity,conn):
         order=conn.execute(sa.select(o).where(_idcol(o.c.order_id,body["order_id"])).with_for_update(nowait=True)).mappings().one_or_none()
         require(order is not None,"ORDER_MISSING")
         req=order["request_json"];ack=order["response_json"]
-        require(type(req) is dict and type(ack) is dict and _digest(req)==body["request_sha"]
+        require(type(req) is dict and type(ack) is dict,"ORDER_REQUEST_SHAPE")
+        # Exact original current reconciliation appends these two documented
+        # observation keys; never ignore unverified arbitrary fields or legacy.
+        obs_keys={"_reconcile_observation","_reconcile_observation_history"}
+        require("_reconcile_observation_legacy" not in req and obs_keys.issubset(req),"ORDER_OBSERVATION_SHAPE")
+        base_req={k:v for k,v in req.items() if k not in obs_keys}
+        require(_digest(base_req)==body["request_sha"]
             and order["client_order_key"]==root["client_key"] and order["env"]=="practice" and order["code"]==mode.code
             and order["strategy"]=="pb1_pullback_close" and order["sid"]==1 and order["mode"]==1 and order["side"]=="SELL"
             and order["market"]=="J" and order["ord_type"]=="MARKET" and str(order["run_id"])==body["run_id"]
@@ -87,7 +93,8 @@ def inspect_prior(mode,runtime,proof,identity,conn):
         # root in this single-original-SELL selected diagnostic denies.
         other_orders=conn.execute(sa.select(o.c.order_id).where(o.c.env=="practice",sa.or_(
             o.c.client_order_key==root["client_key"],sa.and_(o.c.side=="SELL",_idcol(o.c.position_cycle_id,mode.cycle),_idcol(o.c.trading_epoch_id,mode.epoch)),
-            sa.and_(sa.or_(o.c.kis_odno==odno,o.c.broker_order_id==odno),_idcol(o.c.trading_epoch_id,mode.epoch))))).scalars().all()
+            sa.and_(sa.or_(sa.func.ltrim(sa.func.trim(o.c.kis_odno),"0")==odno.lstrip("0"),
+                sa.func.ltrim(sa.func.trim(o.c.broker_order_id),"0")==odno.lstrip("0")),_idcol(o.c.trading_epoch_id,mode.epoch))))).scalars().all()
         require(len(other_orders)==1 and str(other_orders[0])==str(order["order_id"]),"ORDER_INVENTORY")
         position=conn.execute(sa.select(p).where(_idcol(p.c.position_id,body["position_id"]),p.c.env=="practice",
             p.c.strategy=="pb1_pullback_close",p.c.sid==1,p.c.mode==1,p.c.market=="J",p.c.code==mode.code,_idcol(p.c.position_cycle_id,mode.cycle),
@@ -109,6 +116,18 @@ def inspect_prior(mode,runtime,proof,identity,conn):
             and native.get("ord_stat_cd")=="FILLED" and native.get("ord_qty")==str(physical)
             and native.get("pdno")==mode.code and native.get("sll_buy_dvsn_cd")=="01" and native.get("odno")==odno
             and native.get("ord_dt")==day,"NATIVE_IDENTITY")
+        history=req["_reconcile_observation_history"];latest=req["_reconcile_observation"]
+        require(type(history) is list and len(history)==1 and type(history[0]) is dict and type(latest) is dict,"ORDER_OBSERVATION_HISTORY")
+        for obs in (history[0],latest):
+            require(set(obs)==set(base_req)|{"kis_row"} and {k:v for k,v in obs.items() if k!="kis_row"}==base_req and type(obs["kis_row"]) is dict,"ORDER_OBSERVATION_BASE")
+        require(latest["kis_row"]==native,"ORDER_OBSERVATION_LATEST")
+        old_raw=history[0]["kis_row"]
+        require(all(old_raw.get(k)==native.get(k) for k in ("pdno","sll_buy_dvsn_cd","odno","ord_dt","ord_tmd","ord_qty","market","cncl_yn"))
+            and old_raw.get("ord_stat_cd")=="PARTIAL_FILLED","ORDER_OBSERVATION_PRIOR_SCOPE")
+        for observed in (old_raw,native):
+            require(all(k not in observed or observed[k]==v for k,v in (("ODNO",odno),("ordno",odno),("code",mode.code),("stck_shrn_iscd",mode.code))),"ORDER_OBSERVATION_ALIAS")
+        old_pair=exact_pair(old_raw,physical);new_pair=exact_pair(native,physical)
+        require(old_pair is not None and new_pair is not None and 0<old_pair[0]<new_pair[0]==physical and 0<old_pair[1]<new_pair[1],"ORDER_OBSERVATION_MONOTONE")
         for key in ("pdno","sll_buy_dvsn_cd","odno","ord_dt","ord_tmd","ord_qty","tot_ccld_qty","tot_ccld_amt","avg_prvs","cncl_yn","ord_stat_cd"):
             require(ack.get(key)==native.get(key),"RAW_ACK_DISAGREE")
         for key,expected_value in (("ODNO",odno),("ordno",odno),("code",mode.code),("stck_shrn_iscd",mode.code)):
@@ -121,6 +140,8 @@ def inspect_prior(mode,runtime,proof,identity,conn):
         pair=exact_pair(native,physical)
         require(pair is not None and pair[0]==physical,"NATIVE_AMOUNT")
         amount=pair[1]
+        old_native=_verified_kr_cumulative_sell_evidence(old_raw,source_order=dict(order),side="SELL",trade_date=when.astimezone(KST).date(),kis_odno=odno,env="practice")
+        require(old_native is not None and old_native["qty"]==old_pair[0] and old_native["evidence_id"]==expected and exact_decimal(old_native["notional"])==old_pair[1],"ORDER_OBSERVATION_NATIVE_PRIOR")
         prior_native=_verified_kr_cumulative_sell_evidence(native,source_order=dict(order),side="SELL",
             trade_date=when.astimezone(KST).date(),kis_odno=odno,env="practice")
         require(prior_native is not None and prior_native["qty"]==physical and prior_native["evidence_id"]==expected

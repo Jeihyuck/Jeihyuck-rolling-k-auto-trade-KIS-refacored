@@ -150,6 +150,10 @@ def test_actual_prior_native_lineage(monkeypatch,tmp_path):
             sid=1,mode=1,code=code,market="J",qty=10,avg_price=100.)
         assert row is not None and int(row["qty"])==10
     class HostClockNativeFixtureBook(NativeFixtureBook):
+        def __init__(self,*a,**k):
+            super().__init__(*a,**k);self.native_observations=[]
+        def set_fill(self,order,cum):
+            super().set_fill(order,cum);self.native_observations.append(deepcopy(self.rows[order["odno"]]))
         def sell_stock_market(self,code,qty):
             assert type(qty) is int and qty>0 and self.run_id is not None
             odno=f"{700+len(self.orders)+1:010d}"
@@ -280,6 +284,9 @@ def test_actual_prior_native_lineage(monkeypatch,tmp_path):
                 assert (witness.target,witness.fulfilled,witness.remaining,Decimal(witness.native_amount))==(10,3,7,Decimal(282))
                 s=schema_for_engine(db);o=s.orders;f=s.fills;p=s.positions;a=s.execution_claims;t=s.execution_attempts
                 original_order=dict(c.execute(sa.select(o).where(o.c.code==TARGET,o.c.side=="SELL")).mappings().one())
+                expected_native=book.native_observations[:2]
+                req_check=original_order["request_json"]
+                assert [req_check["_reconcile_observation_history"][0]["kis_row"],req_check["_reconcile_observation"]["kis_row"]]==expected_native
                 original_fill=dict(c.execute(sa.select(f).where(f.c.order_id==original_order["order_id"])).mappings().one())
                 original_pos=dict(c.execute(sa.select(p).where(p.c.code==TARGET)).mappings().one())
                 # Exact disposable local negative controls; each is inside a
@@ -307,6 +314,10 @@ def test_actual_prior_native_lineage(monkeypatch,tmp_path):
                 trial("ack_odno",sa.update(o).where(o.c.order_id==original_order["order_id"]).values(response_json=ack))
                 req=deepcopy(original_order["request_json"]);req["pre_order_holding_qty"]=11
                 trial("original_request",sa.update(o).where(o.c.order_id==original_order["order_id"]).values(request_json=req))
+                req=deepcopy(original_order["request_json"]);req["_reconcile_observation_history"][0]["kis_row"]["tot_ccld_amt"]="999"
+                trial("history_amount",sa.update(o).where(o.c.order_id==original_order["order_id"]).values(request_json=req))
+                req=deepcopy(original_order["request_json"]);req["_reconcile_observation_history"].append(deepcopy(req["_reconcile_observation_history"][0]))
+                trial("history_duplicate",sa.update(o).where(o.c.order_id==original_order["order_id"]).values(request_json=req))
                 trial("holding",sa.update(p).where(p.c.position_id==original_pos["position_id"]).values(qty=8))
                 trial("attempt_auth",sa.update(t).where(t.c.attempt_id==first_claim.attempt_id).values(authoritative=False))
                 trial("target",sa.update(a).where(a.c.action_key==first_identity.action_key).values(target_qty=11))
@@ -314,6 +325,8 @@ def test_actual_prior_native_lineage(monkeypatch,tmp_path):
                 d=dict(original_order);d.update(order_id=uuid4(),client_order_key="fixture-foreign-intent-"+str(uuid4()),kis_odno=None,
                     broker_order_id=None,submitted_at=None,acked_at=None,status="CREATED")
                 trial("other_order",sa.insert(o).values(**d))
+                alias=dict(d);alias.update(order_id=uuid4(),client_order_key="fixture-foreign-alias-"+str(uuid4()),code="223459",side="BUY",broker_order_id=str(int(original_order["broker_order_id"])))
+                trial("numeric_broker_alias",sa.insert(o).values(**alias))
                 lineage_results.append(dict(window=window,baseline="VERIFIED_READ_ONLY",native_amount=witness.native_amount,tamper=faults))
         e.kis.invalidate_balance_cache(reason="fixture-prior-proof-source-loss")
         with db.begin() as c:

@@ -135,7 +135,7 @@ class SelectedInitial:
         selected=conn.execute(sa.select(o).where(o.c.env=="practice",o.c.client_order_key==client).with_for_update(nowait=True)).mappings().one_or_none()
         if selected is None:return None
         req=selected["request_json"]
-        if type(req) is not dict:return None
+        if type(req) is not dict or any(k in req for k in ("_reconcile_observation","_reconcile_observation_history","_reconcile_observation_legacy")):return None
         if (str(selected["position_cycle_id"])!=self.cycle or str(selected["portfolio_epoch_id"])!=self.portfolio
             or str(selected["trading_epoch_id"])!=self.epoch or str(selected["run_id"])!=inv.run_id
             or selected["strategy"]!="pb1_pullback_close" or selected["code"]!=self.code or selected["market"]!="J"
