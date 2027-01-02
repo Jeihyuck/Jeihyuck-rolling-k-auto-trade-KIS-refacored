@@ -264,7 +264,9 @@ def test_actual_selected_second_native_physical_adverse(monkeypatch,tmp_path):
                     assert kis_shared_http_budget.penalize(environment="practice",appkey=kw.APP_KEY,seconds=12)
                     # Exact actual local lease, never guessed or reset.
                     pp=kis_shared_http_budget._path("practice",kw.APP_KEY)
+                    import fcntl
                     with kis_shared_http_budget._locked_file(pp) as fl:
+                        fcntl.flock(fl.fileno(),fcntl.LOCK_SH|fcntl.LOCK_NB)
                         state=kis_shared_http_budget._read(fl,time.monotonic(),kis_shared_http_budget._rate())
                     quota_horizon.append(state["cooldown_until"])
                     fault_marks.append("actual_local_shared_cooldown")
@@ -381,8 +383,15 @@ def test_actual_selected_second_native_physical_adverse(monkeypatch,tmp_path):
                 elif fault=="no_trade":
                     monkeypatch.setenv("NO_TRADE","1")
                 elif fault=="closed":
-                    assert host_gate.allow_live_gate is False
-                    old_market=market_clock[0];market_clock[0]=datetime.now(KST)
+                    old_market=market_clock[0]
+                    actual_gate=orig_live(reason="isolated-actual-native-closed-control")
+                    if not actual_gate.allow_live_gate:
+                        market_clock[0]=actual_gate.now_kst
+                        fault_marks.append(("actual_host_closed",actual_gate.reason))
+                    else:
+                        market_clock[0]=datetime(2027,1,2,13,0,tzinfo=KST)
+                        assert not orig_live(now_kst=market_clock[0],reason="isolated-explicit-closed-fixture").allow_live_gate
+                        fault_marks.append(("explicit_synthetic_closed",market_clock[0].isoformat()))
                 try:return native_send(symbol,qty)
                 finally:
                     if fault=="no_trade":monkeypatch.setenv("NO_TRADE","0")
@@ -461,6 +470,15 @@ def test_actual_selected_second_native_physical_adverse(monkeypatch,tmp_path):
         with db.connect() as c:
             return ([dict(z) for z in c.execute(sa.select(ack_receipts)).mappings()],
                 [dict(z) for z in c.execute(sa.select(physical_receipts)).mappings()])
+    def target_invariant():
+        with db.connect() as c:
+            tables=(sc.orders,sc.fills,sc.positions,sc.execution_claims,sc.execution_attempts,roots,arms,legs,leg_arms,receipts,ack_receipts,physical_receipts)
+            filters=(sc.orders.c.code==TARGET,sc.fills.c.code==TARGET,sc.positions.c.code==TARGET,
+                sc.execution_claims.c.lifecycle_id==cycle,sc.execution_attempts.c.action_key==first_identity.action_key,
+                roots.c.action_key==first_identity.action_key,arms.c.action_key==first_identity.action_key,
+                legs.c.action_key==first_identity.action_key,leg_arms.c.action_key==first_identity.action_key,
+                receipts.c.scope==selected.scope_sha,ack_receipts.c.scope==selected.scope_sha,physical_receipts.c.scope==selected.scope_sha)
+            return [sorted(json.dumps(dict(z),sort_keys=True,default=str) for z in c.execute(sa.select(t).where(f)).mappings()) for t,f in zip(tables,filters)]
     ack_rows,raw_physical=receipt_inventory()
     pre=claim(db,cycle)
     if positive:
@@ -482,24 +500,30 @@ def test_actual_selected_second_native_physical_adverse(monkeypatch,tmp_path):
                 with selected.physical_invocation(e,test_permit):pytest.fail("reentry context unexpectedly granted")
         if fault=="clamp":assert ("original_hash_body_qty","3") in fault_marks
         if fault=="timeout":
+            late_before=target_invariant()
+            old_native=receipt_projection()
             book.set_fill(book.orders[-1],7)
+            expected_late=deepcopy(book.rows[book.orders[-1]["odno"]])
             ctx=RunContext(run_id=book.orders[-1]["run_id"],env="practice",strategy="pb1_pullback_close",started_at=now,dry_run=True)
             try:
                 with selected.native_invocation(book):out=reconcile_today(engine=db,kis=book,ctx=ctx,trade_date=now.date())
             except Exception as ex:out={"error":type(ex).__name__}
             fault_marks.append(("late_native_retained",str(out.get("error") or out.get("degraded") or out.get("ok"))))
             assert actual_economics(db,TARGET)[0]==3 and actual_position(db,TARGET)["qty"]==7
-            assert any(z["status"]=="PENDING" for z in receipt_projection())
+            late_after=target_invariant()
+            new_native=receipt_projection()
+            from trader.kr.hard_exit_residual_fixture import _raw_digest
+            added=[z for z in new_native if z not in old_native]
+            print("DA_PHYSICAL_TIMEOUT_LATE_EXACT "+json.dumps(dict(changed_tables=[i for i,(a,b) in enumerate(zip(late_before,late_after)) if a!=b],
+                old_count=len(old_native),new_count=len(new_native),added_status=[z["status"] for z in added],result=fault_marks[-1],
+                action=claim(db,cycle)),sort_keys=True,default=str))
+            assert late_before[:9]+late_before[10:]==late_after[:9]+late_after[10:]
+            assert len(new_native)==len(old_native)+1 and all(z in new_native for z in old_native) and len(added)==1
+            row=added[0]
+            assert row["status"]=="PENDING" and row["digest"]==_raw_digest(selected.scope_sha,expected_late)
+            assert json.loads(row["raw_body"])==expected_late and expected_late["odno"]==book.orders[-1]["odno"] and expected_late["tot_ccld_qty"]=="7"
+            assert all(row[k] is None for k in ("order_id","attempt_id","cumulative","amount"))
     RunsRepo(db).finish_run(e.run_id,"FINISHED")
-    def target_invariant():
-        with db.connect() as c:
-            tables=(sc.orders,sc.fills,sc.positions,sc.execution_claims,sc.execution_attempts,roots,arms,legs,leg_arms,receipts,ack_receipts,physical_receipts)
-            filters=(sc.orders.c.code==TARGET,sc.fills.c.code==TARGET,sc.positions.c.code==TARGET,
-                sc.execution_claims.c.lifecycle_id==cycle,sc.execution_attempts.c.action_key==first_identity.action_key,
-                roots.c.action_key==first_identity.action_key,arms.c.action_key==first_identity.action_key,
-                legs.c.action_key==first_identity.action_key,leg_arms.c.action_key==first_identity.action_key,
-                receipts.c.scope==selected.scope_sha,ack_receipts.c.scope==selected.scope_sha,physical_receipts.c.scope==selected.scope_sha)
-            return [sorted(json.dumps(dict(z),sort_keys=True,default=str) for z in c.execute(sa.select(t).where(f)).mappings()) for t,f in zip(tables,filters)]
     invariant=target_invariant()
     if fault=="quota_denied":
         assert len(quota_horizon)==1 and any(not z[2] and z[3]=="DEADLINE" for z in shared),shared
