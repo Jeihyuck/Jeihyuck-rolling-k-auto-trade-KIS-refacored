@@ -1,0 +1,71 @@
+name: Validation only US TP1 prior completed native daily source
+on:
+  push:
+    branches: ["validation-cc-v4-us-tp1-prior-daily-0102"]
+permissions:
+  contents: read
+jobs:
+  native-source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact baseline and independent prior-source artifacts only
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 2fbb0eeffac8d925e4df7758e273eadd94fe5f08
+          git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests migrations scripts
+          test "$(git hash-object trader/us/execution/kis_us_client.py)" = 2f96a8af1f41f228f1e3f24e3e05b5105ab4b438
+          test "$(git hash-object trader/us/data_provider.py)" = 68a1f97e526a5ca9de9231c76bccbc63b2e18eba
+          test "$(git hash-object trader/us/market_calendar.py)" = 74e821503e22284b5533836be752ce1b910a2898
+          test "$(git hash-object trader/us/pb1/v3_atr_readonly_cache.py)" = 321c84f4c08838bff9a033c5f1c268d8db357163
+          test "$(git hash-object validation/us_tp1_prior_daily_candidate/trader/compact_core_v4/us_tp1_prior_daily.py)" = 03e78f47595868ac3c5eda66ec5681275760ed75
+          test "$(git hash-object validation/test_us_tp1_prior_daily_0102.py)" = 9b346895cd5b478261def7a2cb6bd9e10cc6bedb
+          git show 44135a1f6b94b041e1ea0bf63ee957c8ad1d4798:validation/us_tp1_policy_review_candidate/trader/compact_core_v4/us_tp1_policy_review.py > trader/compact_core_v4/us_tp1_policy_review.py
+          test "$(git hash-object trader/compact_core_v4/us_tp1_policy_review.py)" = 2740dea1517cc47008c33ffecca5e148fa0fc74e
+          cp validation/us_tp1_prior_daily_candidate/trader/compact_core_v4/us_tp1_prior_daily.py trader/compact_core_v4/us_tp1_prior_daily.py
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1
+          mkdir -p "$RUNNER_TEMP/font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: Actual original native daily GET fake callback, retained raw proof and policy read
+        run: |
+          set -euo pipefail
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" PYTHONPATH="$PWD:$PWD/validation" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice STRATEGY_ENV=practice KIS_HTTP_BLOCK=1 PYTHON_DOTENV_DISABLED=1 CC_V4_TP1_LOAD="${{ matrix.load }}" CANO=00000000 ACNT_PRDT_CD=01 SOURCE_ROOT="$PWD" python - <<'PY' | tee "$RUNNER_TEMP/prior_daily.log"
+          import os,sys,unittest,hashlib,requests
+          from pathlib import Path
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:
+                  raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          requests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError("no real HTTP"))
+          from trader.compact_core_v4 import us_tp1_prior_daily,us_tp1_policy_review
+          from trader.us.execution import kis_us_client
+          from trader.us import data_provider,market_calendar
+          for mod,path,blob in (
+              (us_tp1_prior_daily,"trader/compact_core_v4/us_tp1_prior_daily.py","03e78f47595868ac3c5eda66ec5681275760ed75"),
+              (us_tp1_policy_review,"trader/compact_core_v4/us_tp1_policy_review.py","2740dea1517cc47008c33ffecca5e148fa0fc74e"),
+              (kis_us_client,"trader/us/execution/kis_us_client.py","2f96a8af1f41f228f1e3f24e3e05b5105ab4b438"),
+              (data_provider,"trader/us/data_provider.py","68a1f97e526a5ca9de9231c76bccbc63b2e18eba"),
+              (market_calendar,"trader/us/market_calendar.py","74e821503e22284b5533836be752ce1b910a2898")):
+              actual=Path(mod.__file__).resolve();assert actual==Path(os.environ["SOURCE_ROOT"])/path
+              b=actual.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()==blob
+          from test_us_tp1_prior_daily_0102 import PriorDailyNative
+          result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(PriorDailyNative))
+          assert result.testsRun==4 and not result.skipped and result.wasSuccessful()
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: prior-native-us-${{ matrix.load }}
+          path: ${{ runner.temp }}/prior_daily.log
