@@ -348,7 +348,7 @@ class SelectedResidual(SelectedInitial):
             body=dict(kind="VALIDATION_SECOND_ONLY",scope=self.scope_sha,root_sha=root["body_sha"],first_order=first_body["order_id"],
                 action=plan.identity.action_key,ordinal=2,client=plan.client,order_id=str(oid),attempt=attempt,
                 prior_sha=stable,prior_read_sha=prior.proof_sha,source=asdict(plan.proof),request_sha=_digest(request),
-                target=10,physical=7,nonce=plan.nonce)
+                target=10,physical=7,run_id=str(runtime.run_id),price=plan.price,nonce=plan.nonce)
             inv=_Second(self,plan,c,c.get_transaction(),attempt,str(oid),_canonical(body),stable,root["body_sha"])
             ctx=_SECOND.set(inv)
             try:
@@ -371,8 +371,8 @@ class SelectedResidual(SelectedInitial):
         s=schema_for_engine(self.engine)
         row=rowone(conn,sa.select(s.orders).where(idcol(s.orders.c.order_id,inv.order_id)),"SECOND_INTENT_MISSING")
         body=json.loads(inv.body)
-        need(row["client_order_key"]==client and row["status"]=="CREATED" and row["qty"]==7
-            and _digest(row["request_json"])==body["request_sha"],"SECOND_INTENT_CHANGED")
+        self._second_order_exact(row,body)
+        need(row["client_order_key"]==client and row["status"]=="CREATED" and row["qty"]==7,"SECOND_INTENT_CHANGED")
         inv.consumed=True
         return _PreparedSecond(inv)
 
@@ -407,13 +407,54 @@ class SelectedResidual(SelectedInitial):
         if plan is not None:need(row["client_key"]==plan.client and body["source"]==json.loads(_canonical(asdict(plan.proof))),"SECOND_SOURCE_BODY")
         return row,body
 
+    def _second_order_exact(self,row,body,observations=False):
+        req=row["request_json"]
+        need(type(req) is dict and "_reconcile_observation_legacy" not in req,"SECOND_REQUEST_SHAPE")
+        base={k:v for k,v in req.items() if k not in {"_reconcile_observation","_reconcile_observation_history"}} if observations else req
+        need(str(row["order_id"])==body["order_id"] and row["client_order_key"]==body["client"]
+            and row["env"]=="practice" and row["strategy"]=="pb1_pullback_close" and row["sid"]==1 and row["mode"]==1
+            and row["code"]==self.code and row["market"]=="J" and row["side"]=="SELL" and row["stage"]=="FULL_EXIT"
+            and row["ord_type"]=="MARKET" and row["qty"]==7 and float(row["limit_price"])==body["price"]
+            and str(row["run_id"])==body["run_id"] and str(row["trading_epoch_id"])==self.epoch
+            and str(row["portfolio_epoch_id"])==self.portfolio and str(row["position_cycle_id"])==self.cycle
+            and _digest(base)==body["request_sha"],"SECOND_ORIGINAL_ORDER_SCOPE")
+
+    def _second_inventory(self,c,identity,leg,body,*,before_send=False):
+        s=schema_for_engine(self.engine);o=s.orders;f=s.fills;a=s.execution_claims;t=s.execution_attempts
+        root,first_body,_=self._root(c,identity.action_key)
+        first=rowone(c,sa.select(o).where(idcol(o.c.order_id,first_body["order_id"])),"FIRST_INVENTORY")
+        own=rowone(c,sa.select(o).where(idcol(o.c.order_id,leg["order_id"])),"SECOND_INVENTORY")
+        self._second_order_exact(own,body,observations=not before_send)
+        broker_aliases=[str(x).strip().lstrip("0") for x in (first["kis_odno"],first["broker_order_id"],own["kis_odno"],own["broker_order_id"]) if x]
+        need(all(x.isascii() and x.isdigit() for x in broker_aliases),"SECOND_BROKER_ALIAS")
+        order_ids=c.execute(sa.select(o.c.order_id).where(o.c.env=="practice",sa.or_(
+            o.c.client_order_key.in_((root["client_key"],leg["client_key"])),
+            sa.and_(o.c.side=="SELL",idcol(o.c.position_cycle_id,self.cycle),idcol(o.c.trading_epoch_id,self.epoch)),
+            sa.and_(idcol(o.c.trading_epoch_id,self.epoch),sa.or_(
+                sa.func.ltrim(sa.func.trim(o.c.kis_odno),"0").in_(broker_aliases),
+                sa.func.ltrim(sa.func.trim(o.c.broker_order_id),"0").in_(broker_aliases)))))).scalars().all()
+        need(sorted(str(x) for x in order_ids)==sorted((first_body["order_id"],leg["order_id"])),"SECOND_ORDER_INVENTORY")
+        fills=c.execute(sa.select(f.c.order_id).where(sa.or_(
+            idcol(f.c.order_id,first_body["order_id"]),idcol(f.c.order_id,leg["order_id"]),
+            sa.and_(f.c.env=="practice",f.c.side=="SELL",idcol(f.c.position_cycle_id,self.cycle),idcol(f.c.trading_epoch_id,self.epoch))))).scalars().all()
+        fill_ids=[str(x) for x in fills]
+        need(fill_ids.count(first_body["order_id"])==1 and fill_ids.count(leg["order_id"])<=(0 if before_send else 1)
+            and set(fill_ids).issubset({first_body["order_id"],leg["order_id"]}),"SECOND_FILL_INVENTORY")
+        action_keys=c.execute(sa.select(a.c.action_key).where(a.c.env=="practice",a.c.account_id==self.scope[1],
+            a.c.market=="KR",a.c.trading_epoch_id==self.epoch,a.c.lifecycle_id==self.cycle)).scalars().all()
+        need(action_keys==[identity.action_key],"SECOND_ACTION_INVENTORY")
+        attempt_ids=c.execute(sa.select(t.c.attempt_id).where(sa.or_(t.c.action_key==identity.action_key,
+            t.c.client_order_key.in_((root["client_key"],leg["client_key"]))))).scalars().all()
+        need(sorted(attempt_ids)==sorted((root["attempt_id"],leg["attempt_id"])),"SECOND_ATTEMPT_INVENTORY")
+        return own
+
     def _own_pending_matrix(self,c,plan,claim,order_id,unresolved=False):
         s=schema_for_engine(self.engine);leg,body=self._leg(c,plan)
         need(leg["attempt_id"]==claim.attempt_id and leg["order_id"]==str(order_id),"SECOND_CLAIM_BIND")
         stable,root,_,pos=self._stable_first(c,plan.identity)
         need(stable==leg["prior_sha"] and root["body_sha"]==leg["root_sha"] and pos["qty"]==7 and pos["status"]=="OPEN","SECOND_PRIOR_AT_ARM")
         self._no_pending(c)
-        o=rowone(c,sa.select(s.orders).where(idcol(s.orders.c.order_id,order_id)),"SECOND_OWN_ORDER")
+        o=self._second_inventory(c,plan.identity,leg,body,before_send=True)
         need(o["status"]=="CREATED" and o["qty"]==7 and o["client_order_key"]==plan.client
             and all(o[k] is None for k in ("kis_odno","broker_order_id","submitted_at","acked_at"))
             and _digest(o["request_json"])==body["request_sha"],"SECOND_OWN_CREATED")
@@ -491,8 +532,15 @@ class SelectedResidual(SelectedInitial):
         if ref.client==root["client_key"]:
             ordinal=1;attempt=root["attempt_id"];physical=3
             need(ref.order_id==body["order_id"],"NATIVE_FIRST_BIND")
+            existing_leg=c.execute(sa.select(legs.c.action_key).where(legs.c.action_key==identity.action_key)).scalar_one_or_none()
+            if existing_leg is not None:
+                future,future_body=self._leg(c,key=identity.action_key)
+                self._second_inventory(c,identity,future,future_body,before_send=False)
+                stable,_,_,_=self._stable_first(c,identity)
+                need(stable==future["prior_sha"],"FIRST_PRIOR_REPLAY_CHANGED")
         else:
             leg,legbody=self._leg(c,key=identity.action_key)
+            self._second_inventory(c,identity,leg,legbody,before_send=False)
             ordinal=2;attempt=leg["attempt_id"];physical=7
             need(ref.client==leg["client_key"] and ref.order_id==leg["order_id"],"NATIVE_SECOND_BIND")
             arm=rowone(c,sa.select(leg_arms).where(leg_arms.c.action_key==identity.action_key),"NATIVE_SECOND_ARM")
@@ -558,8 +606,9 @@ class SelectedResidual(SelectedInitial):
                 receipts.c.status=="PENDING",receipts.c.order_id.is_(None),receipts.c.attempt_id.is_(None)).values(
                 status="APPLIED",order_id=ref.order_id,attempt_id=write.attempt,cumulative=ref.qty,amount=ref.amount))
             need(result.rowcount==1,"NATIVE_RECEIPT_CAS")
-        if write.ordinal==2:
-            leg,_=self._leg(c,key=identity.action_key)
+        if write.ordinal==2 or c.execute(sa.select(legs.c.action_key).where(legs.c.action_key==identity.action_key)).scalar_one_or_none() is not None:
+            leg,legbody=self._leg(c,key=identity.action_key)
+            self._second_inventory(c,identity,leg,legbody,before_send=False)
             stable,_,_,_=self._stable_first(c,identity)
             need(stable==leg["prior_sha"],"NATIVE_PRIOR_CHANGED_AFTER")
 
@@ -574,7 +623,7 @@ class SelectedResidual(SelectedInitial):
                 leg,body=self._leg(c,permit.plan)
                 arm=rowone(c,sa.select(leg_arms).where(leg_arms.c.action_key==permit.identity.action_key),"AMBIGUOUS_ARM")
                 need(arm["token"]==permit.token and arm["leg_sha"]==leg["body_sha"] and arm["state"]=="POSSIBLE_SEND","AMBIGUOUS_ARM_BIND")
-                row=rowone(c,sa.select(s.orders).where(idcol(s.orders.c.order_id,permit.order_id)),"AMBIGUOUS_ORDER")
+                row=self._second_inventory(c,permit.identity,leg,body,before_send=True)
                 need(row["status"]=="CREATED" and _digest(row["request_json"])==body["request_sha"]
                     and row["client_order_key"]==permit.plan.client and row["kis_odno"] is None and row["submitted_at"] is None,"AMBIGUOUS_CREATED")
                 action=rowone(c,sa.select(s.execution_claims).where(s.execution_claims.c.action_key==permit.identity.action_key),"AMBIGUOUS_ACTION")
@@ -598,7 +647,7 @@ class SelectedResidual(SelectedInitial):
             self._scope_locks(c,permit.identity);self._lock_rows(c,permit.identity,permit.order_id)
             leg,body=self._leg(c,permit.plan)
             arm=rowone(c,sa.select(leg_arms).where(leg_arms.c.action_key==permit.identity.action_key),"SECOND_ACK_ARM")
-            row=rowone(c,sa.select(s.orders).where(idcol(s.orders.c.order_id,permit.order_id)),"SECOND_ACK_ORDER")
+            row=self._second_inventory(c,permit.identity,leg,body,before_send=True)
             need(arm["token"]==permit.token and arm["leg_sha"]==leg["body_sha"] and arm["state"]=="POSSIBLE_SEND"
                 and row["status"]=="SUBMITTED" and row["qty"]==7 and row["client_order_key"]==permit.plan.client
                 and row["kis_odno"]==odno and row["broker_order_id"]==odno
