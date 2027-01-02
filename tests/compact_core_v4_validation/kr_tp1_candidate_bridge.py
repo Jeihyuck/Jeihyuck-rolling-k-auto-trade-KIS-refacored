@@ -122,8 +122,8 @@ def _envelope_from_original(*,ident,symbol,item,bar_event_id,bar_event_digest,qu
         base_payload=base_payload,legacy_sha=base_contract["sha256"],mode="KR_SELECTIVE",
         entry_style=style,normalized_style=style,buy_event_digest=bar_event_digest,buy_event_at=now.isoformat(),
         candidate_lifecycle_id=None,candidate_portfolio_epoch_id=proof["portfolio_epoch_id"],
-        lifecycle_provenance="UNPROVEN_NATIVE_LIFECYCLE",envelope_json=envelope_json,
-        envelope_sha=_sha(envelope_json),fixture_only=True,order_authorized=False)
+        lifecycle_provenance="UNPROVEN_NATIVE_LIFECYCLE",market_envelope_json=envelope_json,
+        market_envelope_sha=_sha(envelope_json),fixture_only=True,order_authorized=False)
 
 
 def build_kr_policy_review_envelope(*,ident,symbol,claim,ctx,native,base_contract,explicitly_selected):
@@ -192,15 +192,15 @@ def kr_target_review_binding(review,*,enrolled,current_claim):
                 or _sha(review.target_payload_json)!=review.target_digest
                 or not isinstance(enrolled,dict) or enrolled.get("fixture_only") is not True
                 or enrolled.get("order_authorized") is not False
-                or not isinstance(enrolled.get("envelope_json"),str)
-                or _sha(enrolled["envelope_json"])!=enrolled.get("envelope_sha")
+                or not isinstance(enrolled.get("market_envelope_json"),str)
+                or _sha(enrolled["market_envelope_json"])!=enrolled.get("market_envelope_sha")
                 or type(current_claim) is not DurableDecisionClaim
                 or current_claim.lane is not Lane.PB1_PROTECTION or current_claim.item.lane is not Lane.PB1_PROTECTION
                 or current_claim.item.quote is None or current_claim.item.event.scope!=current_claim.scope
                 or event_identity(current_claim.item)!=current_claim.identity):
             return None
-        env=json.loads(enrolled["envelope_json"]);p=json.loads(review.target_payload_json)
-        if _dump(env)!=enrolled["envelope_json"] or _dump(p)!=review.target_payload_json:return None
+        env=json.loads(enrolled["market_envelope_json"]);p=json.loads(review.target_payload_json)
+        if _dump(env)!=enrolled["market_envelope_json"] or _dump(p)!=review.target_payload_json:return None
         if not isinstance(enrolled.get("candidate_payload"),dict):return None
         c=enrolled["candidate_payload"]
         _,event_digest=encode(current_claim.item);scope=current_claim.scope;q=current_claim.item.quote
