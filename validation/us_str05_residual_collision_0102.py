@@ -57,11 +57,26 @@ def read_selected_residual(c,*,rt,reg,historical_rt,local_witness,local_seal,sel
             and event.source_id=="US_WS_COLLECTOR" and item.quote is not None and item.quote.bid is not None and item.quote.ask is not None
             and 0<item.quote.bid<=item.quote.ask and not any(x[0] in (symbol,"*") for x in holdings.blocked),
             "exact reopened current native claim, separate retired historical witness")
+        # Original advisory lane -> writer -> custody lock order. Never
+        # acquire lane after economic writer. Exact durable roster and term
+        # must still agree with reopened runtime's current claim.
+        lane_key=rt._inbox.key(sc,Lane.PB1_PROTECTION)
+        def lane_context(lock=False):
+            lane=rt._inbox._lock(c,lane_key) if lock else one(c,g,rt._inbox.lanes,dict(key=lane_key))
+            members=c.execute(sa.select(rt._inbox.symbols.c.symbol).where(
+                rt._inbox.symbols.c.lane_key==lane_key).limit(129)).scalars().all()
+            expected=tuple(sorted(rt._workset.pb1_holdings))
+            require(lane is not None and lane["term"]==term and type(lane["symbol_capacity"]) is int and lane["symbol_capacity"]>0
+                and lane["capacity"]==lane["symbol_capacity"]*len(expected)
+                and tuple(sorted(members))==expected and len(expected)<=128 and symbol in expected and rt._valid_claim(claim),
+                "exact original durable current advisory lane/roster")
+            return dict(lane),tuple(sorted(members))
+        same_lane=lane_context(True)
         initial=locked_scope(c,rt,ident,symbol,term,snapshot);_,inv,_=initial
         require((inv["holding"],inv["orderable"])==(3,3),"exact selected residual current custody")
         def raw_state():
             tables=list(g.metadata.tables.values())+[applications,settlement_evidence,reg.targets,reg.native_enrollment,
-               rt._inbox.events,rt._buy.outcomes,rt._sell.outcomes,source_table,
+               rt._inbox.events,rt._inbox.lanes,rt._inbox.symbols,rt._buy.outcomes,rt._sell.outcomes,source_table,
                rt._cash_gate.cash,rt._cash_gate.reserved,rt._cash_gate.cash_refreshes,rt._cash_gate.sell_cash_refreshes]
             seen={}
             for tab in tables:
@@ -108,8 +123,10 @@ def read_selected_residual(c,*,rt,reg,historical_rt,local_witness,local_seal,sel
         target_event=one(c,g,rt._inbox.events,dict(identity=root.first_event_id))
         require(current_event is not None and (current_event["payload"],current_event["digest"])==encode(item)
             and current_event["state"]=="CLAIMED" and current_event["token"]==claim.token and current_event["term"]==term
+            and current_event["lane_key"]==lane_key and current_event["symbol"]==symbol
             and target_event is not None and target_event["state"]=="NO_ORDER" and target_event["token"] is None and target_event["term"] is None
-            and target_event["digest"]==root.first_event_digest and target_event["no_order_reason"]=="US_NATIVE_PROTECTION_HOLD","actual original current claim, original frozen first target event")
+            and target_event["digest"]==root.first_event_digest and target_event["no_order_reason"]=="US_NATIVE_PROTECTION_HOLD"
+            and target_event["lane_key"]==lane_key and target_event["symbol"]==symbol,"actual original current claim, original frozen first target event")
         target_item=decode(target_event["payload"],target_event["digest"])
         require(event_identity(target_item)==root.first_event_id and target_item.event.observed_at==root.first_event_observed_at,
             "exact retained first native target event")
@@ -182,11 +199,11 @@ def read_selected_residual(c,*,rt,reg,historical_rt,local_witness,local_seal,sel
         # exact raw first target/receipt/source/account/owner proof comparison.
         require(locked_scope(c,rt,ident,symbol,term,snapshot)==initial and _stage_debt(c,rt,ident,symbol,inv)==debt
             and local_witness.verify(c,historical_rt,reg,local_seal,buy,term=term)==terminal_at and stage_truth()==truth and store_current()
-            and raw_state()==raw,"final same-writer original raw source and economic closure")
+            and lane_context()==same_lane and raw_state()==raw,"final same-writer original raw source and economic closure")
         final=rt._gate.clock()
         require(rt._native_quote_fence.read_bound_observation(gate,owner,symbol,now=final,max_source_age=AGE,max_observed_age=AGE,
             require_two_sided=True,require_exchange_clock=True)==item.quote and rt._native_quote_fence.current(event)
-            and final-event.source_at<=AGE and final-second.event.source_at<timedelta(minutes=1)
+            and rt._valid_claim(claim) and final-event.source_at<=AGE and final-second.event.source_at<timedelta(minutes=1)
             and account_balance_current(inv,sc,ident,term,lambda:final),"final pure original native/account freshness")
         status="STR05_ORIGINAL_EXIT_PRIORITY" if priority or old_tp else debt.status
         body=dump(dict(kind="US_STR05_RESIDUAL_COLLISION_AUDIT_ONLY",candidate_contract=review.digest,legacy_contract=base["sha256"],

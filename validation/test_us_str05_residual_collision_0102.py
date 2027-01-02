@@ -704,7 +704,7 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
         def full_snapshot():
             with self.engine.connect() as db:
                 tables=list(g.metadata.tables.values())+[applications,settlement_evidence,reg.targets,reg.native_enrollment,
-                    rt._inbox.events,rt._buy.outcomes,rt._sell.outcomes,source_table,self.buy.cash,self.buy.reserved,self.buy.cash_refreshes,self.buy.sell_cash_refreshes]
+                    rt._inbox.events,rt._inbox.lanes,rt._inbox.symbols,rt._buy.outcomes,rt._sell.outcomes,source_table,self.buy.cash,self.buy.reserved,self.buy.cash_refreshes,self.buy.sell_cash_refreshes]
                 return tuple((t.name,tuple(sorted(dump(_primitive(dict(r))) for r in db.execute(sa.select(t)).mappings().all()))) for t in tables)
         original=full_snapshot()
         def decide(**changes):
@@ -739,7 +739,7 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
             self.now+=timedelta(seconds=6);out=decide();self.assertEqual(0,out.target_qty);self.assertIsNone(out.body)
         finally:self.now=old_now
         self.assertEqual(original,full_snapshot())
-        for mutation in ("SELL_ECONOMICS","CANCEL_RAW","PENDING_RECEIPT","FIRST_TARGET_EVENT","OTHER_SOURCE"):
+        for mutation in ("SELL_ECONOMICS","CANCEL_RAW","PENDING_RECEIPT","FIRST_TARGET_EVENT","OTHER_SOURCE","LANE_TERM","SYMBOL_ROSTER"):
             with self.engine.begin() as db:
                 sp=db.begin_nested()
                 try:
@@ -753,10 +753,42 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
                         db.execute(g.receipts.update().where(g.receipts.c.digest==part_receipt).values(state="PENDING"))
                     elif mutation=="FIRST_TARGET_EVENT":
                         db.execute(rt._inbox.events.update().where(rt._inbox.events.c.identity==root.first_event_id).values(no_order_reason="unrelated-fixture-reason"))
+                    elif mutation=="LANE_TERM":
+                        db.execute(rt._inbox.lanes.update().where(rt._inbox.lanes.c.key==rt._inbox.key(self.us,Lane.PB1_PROTECTION)).values(term=2))
+                    elif mutation=="SYMBOL_ROSTER":
+                        db.execute(rt._inbox.symbols.delete().where(rt._inbox.symbols.c.lane_key==rt._inbox.key(self.us,Lane.PB1_PROTECTION),
+                            rt._inbox.symbols.c.symbol==symbol))
                     else:
                         db.execute(source_table.insert().values(attempt="str05-orphan-fixture",kind="PARTIAL_BOOK",
                            body=partial_book.raw_pages_json,digest=partial_book.raw_pages_digest))
                     denied=read_selected_residual(db,**params)
+                    self.assertEqual((0,False,None),(denied.target_qty,denied.order_authorized,denied.body),mutation)
+                finally:sp.rollback()
+            self.assertEqual(original,full_snapshot(),mutation)
+        # Same-writer mutation after the final historical-witness callback
+        # must be detected by independent final raw inventory, not stale
+        # previously compared objects. Roll back the adverse fixture only.
+        verify_original=SelectedTerminalBuyLocalWitness.verify
+        for mutation in ("LATE_FIRST_TARGET","LATE_SOURCE","LATE_ROSTER"):
+            calls=[]
+            def changed(witness,db,*args,**kw):
+                actual=verify_original(witness,db,*args,**kw);calls.append(mutation)
+                if len(calls)==2:
+                    if mutation=="LATE_FIRST_TARGET":
+                        db.execute(rt._inbox.events.update().where(rt._inbox.events.c.identity==root.first_event_id).values(no_order_reason="late-unrelated-fixture"))
+                    elif mutation=="LATE_SOURCE":
+                        db.execute(source_table.insert().values(attempt="late-str05-orphan",kind="PARTIAL_BOOK",
+                            body=partial_book.raw_pages_json,digest=partial_book.raw_pages_digest))
+                    else:
+                        db.execute(rt._inbox.symbols.delete().where(rt._inbox.symbols.c.lane_key==rt._inbox.key(self.us,Lane.PB1_PROTECTION),
+                            rt._inbox.symbols.c.symbol==symbol))
+                return actual
+            with self.engine.begin() as db:
+                sp=db.begin_nested()
+                try:
+                    with patch.object(SelectedTerminalBuyLocalWitness,"verify",changed):
+                        denied=read_selected_residual(db,**params)
+                    self.assertEqual([mutation,mutation],calls)
                     self.assertEqual((0,False,None),(denied.target_qty,denied.order_authorized,denied.body),mutation)
                 finally:sp.rollback()
             self.assertEqual(original,full_snapshot(),mutation)
@@ -771,5 +803,5 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
             independent_str05_economic_target=1,actual_str05_new_target=0,status=result.status,
             higher_original_priority=priority.status,pre_sale_peak_capture=True,actual_complete_native_source=True,
             reopened_current_runtime=True,old_witness_historical_only=True,all_prior_sell_economics_verified=True,
-            negative_controls=len(cases)+1+5,all_state_unchanged=True,stage_completed=False,actual_fake_buy=1,actual_fake_sell=1,
+            negative_controls=len(cases)+1+7+3,all_state_unchanged=True,stage_completed=False,actual_fake_buy=1,actual_fake_sell=1,
             str05_fake_sell=0,actual_order=0,order_authorized=False,source_authenticated=False),sort_keys=True),flush=True)
