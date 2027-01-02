@@ -48,12 +48,12 @@ jobs:
           test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_owned_kr_session_driver.py")" = 57f5151047289609896d56424926cfbb6c2d447a
           test "$(git hash-object validation/test_kr_native_source_debt_baseline_0102.py)" = f29f300f7515867b053755c0ce20e22705e7aa95
           git -C "$RUNNER_TEMP/held" diff --exit-code HEAD -- trader tests migrations
-          test "$(git rev-parse HEAD^)" = b5ac8ab4f75c2179c4f5ce3eb689a836f30e83a7
+          test "$(git rev-parse HEAD^)" = a2746c1ef3a1fe205ab9efcd8556c408377ca75f
           git diff --exit-code HEAD^ HEAD -- trader tests migrations scripts
           test "$(git hash-object "$RUNNER_TEMP/held/trader/kis_wrapper.py")" = 3453cdb170ee390b9c2adc4dff08692279080d0d
           test "$(git hash-object validation/test_kr_durable_source_debt_0102.py)" = 893b2bc0325811df423bba4a06eebe4f5c5c2134
           test "$(git hash-object validation/test_kr_active_callback_continuation_0102.py)" = 14ec8a1037cbad1971ca2d21b4f1516ca8840941
-          test "$(git hash-object validation/test_kr_journal_predicate_sql_0102.py)" = a2c448f7b131c0e625e86bed760e6903341624bb
+          test "$(git hash-object validation/test_kr_journal_predicate_sql_0102.py)" = 348cd6c54e0d477d6866c7a6922ba1e402fd9c31
           test "$(git hash-object validation/test_kr_journal_predicate_actual_0102.py)" = c40bd1de1b2513ecf692041c45040471c006021a
           test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_kr_native_buy_handoff.py")" = f4a8f6853ce30fed306e5169656f10b2f5134cd7
           test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_kr_session_runtime.py")" = ced375c19d2ada18d7898e1290f3a80227f64230
@@ -141,7 +141,7 @@ jobs:
       - name: Exact original held schema and focused tracked journal/outcome mutator inventory
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = b5ac8ab4f75c2179c4f5ce3eb689a836f30e83a7
+          test "$(git rev-parse HEAD^)" = a2746c1ef3a1fe205ab9efcd8556c408377ca75f
           git diff --exit-code HEAD^ HEAD -- trader tests migrations scripts
           git worktree add --detach "$RUNNER_TEMP/held" 23f069b9394dca2d09f2a7a877154c0269263fd4
           test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/reservation_gateway.py")" = 8fd402ba4c5ce3c85e9166af325950f57b8406e8
@@ -150,7 +150,7 @@ jobs:
           test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/buy_decision_handoff.py")" = df9bac1888c3470d413657f44f86a1fbdf30c546
           test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/decision_reservation_handoff.py")" = 38e006bc686a9f25a1eb5f2b760811d2838efc46
           test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_reservation_gateway.py")" = 2d53ff81c5c151b4c2ec8bb822610ca93c4135c5
-          test "$(git hash-object validation/test_kr_journal_predicate_sql_0102.py)" = a2c448f7b131c0e625e86bed760e6903341624bb
+          test "$(git hash-object validation/test_kr_journal_predicate_sql_0102.py)" = 348cd6c54e0d477d6866c7a6922ba1e402fd9c31
           cd "$RUNNER_TEMP/held"
           git grep -n -E 'dispatch_journal|cc_v4_iso_dispatch|cc_v4_iso_buy_advisory|cc_v4_iso_advisory_reservation' -- trader scripts migrations > "$RUNNER_TEMP/journal_refs.txt"
           wc -l "$RUNNER_TEMP/journal_refs.txt"
