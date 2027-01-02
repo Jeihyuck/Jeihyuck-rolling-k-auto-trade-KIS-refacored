@@ -1,0 +1,1094 @@
+{
+  "run": 53298629046,
+  "base": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+  "fixture": "d616f5c58b1bee9afa0cdc6be0e71d5ce2d59157",
+  "results": [
+    {
+      "job": 165059172167,
+      "name": "source (5, selected_initial)",
+      "conclusion": "success",
+      "result": {
+        "boundaries": [
+          {
+            "acquired": true,
+            "at": "claim",
+            "code": "123450",
+            "phase": "day",
+            "proof": true,
+            "qty": 3
+          },
+          {
+            "at": "fake",
+            "code": "123450",
+            "phase": "day",
+            "proof": true,
+            "qty": 3
+          },
+          {
+            "acquired": true,
+            "at": "claim",
+            "code": "123451",
+            "phase": "close",
+            "proof": true,
+            "qty": 10
+          },
+          {
+            "at": "fake",
+            "code": "123451",
+            "phase": "close",
+            "proof": true,
+            "qty": 10
+          }
+        ],
+        "claim": {
+          "active": null,
+          "attempts": [
+            [
+              3,
+              3,
+              "FILLED",
+              true
+            ]
+          ],
+          "cum": 3,
+          "key": "604cb9bfdec90e0e9d5ce3c78ed640d2782bb38274686f83b2a0b8b3cff40ff3",
+          "remaining": 7,
+          "state": "PARTIALLY_SATISFIED",
+          "target": 10
+        },
+        "fakes": [
+          [
+            "123450",
+            3
+          ],
+          [
+            "123451",
+            10
+          ]
+        ],
+        "first_pre": {
+          "active": "de1f8557-f005-4ce0-a9ba-41da12ee8f27",
+          "attempts": [
+            [
+              3,
+              null,
+              "ACKED",
+              false
+            ]
+          ],
+          "cum": null,
+          "key": "604cb9bfdec90e0e9d5ce3c78ed640d2782bb38274686f83b2a0b8b3cff40ff3",
+          "remaining": null,
+          "state": "IN_FLIGHT",
+          "target": 10
+        },
+        "generic_denials": [
+          {
+            "alias": 0,
+            "reason": "validation_selected_initial_only",
+            "window": "day"
+          },
+          {
+            "alias": 1,
+            "reason": "validation_selected_initial_only",
+            "window": "day"
+          },
+          {
+            "alias": 2,
+            "reason": "validation_selected_initial_only",
+            "window": "day"
+          },
+          {
+            "alias": 0,
+            "reason": "validation_selected_initial_only",
+            "window": "close"
+          },
+          {
+            "alias": 1,
+            "reason": "validation_selected_initial_only",
+            "window": "close"
+          },
+          {
+            "alias": 2,
+            "reason": "validation_selected_initial_only",
+            "window": "close"
+          }
+        ],
+        "get_count": 8,
+        "holds": 5,
+        "leg2_authorized": false,
+        "logical_target": 10,
+        "marker_count": 1,
+        "marks": [
+          {
+            "code": "123450",
+            "holding": 10,
+            "orderable": 3,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "ORDER_OK",
+            "submitted": 1,
+            "wall_ms": 137.207135,
+            "window": "day"
+          },
+          {
+            "code": "123450",
+            "holding": 7,
+            "orderable": 7,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "READ_ONLY_NO_RESIDUAL_GRANT",
+            "submitted": 0,
+            "wall_ms": 8.756508,
+            "window": "day"
+          },
+          {
+            "code": "123450",
+            "holding": 7,
+            "orderable": 7,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "READ_ONLY_NO_RESIDUAL_GRANT",
+            "submitted": 0,
+            "wall_ms": 7.374944,
+            "window": "close"
+          },
+          {
+            "code": "123451",
+            "holding": 10,
+            "orderable": 10,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "ORDER_OK",
+            "submitted": 1,
+            "wall_ms": 61.167138,
+            "window": "close"
+          }
+        ],
+        "mode": "selected_initial",
+        "native_ccdl": 8,
+        "physical_first": 3,
+        "possible_send_count": 1,
+        "production": false,
+        "sibling_econ": [
+          10,
+          "940.0",
+          1
+        ],
+        "source_auth": false,
+        "target_econ": [
+          3,
+          "282.0",
+          1
+        ],
+        "target_holding": 7
+      }
+    },
+    {
+      "job": 165059172425,
+      "name": "source (10, selected_initial)",
+      "conclusion": "success",
+      "result": {
+        "boundaries": [
+          {
+            "acquired": true,
+            "at": "claim",
+            "code": "123450",
+            "phase": "day",
+            "proof": true,
+            "qty": 3
+          },
+          {
+            "at": "fake",
+            "code": "123450",
+            "phase": "day",
+            "proof": true,
+            "qty": 3
+          },
+          {
+            "acquired": true,
+            "at": "claim",
+            "code": "123451",
+            "phase": "close",
+            "proof": true,
+            "qty": 10
+          },
+          {
+            "at": "fake",
+            "code": "123451",
+            "phase": "close",
+            "proof": true,
+            "qty": 10
+          }
+        ],
+        "claim": {
+          "active": null,
+          "attempts": [
+            [
+              3,
+              3,
+              "FILLED",
+              true
+            ]
+          ],
+          "cum": 3,
+          "key": "f233d7c7ca61d06ad8638198b5a85fc94d17d95d784c7eff1b202072a675fb9a",
+          "remaining": 7,
+          "state": "PARTIALLY_SATISFIED",
+          "target": 10
+        },
+        "fakes": [
+          [
+            "123450",
+            3
+          ],
+          [
+            "123451",
+            10
+          ]
+        ],
+        "first_pre": {
+          "active": "0dbde0a8-311d-4bd3-be3f-9d3db858aa18",
+          "attempts": [
+            [
+              3,
+              null,
+              "ACKED",
+              false
+            ]
+          ],
+          "cum": null,
+          "key": "f233d7c7ca61d06ad8638198b5a85fc94d17d95d784c7eff1b202072a675fb9a",
+          "remaining": null,
+          "state": "IN_FLIGHT",
+          "target": 10
+        },
+        "generic_denials": [
+          {
+            "alias": 0,
+            "reason": "validation_selected_initial_only",
+            "window": "day"
+          },
+          {
+            "alias": 1,
+            "reason": "validation_selected_initial_only",
+            "window": "day"
+          },
+          {
+            "alias": 2,
+            "reason": "validation_selected_initial_only",
+            "window": "day"
+          },
+          {
+            "alias": 0,
+            "reason": "validation_selected_initial_only",
+            "window": "close"
+          },
+          {
+            "alias": 1,
+            "reason": "validation_selected_initial_only",
+            "window": "close"
+          },
+          {
+            "alias": 2,
+            "reason": "validation_selected_initial_only",
+            "window": "close"
+          }
+        ],
+        "get_count": 8,
+        "holds": 10,
+        "leg2_authorized": false,
+        "logical_target": 10,
+        "marker_count": 1,
+        "marks": [
+          {
+            "code": "123450",
+            "holding": 10,
+            "orderable": 3,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "ORDER_OK",
+            "submitted": 1,
+            "wall_ms": 142.399923,
+            "window": "day"
+          },
+          {
+            "code": "123450",
+            "holding": 7,
+            "orderable": 7,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "READ_ONLY_NO_RESIDUAL_GRANT",
+            "submitted": 0,
+            "wall_ms": 9.424901,
+            "window": "day"
+          },
+          {
+            "code": "123450",
+            "holding": 7,
+            "orderable": 7,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "READ_ONLY_NO_RESIDUAL_GRANT",
+            "submitted": 0,
+            "wall_ms": 7.954661,
+            "window": "close"
+          },
+          {
+            "code": "123451",
+            "holding": 10,
+            "orderable": 10,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "ORDER_OK",
+            "submitted": 1,
+            "wall_ms": 58.14212,
+            "window": "close"
+          }
+        ],
+        "mode": "selected_initial",
+        "native_ccdl": 8,
+        "physical_first": 3,
+        "possible_send_count": 1,
+        "production": false,
+        "sibling_econ": [
+          10,
+          "940.0",
+          1
+        ],
+        "source_auth": false,
+        "target_econ": [
+          3,
+          "282.0",
+          1
+        ],
+        "target_holding": 7
+      }
+    },
+    {
+      "job": 165059172451,
+      "name": "source (10, historic_satisfied)",
+      "conclusion": "success",
+      "result": {
+        "boundaries": [
+          {
+            "acquired": true,
+            "at": "claim",
+            "code": "123450",
+            "phase": "day",
+            "proof": true,
+            "qty": 3
+          },
+          {
+            "at": "fake",
+            "code": "123450",
+            "phase": "day",
+            "proof": true,
+            "qty": 3
+          },
+          {
+            "acquired": true,
+            "at": "claim",
+            "code": "123451",
+            "phase": "close",
+            "proof": true,
+            "qty": 10
+          },
+          {
+            "at": "fake",
+            "code": "123451",
+            "phase": "close",
+            "proof": true,
+            "qty": 10
+          }
+        ],
+        "claim": {
+          "active": null,
+          "attempts": [
+            [
+              3,
+              3,
+              "FILLED",
+              true
+            ]
+          ],
+          "cum": 3,
+          "key": "ad501428880a0b664f08453ecce306425cf0de5088ed952c38bf7d7b784556db",
+          "remaining": 0,
+          "state": "SATISFIED",
+          "target": 3
+        },
+        "fakes": [
+          [
+            "123450",
+            3
+          ],
+          [
+            "123451",
+            10
+          ]
+        ],
+        "first_pre": {
+          "active": "4aefe422-8aa7-40e7-8f33-98bac978d301",
+          "attempts": [
+            [
+              3,
+              null,
+              "ACKED",
+              false
+            ]
+          ],
+          "cum": null,
+          "key": "ad501428880a0b664f08453ecce306425cf0de5088ed952c38bf7d7b784556db",
+          "remaining": null,
+          "state": "IN_FLIGHT",
+          "target": 3
+        },
+        "generic_denials": [
+          {
+            "alias": 0,
+            "reason": "validation_selected_initial_only",
+            "window": "day"
+          },
+          {
+            "alias": 1,
+            "reason": "validation_selected_initial_only",
+            "window": "day"
+          },
+          {
+            "alias": 2,
+            "reason": "validation_selected_initial_only",
+            "window": "day"
+          },
+          {
+            "alias": 0,
+            "reason": "validation_selected_initial_only",
+            "window": "close"
+          },
+          {
+            "alias": 1,
+            "reason": "validation_selected_initial_only",
+            "window": "close"
+          },
+          {
+            "alias": 2,
+            "reason": "validation_selected_initial_only",
+            "window": "close"
+          }
+        ],
+        "get_count": 8,
+        "holds": 10,
+        "leg2_authorized": false,
+        "logical_target": 3,
+        "marker_count": 0,
+        "marks": [
+          {
+            "code": "123450",
+            "holding": 10,
+            "orderable": 3,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "ORDER_OK",
+            "submitted": 1,
+            "wall_ms": 130.855897,
+            "window": "day"
+          },
+          {
+            "code": "123450",
+            "holding": 7,
+            "orderable": 7,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "EXECUTION_ACTION_ALREADY_SATISFIED",
+            "submitted": 0,
+            "wall_ms": 18.220784,
+            "window": "day"
+          },
+          {
+            "code": "123450",
+            "holding": 7,
+            "orderable": 7,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "EXECUTION_ACTION_ALREADY_SATISFIED",
+            "submitted": 0,
+            "wall_ms": 12.710563,
+            "window": "close"
+          },
+          {
+            "code": "123451",
+            "holding": 10,
+            "orderable": 10,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "ORDER_OK",
+            "submitted": 1,
+            "wall_ms": 42.83827,
+            "window": "close"
+          }
+        ],
+        "mode": "historic_satisfied",
+        "native_ccdl": 8,
+        "physical_first": 3,
+        "possible_send_count": 0,
+        "production": false,
+        "sibling_econ": [
+          10,
+          "940.0",
+          1
+        ],
+        "source_auth": false,
+        "target_econ": [
+          3,
+          "282.0",
+          1
+        ],
+        "target_holding": 7
+      }
+    },
+    {
+      "job": 165059172453,
+      "name": "source (15, selected_initial)",
+      "conclusion": "success",
+      "result": {
+        "boundaries": [
+          {
+            "acquired": true,
+            "at": "claim",
+            "code": "123450",
+            "phase": "day",
+            "proof": true,
+            "qty": 3
+          },
+          {
+            "at": "fake",
+            "code": "123450",
+            "phase": "day",
+            "proof": true,
+            "qty": 3
+          },
+          {
+            "acquired": true,
+            "at": "claim",
+            "code": "123451",
+            "phase": "close",
+            "proof": true,
+            "qty": 10
+          },
+          {
+            "at": "fake",
+            "code": "123451",
+            "phase": "close",
+            "proof": true,
+            "qty": 10
+          }
+        ],
+        "claim": {
+          "active": null,
+          "attempts": [
+            [
+              3,
+              3,
+              "FILLED",
+              true
+            ]
+          ],
+          "cum": 3,
+          "key": "007f338b8bc4953d9312c8b345570ce4f5907d463254edc1764711e223eda372",
+          "remaining": 7,
+          "state": "PARTIALLY_SATISFIED",
+          "target": 10
+        },
+        "fakes": [
+          [
+            "123450",
+            3
+          ],
+          [
+            "123451",
+            10
+          ]
+        ],
+        "first_pre": {
+          "active": "5d280df9-c14c-42c2-ac98-4043a8775c6e",
+          "attempts": [
+            [
+              3,
+              null,
+              "ACKED",
+              false
+            ]
+          ],
+          "cum": null,
+          "key": "007f338b8bc4953d9312c8b345570ce4f5907d463254edc1764711e223eda372",
+          "remaining": null,
+          "state": "IN_FLIGHT",
+          "target": 10
+        },
+        "generic_denials": [
+          {
+            "alias": 0,
+            "reason": "validation_selected_initial_only",
+            "window": "day"
+          },
+          {
+            "alias": 1,
+            "reason": "validation_selected_initial_only",
+            "window": "day"
+          },
+          {
+            "alias": 2,
+            "reason": "validation_selected_initial_only",
+            "window": "day"
+          },
+          {
+            "alias": 0,
+            "reason": "validation_selected_initial_only",
+            "window": "close"
+          },
+          {
+            "alias": 1,
+            "reason": "validation_selected_initial_only",
+            "window": "close"
+          },
+          {
+            "alias": 2,
+            "reason": "validation_selected_initial_only",
+            "window": "close"
+          }
+        ],
+        "get_count": 8,
+        "holds": 15,
+        "leg2_authorized": false,
+        "logical_target": 10,
+        "marker_count": 1,
+        "marks": [
+          {
+            "code": "123450",
+            "holding": 10,
+            "orderable": 3,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "ORDER_OK",
+            "submitted": 1,
+            "wall_ms": 144.675169,
+            "window": "day"
+          },
+          {
+            "code": "123450",
+            "holding": 7,
+            "orderable": 7,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "READ_ONLY_NO_RESIDUAL_GRANT",
+            "submitted": 0,
+            "wall_ms": 10.679804,
+            "window": "day"
+          },
+          {
+            "code": "123450",
+            "holding": 7,
+            "orderable": 7,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "READ_ONLY_NO_RESIDUAL_GRANT",
+            "submitted": 0,
+            "wall_ms": 7.109571,
+            "window": "close"
+          },
+          {
+            "code": "123451",
+            "holding": 10,
+            "orderable": 10,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "ORDER_OK",
+            "submitted": 1,
+            "wall_ms": 73.896467,
+            "window": "close"
+          }
+        ],
+        "mode": "selected_initial",
+        "native_ccdl": 8,
+        "physical_first": 3,
+        "possible_send_count": 1,
+        "production": false,
+        "sibling_econ": [
+          10,
+          "940.0",
+          1
+        ],
+        "source_auth": false,
+        "target_econ": [
+          3,
+          "282.0",
+          1
+        ],
+        "target_holding": 7
+      }
+    },
+    {
+      "job": 165059172467,
+      "name": "source (5, historic_satisfied)",
+      "conclusion": "success",
+      "result": {
+        "boundaries": [
+          {
+            "acquired": true,
+            "at": "claim",
+            "code": "123450",
+            "phase": "day",
+            "proof": true,
+            "qty": 3
+          },
+          {
+            "at": "fake",
+            "code": "123450",
+            "phase": "day",
+            "proof": true,
+            "qty": 3
+          },
+          {
+            "acquired": true,
+            "at": "claim",
+            "code": "123451",
+            "phase": "close",
+            "proof": true,
+            "qty": 10
+          },
+          {
+            "at": "fake",
+            "code": "123451",
+            "phase": "close",
+            "proof": true,
+            "qty": 10
+          }
+        ],
+        "claim": {
+          "active": null,
+          "attempts": [
+            [
+              3,
+              3,
+              "FILLED",
+              true
+            ]
+          ],
+          "cum": 3,
+          "key": "1bc24af25545facdc19efa010fb1c4faf373456e7967c69ffa0b89fc910450e3",
+          "remaining": 0,
+          "state": "SATISFIED",
+          "target": 3
+        },
+        "fakes": [
+          [
+            "123450",
+            3
+          ],
+          [
+            "123451",
+            10
+          ]
+        ],
+        "first_pre": {
+          "active": "b41126b1-2237-40c1-a5db-1cd6d9fe370f",
+          "attempts": [
+            [
+              3,
+              null,
+              "ACKED",
+              false
+            ]
+          ],
+          "cum": null,
+          "key": "1bc24af25545facdc19efa010fb1c4faf373456e7967c69ffa0b89fc910450e3",
+          "remaining": null,
+          "state": "IN_FLIGHT",
+          "target": 3
+        },
+        "generic_denials": [
+          {
+            "alias": 0,
+            "reason": "validation_selected_initial_only",
+            "window": "day"
+          },
+          {
+            "alias": 1,
+            "reason": "validation_selected_initial_only",
+            "window": "day"
+          },
+          {
+            "alias": 2,
+            "reason": "validation_selected_initial_only",
+            "window": "day"
+          },
+          {
+            "alias": 0,
+            "reason": "validation_selected_initial_only",
+            "window": "close"
+          },
+          {
+            "alias": 1,
+            "reason": "validation_selected_initial_only",
+            "window": "close"
+          },
+          {
+            "alias": 2,
+            "reason": "validation_selected_initial_only",
+            "window": "close"
+          }
+        ],
+        "get_count": 8,
+        "holds": 5,
+        "leg2_authorized": false,
+        "logical_target": 3,
+        "marker_count": 0,
+        "marks": [
+          {
+            "code": "123450",
+            "holding": 10,
+            "orderable": 3,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "ORDER_OK",
+            "submitted": 1,
+            "wall_ms": 111.233693,
+            "window": "day"
+          },
+          {
+            "code": "123450",
+            "holding": 7,
+            "orderable": 7,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "EXECUTION_ACTION_ALREADY_SATISFIED",
+            "submitted": 0,
+            "wall_ms": 20.521339,
+            "window": "day"
+          },
+          {
+            "code": "123450",
+            "holding": 7,
+            "orderable": 7,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "EXECUTION_ACTION_ALREADY_SATISFIED",
+            "submitted": 0,
+            "wall_ms": 14.009241,
+            "window": "close"
+          },
+          {
+            "code": "123451",
+            "holding": 10,
+            "orderable": 10,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "ORDER_OK",
+            "submitted": 1,
+            "wall_ms": 49.258424,
+            "window": "close"
+          }
+        ],
+        "mode": "historic_satisfied",
+        "native_ccdl": 8,
+        "physical_first": 3,
+        "possible_send_count": 0,
+        "production": false,
+        "sibling_econ": [
+          10,
+          "940.0",
+          1
+        ],
+        "source_auth": false,
+        "target_econ": [
+          3,
+          "282.0",
+          1
+        ],
+        "target_holding": 7
+      }
+    },
+    {
+      "job": 165059172529,
+      "name": "source (15, historic_satisfied)",
+      "conclusion": "success",
+      "result": {
+        "boundaries": [
+          {
+            "acquired": true,
+            "at": "claim",
+            "code": "123450",
+            "phase": "day",
+            "proof": true,
+            "qty": 3
+          },
+          {
+            "at": "fake",
+            "code": "123450",
+            "phase": "day",
+            "proof": true,
+            "qty": 3
+          },
+          {
+            "acquired": true,
+            "at": "claim",
+            "code": "123451",
+            "phase": "close",
+            "proof": true,
+            "qty": 10
+          },
+          {
+            "at": "fake",
+            "code": "123451",
+            "phase": "close",
+            "proof": true,
+            "qty": 10
+          }
+        ],
+        "claim": {
+          "active": null,
+          "attempts": [
+            [
+              3,
+              3,
+              "FILLED",
+              true
+            ]
+          ],
+          "cum": 3,
+          "key": "a8c27d228eff6b69ab0053dd1f11ce7d14bba3a8780d1dc39fb2bba4d95fb73e",
+          "remaining": 0,
+          "state": "SATISFIED",
+          "target": 3
+        },
+        "fakes": [
+          [
+            "123450",
+            3
+          ],
+          [
+            "123451",
+            10
+          ]
+        ],
+        "first_pre": {
+          "active": "f422c49e-f2d9-4a56-8ef6-d4cd9ae9d615",
+          "attempts": [
+            [
+              3,
+              null,
+              "ACKED",
+              false
+            ]
+          ],
+          "cum": null,
+          "key": "a8c27d228eff6b69ab0053dd1f11ce7d14bba3a8780d1dc39fb2bba4d95fb73e",
+          "remaining": null,
+          "state": "IN_FLIGHT",
+          "target": 3
+        },
+        "generic_denials": [
+          {
+            "alias": 0,
+            "reason": "validation_selected_initial_only",
+            "window": "day"
+          },
+          {
+            "alias": 1,
+            "reason": "validation_selected_initial_only",
+            "window": "day"
+          },
+          {
+            "alias": 2,
+            "reason": "validation_selected_initial_only",
+            "window": "day"
+          },
+          {
+            "alias": 0,
+            "reason": "validation_selected_initial_only",
+            "window": "close"
+          },
+          {
+            "alias": 1,
+            "reason": "validation_selected_initial_only",
+            "window": "close"
+          },
+          {
+            "alias": 2,
+            "reason": "validation_selected_initial_only",
+            "window": "close"
+          }
+        ],
+        "get_count": 8,
+        "holds": 15,
+        "leg2_authorized": false,
+        "logical_target": 3,
+        "marker_count": 0,
+        "marks": [
+          {
+            "code": "123450",
+            "holding": 10,
+            "orderable": 3,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "ORDER_OK",
+            "submitted": 1,
+            "wall_ms": 123.927274,
+            "window": "day"
+          },
+          {
+            "code": "123450",
+            "holding": 7,
+            "orderable": 7,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "EXECUTION_ACTION_ALREADY_SATISFIED",
+            "submitted": 0,
+            "wall_ms": 22.269873,
+            "window": "day"
+          },
+          {
+            "code": "123450",
+            "holding": 7,
+            "orderable": 7,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "EXECUTION_ACTION_ALREADY_SATISFIED",
+            "submitted": 0,
+            "wall_ms": 20.427071,
+            "window": "close"
+          },
+          {
+            "code": "123451",
+            "holding": 10,
+            "orderable": 10,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "ORDER_OK",
+            "submitted": 1,
+            "wall_ms": 55.85046,
+            "window": "close"
+          }
+        ],
+        "mode": "historic_satisfied",
+        "native_ccdl": 8,
+        "physical_first": 3,
+        "possible_send_count": 0,
+        "production": false,
+        "sibling_econ": [
+          10,
+          "940.0",
+          1
+        ],
+        "source_auth": false,
+        "target_econ": [
+          3,
+          "282.0",
+          1
+        ],
+        "target_holding": 7
+      }
+    }
+  ],
+  "disposition": "6/6 actual SQLite isolated initial selected proof, no second leg; all historical target3 unchanged, no source auth/product"
+}
