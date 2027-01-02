@@ -111,6 +111,19 @@ class _NativeDriverLeaseFixture:
         try:
             with self.engine.begin() as c:
                 self._registry_locked(c)
+                # SELECT locks alone do not invalidate a legitimate older
+                # PostgreSQL REPEATABLE READ registry snapshot. Advance both
+                # exact registry MVCC tuple versions under original order
+                # before marker insertion, with unchanged semantic identity
+                # and original cooldown/metadata untouched.
+                cred=self.reg.credentials;o=self.reg.owners
+                if c.execute(cred.update().where(cred.c.fingerprint==self.fingerprint,
+                        cred.c.token==self.owner_token).values(token=self.owner_token)).rowcount!=1:
+                    raise RuntimeError("driver credential version fence unproven")
+                if c.execute(o.update().where(o.c.key==self.owner_key,o.c.active.is_(True),
+                        o.c.term==self.owner.term,o.c.token==self.owner_token,
+                        o.c.credential_fingerprint==self.fingerprint).values(term=self.owner.term)).rowcount!=1:
+                    raise RuntimeError("driver owner version fence unproven")
                 got=c.execute(self.markers.insert().values(**self._identity(),state="ACTIVE",retired_reason=None))
                 if got.rowcount!=1:raise RuntimeError("driver marker insert uncertain")
                 hook=self._fixture_before_activation_commit
