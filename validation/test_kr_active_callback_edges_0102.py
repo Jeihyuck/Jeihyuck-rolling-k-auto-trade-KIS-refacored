@@ -1,7 +1,8 @@
 """Follow-up isolated actual owner stop/superseding ticket/new minute/deadline controls.
 No runtime changes or product. Reuses exact active continuation artifact.
 """
-from datetime import timedelta
+from datetime import datetime,timedelta
+from dataclasses import replace
 from decimal import Decimal
 from threading import Event,Thread
 from time import monotonic,sleep
@@ -62,13 +63,63 @@ class ActiveReadingEdges(ActiveReadingObservation):
             ds.append(d);self.assertEqual("APPLIED",self.rt.receipts.drain_sell(d))
         with h.engine.connect() as c:self.assertEqual([("SELL",10,Decimal(940))],c.execute(sa.select(applications.c.side,applications.c.applied_qty,applications.c.applied_notional)).all())
         return ds
+    def fresh_original_balance_before_new_minute(self):
+        # Fresh separate actual original fixture source, not assertion of
+        # current KIS auth or restamping old retained custody/source evidence.
+        from test_balance_poll import witness
+        from trader.compact_core_v4.recovery_sources import CustodyRow
+        from trader.compact_core_v4.balance_custody_evidence import account_balance_current
+        h=self.h;g=h.g;scope=self.scope;stamp=h.t.now
+        account=dict(market="KR",account=h.account)
+        def collect(expect_current):
+            with h.engine.begin() as c:
+                writer=g._locked(c,g.writer,account,"term");self.assertEqual(1,writer["term"])
+                poll=c.execute(sa.select(g.balance_poll_state).where(g.balance_poll_state.c.market=="KR",
+                    g.balance_poll_state.c.account==h.account)).mappings().one()
+                self.assertEqual(0,poll["failures"]);self.assertIsNone(poll["active_token"])
+                rows={}
+                for sym in h.symbols:
+                    row=g._locked(c,g.custody,dict(**account,symbol=sym),"holding")
+                    self.assertEqual((10,10,False),(row["holding"],row["orderable"],row["uncertain"]))
+                    self.assertTrue(row["snapshot_id"].startswith("account-balance-"))
+                    ident=replace(h.buy_ident,lifecycle_id="cycle-"+sym,action="SELL:HARD_STOP_FULL_EXIT")
+                    observed=datetime.fromisoformat(row["account_source_proof"]["observed"])
+                    self.assertIs(account_balance_current(row,scope,ident,1,lambda:h.t.now,conn=c,gateway=g),expect_current)
+                    if expect_current:self.assertEqual(stamp,observed)
+                    else:self.assertGreaterEqual(stamp-observed,timedelta(seconds=30))
+                    self.assertEqual((poll["verified_token"],poll["verified_source_digest"]),
+                        (row["account_source_proof"]["source_token"],row["account_source_proof"]["source_digest"]))
+                    rows[sym]=dict(snapshot=row["snapshot_id"],observed=observed.isoformat(),qty=row["holding"],
+                        orderable=row["orderable"],revision=row["revision"])
+                return (poll["verified_token"],poll["verified_source_digest"],rows)
+        old=collect(False);reads=[]
+        # Exact original fixture held geometry, newly read at current synthetic
+        # source phase through its actual runtime account poll/custody path.
+        def fresh(scope_arg):
+            self.assertEqual(scope,scope_arg);self.assertEqual(stamp,h.t.now)
+            val=witness(scope,h.account,stamp,tuple(CustodyRow(sym,10,10) for sym in h.symbols))
+            reads.append(val);return val
+        result=self.rt.refresh_pb1_balance_source(read_balance=fresh)
+        self.assertEqual("BALANCE_SOURCE_VERIFIED",result.source_status);self.assertEqual(1,len(reads))
+        snaps=dict(result.snapshots);self.assertEqual(set(h.symbols),set(snaps))
+        self.assertEqual({sym:"CUSTODY_REFRESHED_NO_ORDER_AUTHORITY" for sym in h.symbols},dict(result.outcomes))
+        self.assertEqual(frozenset(h.symbols),self.rt._workset.pb1_holdings)
+        h.snaps=snaps
+        new=collect(True);self.assertNotEqual(old[0],new[0]);self.assertNotEqual(old[1],new[1])
+        self.assertEqual(snaps,{sym:r["snapshot"] for sym,r in new[2].items()})
+        self.assertTrue(all(old[2][sym]["snapshot"]!=new[2][sym]["snapshot"] and
+            (old[2][sym]["qty"],old[2][sym]["orderable"])==(new[2][sym]["qty"],new[2][sym]["orderable"]) for sym in h.symbols))
+        self.balance_refresh_evidence=dict(old_current=False,new_current=True,actual_fixture_reads=1,
+            old_source_age_sec=min((stamp-datetime.fromisoformat(x["observed"])).total_seconds() for x in old[2].values()),
+            new_observed=stamp.isoformat(),new_token_and_digest=True,held_unchanged=True,source_auth=False)
     def test_actual_edges(self):
         self.assertIn(CASE,("stop","new_minute","superseded","expired"))
         self.exact_unique_target();self.assertTrue(self.driver.start());self.assertTrue(self.enter.wait(15))
         self.until(lambda:all(self.source.health()[s]["offered"]==1 and not self.source.health()[s]["active"] for s in NAMES),seconds=20)
         claim=self.target_claim;witness=self.debt.snapshot_claim(claim);self.assertIsNotNone(witness)
         if CASE=="new_minute":
-            self.set_now(self.open+timedelta(minutes=38,seconds=59));self.healthy_hold();self.fresh_candidate_quote()
+            self.set_now(self.open+timedelta(minutes=38,seconds=59));self.fresh_original_balance_before_new_minute()
+            self.healthy_hold();self.fresh_candidate_quote()
             self.advance("paused",6.,after_seconds=61,anchor_seconds=60.05)
         else:
             self.set_now(self.open+timedelta(minutes=38,seconds=13));self.healthy_hold();self.fresh_candidate_quote()
@@ -113,4 +164,5 @@ class ActiveReadingEdges(ActiveReadingObservation):
         print("KR_ACTIVE_CALLBACK_EDGE "+canonical(dict(case=CASE,holds=self.load,ready=self.ready,resume_status=self.resume_status,
             second=None if self.second is None else self.second.status,target_fake=0,sibling_fake=1,sibling_gross=940,sibling_ms=sibling_ms,
             wait_ms=self.wait_ms,marker_state=self.marker()["state"],marker_revision=self.marker()["revision"],callback_invocations=self.entry_calls,
-            source_auth=False,actual_orders=0,production_continuation=False)))
+            source_auth=False,actual_orders=0,production_continuation=False,
+            balance_refresh=getattr(self,"balance_refresh_evidence",None))))
