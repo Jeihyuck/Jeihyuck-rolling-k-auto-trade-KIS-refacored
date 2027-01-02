@@ -57,6 +57,7 @@ PINS=(
     ("trader.compact_core_v4.shared_quotes","trader/compact_core_v4/shared_quotes.py","55692e6ab462337ef1665d9a092022cc0397e405"),
     ("trader.compact_core_v4.us_entry_advisory","trader/compact_core_v4/us_entry_advisory.py","39d614be123875c7e088986aaa54ead1b185e75d"),
     ("trader.compact_core_v4.original_ack_identity","trader/compact_core_v4/original_ack_identity.py","a9362a4cc604fe986dbbccde05c8119ab66f3deb"),
+    ("trader.compact_core_v4.native_quote_generation_fence","trader/compact_core_v4/native_quote_generation_fence.py","83687176949139aeaf51cc3c95c1b24a6f916efb"),
 )
 for name,path,blob in PINS:
     mod=importlib.import_module(name);p=Path(mod.__file__).resolve()
@@ -85,6 +86,7 @@ from trader.settlement.core import SettlementObservation,canonical_settlement_ke
 from trader.settlement.schema import applications,evidence as settlement_evidence
 from trader.compact_core_v4.settlement_inbox import _digest as receipt_digest
 from trader.compact_core_v4.original_ack_identity import receipt_ack_matches
+from trader.compact_core_v4.native_quote_generation_fence import NativeQuoteGenerationFence
 from tp1_common_typed_contract_bridge import _parse,_preimage,_binding_shape
 from tp1_common_orderless_continuation import (StageTargetRoot,NativeCancelSourceFixture,StageAttemptTerminalAudit,
     generic_cancel_row_is_source_proof,digest as common_digest)
@@ -281,7 +283,8 @@ try:
                 i.action_key,ll.ordinal,"CANCELLED_PARTIAL_FILL",ll.requested_qty,ll.filled_qty,True)
             assert (r["action_key"],r["market"],r["account"],r["symbol"],r["client_key"],r["requested"],r["filled"],r["terminal"])==(
                 i.action_key,"US",i.account_id,sym,ll.client_key,ll.requested_qty,ll.filled_qty,True)
-            assert (ack["client_key"],ack["broker_order_no"],ack["side"],ack["proof_digest"])==(ll.client_key,ll.broker_order_no,"SELL",ll.ack_digest)
+            assert (ack["client_key"],ack["broker_order_no"],ack["side"],ack["proof_digest"],ack["market"],ack["account"],ack["symbol"],ack["trade_date"],ack["exchange"])==(ll.client_key,ll.broker_order_no,"SELL",ll.ack_digest,"US",i.account_id,sym,i.trade_date,"NASD")
+            assert receipt_ack_matches(ack,o)
             assert j["action_key"]==i.action_key and dg(dict(j))==ll.journal_digest
             ap=one(applications,settlement_key=canonical_settlement_key(o));ee=one(settlement_evidence,evidence_id=_evidence_id(o))
             economics(o,ap,ee,"PARTIALLY_SETTLED")
@@ -334,22 +337,35 @@ try:
         t3=one(g.attempts,attempt_id=stage3);r3=one(g.reservations,attempt_id=stage3);a3=one(g.actions,action_key=i.action_key)
         ack3=one(g.ack_bindings,attempt_id=stage3);j3=one(g.dispatch_journal,attempt_id=stage3);out3=one(sell.outcomes,attempt_id=stage3)
         ev3=one(inbox.events,identity=p3.event_id);it3=decode(ev3["payload"],ev3["digest"])
-        assert (t3["attempt_no"],t3["attempt_state"],t3["cumulative_filled_qty"],t3["authoritative"])==(3,"ACKED",0,True)
-        assert (r3["requested"],r3["filled"],r3["terminal"])==(1,0,False)
+        assert (t3["attempt_no"],t3["attempt_state"],t3["cumulative_filled_qty"],t3["authoritative"],t3["action_key"],t3["client_order_key"],t3["requested_qty"])==(3,"ACKED",0,True,i.action_key,p3.client_key,1)
+        assert (r3["requested"],r3["filled"],r3["terminal"],r3["market"],r3["account"],r3["symbol"],r3["action_key"],r3["client_key"],r3["writer_term"],r3["native_economics_mode"])==(1,0,False,"US",i.account_id,sym,i.action_key,p3.client_key,b3["term"],None)
         assert (a3["target_qty"],a3["filled_qty_before_attempt"],a3["cumulative_filled_qty"],a3["remaining_target_qty"],a3["active_attempt_id"],a3["action_state"])==(3,2,2,1,stage3,"IN_FLIGHT")
-        assert ev3["state"]=="DONE" and event_identity(it3)==p3.event_id==out3["identity"] and encode(it3)[1]==p3.event_digest==out3["digest"]
-        assert it3.event.scope==scope and it3.event.symbol==sym and it3.event.clock_source is ClockSource.NATIVE_EXCHANGE
-        assert ack3["proof_digest"]==o3.evidence_digest and ack3["broker_order_no"]==o3.broker_order_no and ack3["client_key"]==p3.client_key
-        assert j3["action_key"]==i.action_key and out3["action_key"]==i.action_key and out3["attempt_id"]==stage3
+        assert (a3["env"],a3["market"],a3["account_id"],a3["trading_epoch_id"],a3["strategy_owner"],a3["lifecycle_id"],a3["action"],a3["action_instance"],a3["trade_date"])==(i.env,i.market,i.account_id,i.trading_epoch_id,i.strategy_owner,i.lifecycle_id,i.action,i.action_instance,i.trade_date)
+        assert ev3["state"]=="DONE" and ev3["token"] is None and ev3["term"] is None and ev3["symbol"]==sym and event_identity(it3)==p3.event_id==out3["identity"] and encode(it3)[1]==p3.event_digest==out3["digest"]
+        assert it3.event.scope==scope and it3.event.symbol==sym and it3.event.clock_source is ClockSource.NATIVE_EXCHANGE and it3.event.kind is EventKind.QUOTE and it3.lane is Lane.PB1_PROTECTION
+        assert it3.event.observed_at.isoformat()==b3["event_observed_at"] and it3.event.generation==b3["source_generation"] and it3.event.sequence==b3["source_sequence"]
+        assert str(it3.quote.bid)==b3["current_bid"] and str(it3.quote.ask)==b3["current_ask"]
+        assert (ack3["proof_digest"],ack3["broker_order_no"],ack3["client_key"],ack3["market"],ack3["account"],ack3["symbol"],ack3["trade_date"],ack3["exchange"],ack3["side"])==(
+            o3.evidence_digest,o3.broker_order_no,p3.client_key,"US",i.account_id,sym,i.trade_date,"NASD","SELL") and receipt_ack_matches(ack3,o3)
+        assert (j3["action_key"],j3["writer_term"],j3["snapshot_id"],j3["kr_native_intent"])==(i.action_key,b3["term"],b3["snapshot_id"],None)
+        assert j3["status"] in ("POSSIBLE_SEND","FAKE_ACK_LOST","FAKE_ACK_OBSERVED") and type(j3["token_digest"]) is str and len(j3["token_digest"])==64 and all(ch in "0123456789abcdef" for ch in j3["token_digest"])
+        assert (out3["action_key"],out3["attempt_id"],out3["client_key"],out3["qty"],out3["native_quote_deadline"])==(i.action_key,stage3,p3.client_key,1,p3.deadline.isoformat())
+        assert out3["native_quote_deadline_digest"]==NativeQuoteGenerationFence.deadline_digest(p3.event_id,p3.event_digest,i.action_key,stage3,p3.deadline.isoformat())
         raw3=one(rawtable,attempt=stage3,kind="THIRD_BOOK");bk3=book(raw3["body"],raw3["digest"])
         last=next(x for x in verify_book(bk3) if x["canonical_order_no"]==normalize_us_order_no(o3.broker_order_no))
         at3=datetime.fromisoformat(last["submitted_at_utc"])
+        assert l2.terminal_observed_at<it3.event.observed_at<=at3<bk3.observed_at
         assert exact_original(bk3,symbol=sym,broker_order_no=o3.broker_order_no,requested=1,filled=1,open_qty=0,
             price=o3.execution_price,submitted_at=at3,status="FILLED") is not None
         assert dg(dict(kind="US_ORIGINAL_NATIVE_THIRD_FULL_FAKE_BOOK_V1",attempt_id=stage3,client_key=p3.client_key,
             book=bk3.raw_pages_digest,raw=last["raw"]))==o3.evidence_digest
         known_orders.add(normalize_us_order_no(o3.broker_order_no))
         assert len(known_orders)==len(verify_book(bk3))==6 and {r["canonical_order_no"] for r in verify_book(bk3)}==known_orders
+        br=next(r for r in verify_book(bk3) if r["canonical_order_no"]==normalize_us_order_no(bob.broker_order_no))
+        assert br["normalization_result"]=="normalized" and br["broker_operation"]=="ORDER" and br["side"]=="BUY" and br["symbol"]==sym and br["exchange"]=="NASD" and br["status"]=="FILLED"
+        assert all(br[k] is True for k in ("requested_qty_present","filled_qty_present","remaining_qty_present","broker_open_qty_present"))
+        assert (br["requested_qty"],br["filled_qty"],br["broker_open_qty"])==(4,4,0) and br["us_trade_date"]==bi.trade_date.isoformat()
+        assert Decimal(br["raw"]["ft_ccld_unpr3"])==Decimal(str(br["avg_price"]))==bob.execution_price and Decimal(br["raw"]["ft_ccld_unpr3"])*4==bap["applied_notional"]
         for ll in (l1,l2):
             assert exact_terminal_cancel(bk3,symbol=sym,broker_order_no=ll.broker_order_no,cancel_order_no=ll.cancel.cancel_order_no,
                 requested=ll.requested_qty,filled=ll.filled_qty,cancelled=ll.cancel.cancelled,price=ll.cumulative_notional/ll.filled_qty,submitted_at=ll.submitted_at) is not None
