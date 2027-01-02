@@ -36,6 +36,13 @@ def unique(pairs):
         require(k not in result);result[k]=v
     return result
 
+def exact_fixture_completed_dates():
+    out=[];d=date(2026,12,28)
+    while len(out)<35:
+        if d.weekday()<5 and d!=date(2026,12,25):out.append(d)
+        d-=timedelta(days=1)
+    return tuple(sorted(out))
+
 @dataclass(frozen=True)
 class FixtureSessionCalendar:
     scope:Scope
@@ -53,8 +60,8 @@ class FixtureSessionCalendar:
             and self.entry_date<self.post_entry_date<self.scope.trading_date
             and aware(self.post_entry_close) and self.post_entry_close.astimezone(KST).date()==self.post_entry_date
             and self.post_entry_close.astimezone(KST).strftime("%H%M%S")=="153000"
-            and self.official_notice==CALENDAR_NOTICE and type(self.completed_dates) is tuple and len(self.completed_dates)>=35
-            and tuple(sorted(set(self.completed_dates)))==self.completed_dates and self.completed_dates[-1]==self.post_entry_date
+            and self.official_notice==CALENDAR_NOTICE and type(self.completed_dates) is tuple
+            and self.completed_dates==exact_fixture_completed_dates() and self.completed_dates[-1]==self.post_entry_date
             and self.entry_date in self.completed_dates and all(type(x) is date and x<self.scope.trading_date and x.weekday()<5
                 and x!=date(2026,12,25) for x in self.completed_dates))
     def payload(self):
@@ -145,24 +152,30 @@ def capture_future_runner(kis,*,scope,symbol,cycle,calendar,clock,api_module):
     original=kis._safe_request
     def observed(*a,**kw):
         result=original(*a,**kw)
-        records.append((a,kw,result,clock()))
+        # Freeze the actual response and request fields at original native
+        # return, before the older adapter consumes another .json() call.
+        # Later object mutation cannot change this captured raw provenance.
+        observed_at=clock();body=getattr(result,"content",None)
+        headers=getattr(result,"headers",{})
+        records.append(dict(args=tuple(a),request_json=dump(kw["params"]),tr=kw["headers"].get("tr_id"),
+            timeout=tuple(kw["timeout"]),status=result.status_code,request_id=getattr(result,"_nullim_http_request_id",None),
+            body=bytes(body) if type(body) is bytes else None,cont=tuple(v for k,v in headers.items() if str(k).lower()=="tr_cont"),
+            observed=observed_at))
         return result
     from unittest.mock import patch
     try:
         with patch.object(kis,"_safe_request",side_effect=observed):
             bars,src=runner.load_kr_kis_native_completed_daily(kis=kis,code=symbol,today=scope.trading_date)
         require(src=="kis" and type(bars) is list and len(records)==1)
-        a,kw,response,at=records[0]
-        require(a==("GET",BASE+PATH) and kw["headers"].get("tr_id")==TR and kw["params"]==expected_request(scope,symbol)
-            and kw["timeout"]==(2.5,6.0) and response.status_code==200 and type(response.content) is bytes
-            and sha(response._nullim_http_request_id,32))
-        headers=response.headers;cont=[v for k,v in headers.items() if str(k).lower()=="tr_cont"]
-        require(len(cont)<=1 and (not cont or cont[0] in ("","D","E")))
-        exact=parse_original_rows(response.content,calendar=calendar,symbol=symbol)
+        rec=records[0];cont=rec["cont"];body=rec["body"]
+        require(rec["args"]==("GET",BASE+PATH) and rec["tr"]==TR and rec["request_json"]==dump(expected_request(scope,symbol))
+            and rec["timeout"]==(2.5,6.0) and rec["status"]==200 and type(body) is bytes
+            and sha(rec["request_id"],32) and len(cont)<=1 and (not cont or cont[0] in ("","D","E")))
+        exact=parse_original_rows(body,calendar=calendar,symbol=symbol)
         require(tuple(bars)==exact)
         proof=KRRunnerDailyProof(scope,symbol,cycle,"kis",exact,kr_proof_digest(exact),True)
-        source=FutureRunnerSource(calendar,symbol,cycle,started,at,response._nullim_http_request_id,dump(kw["params"]),
-            response.content,sha256(response.content).hexdigest(),cont[0] if cont else "",proof)
+        source=FutureRunnerSource(calendar,symbol,cycle,started,rec["observed"],rec["request_id"],rec["request_json"],
+            body,sha256(body).hexdigest(),cont[0] if cont else "",proof)
         require(verify_source(source,scope=scope,symbol=symbol,cycle=cycle,entry_date=calendar.entry_date))
         return source
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,UnicodeDecodeError):

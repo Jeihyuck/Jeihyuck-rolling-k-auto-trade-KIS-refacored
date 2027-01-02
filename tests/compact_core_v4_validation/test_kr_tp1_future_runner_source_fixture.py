@@ -100,6 +100,27 @@ class KRFutureRunnerNativeSourceFixture(unittest.TestCase):
                 self.assertFalse(runner._NATIVE_CACHE)
             runner._NATIVE_CACHE.clear()
             api=fake_api(mp,self.scope,base)
+            self.assertFalse(replace(self.cal,completed_dates=(self.cal.completed_dates[0]-timedelta(days=7),)+self.cal.completed_dates[1:]).valid())
+            # Original native _safe_request parses once, then original loader
+            # consumes .json() again. Mutate raw and metadata only on second
+            # parse, after native return, and return substituted bars. Frozen
+            # bytes from native return cannot certify the substitution.
+            response=api.session.request.return_value;calls=[]
+            substituted=deepcopy(base);substituted["output2"][1]["stck_hgpr"]="34"
+            def mutate_after_return():
+                calls.append(True)
+                if len(calls)>1:
+                    response.content=json.dumps(substituted,separators=(",",":")).encode()
+                    response.headers={"tr_cont":"M"}
+                    response._nullim_http_request_id="e"*32
+                    return deepcopy(substituted)
+                return deepcopy(base)
+            response.json=mutate_after_return
+            self.assertIsNone(capture_future_runner(api,scope=self.scope,symbol=self.symbol,cycle=self.cycle,
+                calendar=self.cal,clock=lambda:self.now,api_module=kw))
+            self.assertGreaterEqual(len(calls),2);self.assertFalse(runner._NATIVE_CACHE)
+            runner._NATIVE_CACHE.clear()
+            api=fake_api(mp,self.scope,base)
             source=capture_future_runner(api,scope=self.scope,symbol=self.symbol,cycle=self.cycle,calendar=self.cal,
                 clock=lambda:self.now,api_module=kw)
             self.assertIsNotNone(source)
