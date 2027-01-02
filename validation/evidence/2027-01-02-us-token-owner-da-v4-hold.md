@@ -54,3 +54,38 @@ DA `ce5d924dea0a20075f4ebe82556e32f37b5b4f31` run53227861761, V4 `faafd0f92e772d
 
 ## Separate CPU attribution only 7c7b4
 Exact `7c7b4bbfb42ab1223b6728614c580fbd71a4869a` run53228546239 SUCCESS2/2, D static PASS. Pin same worker/source, one instrumented sample per tree/arm/load/phase (no gate rerun). Warm 5/10/15: header counts24/29/34, owner key/HMAC48/58/68, capture96/116/136, require72/87/102, ASCII header validation600/725/850. Cold candidate key52/62/72, capture103/123/143, require79/94/109, validation646/771/896. DA warm cProfile inclusive validation18.894/22.971/27.145ms, key7.799/9.433/11.212, hmac.new+hexdigest0.551/0.645/0.780; total header22.397/27.137/32.080 vs old0.213/0.245/0.286. V4 warm validation19.400/23.678/27.634, key8.037/9.634/11.313, HMAC0.565/0.671/0.776; total header23.053/28.033/32.688 vs old0.214/0.270/0.324. Nested inclusive times non-additive; per-character Python generator timing amplified by cProfile, not actual unprofiled speed. Repeated primitive validation is measured cost; HMAC tiny. A possible stateless exact ASCII predicate improvement (no state or weaker validation) needs separate approval, full checks and strict gates; current HOLD unchanged.
+
+## Final stateless ASCII predicate independent candidate: also HOLD
+Root authorized only one exact stateless change after profile, no per-client/digest cache and no other change. DA `17dd739f79e7421720a2e63361fe81f37ca66ba7` blob `bd96ee150b8f6fd25c3153f9a620e64d01e41e02`, V4 `2124a2202eaa147fba5b9d284bf8ea95dd2e6f83` blob `c8afd9587649ff561599347c95ea48be3d5394ae`. Replace Python generator on exact plain str type/length by entire ASCII, printable and no literal space; exact 33..126, no whitespace/control. Independent High static PASS. Prior candidate performance failures intact.
+
+Combined validation DA `bfb40a148b252d6541cd78ec0c1bbdddc19cf316` actual3/3 workflows success (domain+owner53228905448, real flock53228903259, adapted43 stock53228903265). V4 `398513e041ad366329524e9c3f99d243dc2ea3e6` actual4 workflows6 jobs all SUCCESS (domain+owner53228910742, flock53228910700, adapted43 stock53228910741, actual local source+PG/SQLite53228910730 3/3). D static PASS. Each domain1,114,112 singleton Unicode code points including surrogates and all128 ASCII, mixed length/type30, actual captured field120, token entry30, no HTTP/no printed credential. Actual 24 owner/72 fake GET/18 token fake issues, adverse controls unchanged; deterministic actual file lock EAGAIN and same-owner reuse, distinct owner own issue; adapted43/43 no skips. V4 actual15/15 each local synthetic source27 GET, no auth or economy, PG758 (739 active+19 guarded skips), SQLite758 (730+28). No authenticated V4 producer.
+
+Exact combined source+DA lifecycle head `f13635344529313d4a01ae7accd1161a9f483826`, DA/V4 strict source run53228835673 **FAIL 2/2 jobs — all 24 cells fail combined mean+P95 criteria** although all66 raw same-input functional pairs each correct, previous balanced workload preserved. Raw artifacts DA18437022063/V418437106873. Direction absolute ~0.6–1.4ms overhead over same-run old; do not compare absolute across earlier different runner. All means regress, tails mixed. Raw wall/CPU preserved:
+|Tree|Holdings|Phase|Metric|Old mean/P95/max ms|Fixed mean/P95/max ms|Gate|
+|---|---:|---|---|---|---|---|
+|DA|5|cold|wall_ms|5.481/6.369/9.331|6.212/6.777/12.917|FAIL|
+|DA|5|cold|cpu_ms|5.480/6.362/9.331|6.211/6.764/12.918|FAIL|
+|DA|5|warm|wall_ms|4.704/4.672/7.720|5.311/6.044/6.124|FAIL|
+|DA|5|warm|cpu_ms|4.705/4.673/7.721|5.312/6.044/6.125|FAIL|
+|DA|10|cold|wall_ms|5.451/6.531/6.609|6.083/6.297/7.379|FAIL|
+|DA|10|cold|cpu_ms|5.451/6.532/6.609|6.083/6.297/7.380|FAIL|
+|DA|10|warm|wall_ms|4.848/4.850/6.290|5.630/6.718/6.801|FAIL|
+|DA|10|warm|cpu_ms|4.849/4.851/6.290|5.630/6.718/6.801|FAIL|
+|DA|15|cold|wall_ms|5.973/7.274/7.419|6.545/6.735/6.777|FAIL|
+|DA|15|cold|cpu_ms|5.972/7.274/7.419|6.546/6.735/6.777|FAIL|
+|DA|15|warm|wall_ms|4.982/5.059/5.065|5.972/7.180/7.338|FAIL|
+|DA|15|warm|cpu_ms|4.983/5.060/5.066|5.973/7.181/7.338|FAIL|
+|V4|5|cold|wall_ms|6.843/10.134/10.302|8.224/12.012/17.425|FAIL|
+|V4|5|cold|cpu_ms|6.834/10.128/10.303|8.223/11.997/17.427|FAIL|
+|V4|5|warm|wall_ms|6.099/9.110/9.683|6.870/7.960/10.674|FAIL|
+|V4|5|warm|cpu_ms|6.089/9.111/9.683|6.869/7.961/10.677|FAIL|
+|V4|10|cold|wall_ms|6.534/7.811/7.826|7.417/7.684/7.931|FAIL|
+|V4|10|cold|cpu_ms|6.535/7.812/7.827|7.414/7.685/7.932|FAIL|
+|V4|10|warm|wall_ms|5.678/5.729/5.786|6.818/7.990/8.089|FAIL|
+|V4|10|warm|cpu_ms|5.679/5.730/5.786|6.818/7.991/8.091|FAIL|
+|V4|15|cold|wall_ms|7.054/8.601/8.738|8.006/8.380/8.563|FAIL|
+|V4|15|cold|cpu_ms|7.054/8.602/8.739|8.007/8.381/8.564|FAIL|
+|V4|15|warm|wall_ms|5.964/6.066/6.090|7.338/8.774/9.126|FAIL|
+|V4|15|warm|cpu_ms|5.964/6.067/6.091|7.338/8.775/9.127|FAIL|
+
+Exact DA native lifecycle run53228835643 SUCCESS7/7 each original/new, D PASS; same six actual PG fixture lifecycle plus distinct-credential control: original signed GD BUY8 partial/full/replay, hard SELL8+rollback/receipt before AMGN candidate BUY2 released, duplicate0, three SATISFIED/FILLED, final AMGN2, actual fake native token1/balance12/cash3/posts3 same; distinct credentials old mismatch3/token1 -> new matched0 mismatch/token2. Five retained descriptive mean/P95=max ms whole389.004→388.450 /393.181→397.611; seed77.657→77.169 /81.167→79.084; SELL62.450→62.501 /63.352→65.875; SELL+receipt119.083→119.019 /119.783→122.933; held BUY178.051→179.149 /180.790→188.972. Priority tails mixed/worse, one holding+candidate only, no whole-simulation clock or authenticated source. All gates not met. **Final HOLD no more token optimization/profiling/reruns, no product PR, merge/deploy/ops.** Parent directs distinct next integration blocker.
