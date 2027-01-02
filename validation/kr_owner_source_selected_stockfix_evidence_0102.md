@@ -1,0 +1,48 @@
+# Selected source-owner default stock exact disposable guard fix: 11/11 actual PASS
+
+Exact [53281785349](https://github.com/Jeihyuck/Jeihyuck-rolling-k-auto-trade-KIS-refacored/actions/runs/53281785349) at `981d97949b5f6cc1591b3276d6bfa808e73b8348`: **11/11 actual original default balance methods PASS/no skip**. Original raw selected run53281367422 28/39 (21 selected actual pass, 7 default actual pass, 11 explicit guard SKIPs/no-skip gate failures) fully read-only aggregated exact all39 run53281685676, evidence6ba56f31847999df589ee16e060b08e863a5bb95. Only environment correction for exact original existing disposable CI guard V4_DISPOSABLE_CI_SCHEMA=1 and LIVE_TRADING_ENABLED=0 in separate 11 cases; original source verifies exact local PG db/user/port before original disposable schema reset. No selected rerun, source changes, production schema, policy, operations, auth or merge. Combined separate exact validation 21/21 selected +18/18 default, initial raw failures retained. Product remains NO-START/HOLD: sampled race PENDING retained, old direct bridge mixed version still retires new native advisory, original current source auth absent, exact normal 35 joined reads overhead and no bounded execution or continuous protection.
+
+- 165005943275 exact-default-stock (balance, test_actual_stop_during_post_source_result_discards_hint): success
+  - 2027-01-02T10:02:01.3640027Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:02:03.5699540Z Ran 1 test in 0.750s
+  - 2027-01-02T10:02:03.5700009Z OK
+- 165005943616 exact-default-stock (balance, test_actual_stop_during_source_discards_returned_hint): success
+  - 2027-01-02T10:01:55.1618034Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:01:57.6478153Z Ran 1 test in 0.611s
+  - 2027-01-02T10:01:57.6479001Z OK
+- 165005943732 exact-default-stock (balance, test_kr_balance_blocked_recovery): success
+  - 2027-01-02T10:01:57.6720817Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:02:00.2736956Z Ran 1 test in 0.828s
+  - 2027-01-02T10:02:00.2737473Z OK
+- 165005943631 exact-default-stock (balance, test_kr_native_buy_partial_and_full_account_admission): success
+  - 2027-01-02T10:02:06.8434717Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:02:10.4657282Z Ran 1 test in 1.050s
+  - 2027-01-02T10:02:10.4657507Z OK
+- 165005943738 exact-default-stock (balance, test_kr_native_failed_source_backoff): success
+  - 2027-01-02T10:02:09.5823761Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:02:13.2132013Z Ran 1 test in 1.539s
+  - 2027-01-02T10:02:13.2132351Z OK
+- 165005943591 exact-default-stock (balance, test_kr_original_book_blocked_renewal): success
+  - 2027-01-02T10:01:59.6944039Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:02:02.7660404Z Ran 1 test in 1.308s
+  - 2027-01-02T10:02:02.7660861Z OK
+- 165005943657 exact-default-stock (balance, test_never_started_or_failed_competitor_cannot_invoke_balance): success
+  - 2027-01-02T10:02:00.5212214Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:02:02.5978875Z Ran 1 test in 0.505s
+  - 2027-01-02T10:02:02.5979149Z OK
+- 165005943670 exact-default-stock (balance, test_us_balance_blocked_recovery): success
+  - 2027-01-02T10:02:08.7178567Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:02:11.4686620Z Ran 1 test in 0.821s
+  - 2027-01-02T10:02:11.4687237Z OK
+- 165005943547 exact-default-stock (balance, test_us_native_buy_partial_and_full_no_unproved_admission): success
+  - 2027-01-02T10:01:52.6864869Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:01:55.1497567Z Ran 1 test in 1.216s
+  - 2027-01-02T10:01:55.1498127Z OK
+- 165005943783 exact-default-stock (balance, test_us_native_failed_source_backoff): success
+  - 2027-01-02T10:02:00.1205690Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:02:02.6890167Z Ran 1 test in 1.017s
+  - 2027-01-02T10:02:02.6890827Z OK
+- 165005943686 exact-default-stock (balance, test_us_original_book_blocked_renewal): success
+  - 2027-01-02T10:02:14.9758982Z [36;1massert r.testsRun==1 and r.wasSuccessful() and not r.skipped[0m
+  - 2027-01-02T10:02:17.9812785Z Ran 1 test in 1.114s
+  - 2027-01-02T10:02:17.9812964Z OK
