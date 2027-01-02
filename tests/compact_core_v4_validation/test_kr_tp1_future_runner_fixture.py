@@ -68,7 +68,15 @@ class KRFutureNativeRunner(KRDownstreamNativeFixture):
             max(x["high"] for x in source.proof.rows)))
         m=KRFutureRunnerFixture(old,runtime=self.rt,scope=self.scope,source=source,native_balance=native)
         self.manager=m
-        prior=m.read_current()
+        # Expose the historical/current boundary separately, no silent
+        # generic audit status while establishing this exact positive fixture.
+        with self.engine.begin() as c:historical=m.chain(c,current=False)[0]
+        self.assertEqual(old_ledger.digest,historical.digest)
+        from hashlib import sha256
+        self.assertEqual(sha256(self.scope.account.encode()).hexdigest(),native.account_scope)
+        self.assertTrue(m.raw_balance_current(self.custody()))
+        with self.engine.begin() as c:current=m.chain(c,current=True)[0]
+        prior=m.read_current();self.assertEqual(current,prior)
         self.assertEqual(("KR_TYPED_PREFIX_AUDIT_ONLY",None,5,("PROFIT_DEFENSE_PARTIAL","RUNNER_FINAL")),
             (prior.status,prior.next_stage,prior.holding,prior.eligible_runner))
         self.assertEqual(old_ledger.digest,prior.digest)
@@ -76,8 +84,10 @@ class KRFutureNativeRunner(KRDownstreamNativeFixture):
                 replace(source,calendar=replace(cal,entry_date=date(2026,12,23)))):
             m.source=bad;self.assertEqual("KR_TYPED_PREFIX_UNPROVEN",m.read_current().status)
         m.source=source
-        m.native_balance=replace(native,rows_sha256="d"*64)
-        self.assertEqual("KR_TYPED_PREFIX_UNPROVEN",m.read_current().status)
+        for bad_balance in (replace(native,rows_sha256="d"*64),replace(native,account_scope=self.scope.account)):
+            m.native_balance=bad_balance
+            self.assertFalse(m.raw_balance_current(self.custody()))
+            self.assertEqual("KR_TYPED_PREFIX_UNPROVEN",m.read_current().status)
         m.native_balance=native
         self.assertEqual(prior,m.read_current())
         captures={};receivers={}

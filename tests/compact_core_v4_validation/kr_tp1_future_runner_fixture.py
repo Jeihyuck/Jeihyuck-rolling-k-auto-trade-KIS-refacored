@@ -86,7 +86,7 @@ class KRFutureRunnerFixture(KRDownstreamFixture):
     def raw_balance_current(self,h):
         try:
             raw=self.native_balance;p=h["account_source_proof"]
-            need(type(raw) is OriginalBalance and raw.market=="KR" and raw.account_scope==self.scope.account
+            need(type(raw) is OriginalBalance and raw.market=="KR" and raw.account_scope==sha256(self.scope.account.encode()).hexdigest()==self.account["account"]
                 and raw.epoch==self.scope.epoch and raw.trade_date==self.scope.trading_date
                 and raw.source=="kis_authenticated_balance" and raw.complete is raw.authoritative is raw.all_exchanges is True
                 and raw.rows==(CustodyRow(self.symbol,h["holding"],h["orderable"]),)
