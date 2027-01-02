@@ -1,7 +1,7 @@
-name: V4 TP1 common orderless continuation validation (never merge)
+name: V4 exact old orderless regression after actual ordinal2 source extension
 on:
   push:
-    branches: [cc-v4-tp1-common-orderless-continuation-20270102]
+    branches: [validation-cc-v4-common-actual-second-regression-0102]
     paths: ['.github/workflows/v4-tp1-common-orderless-continuation.yml']
 permissions:
   contents: read
@@ -36,12 +36,14 @@ jobs:
         run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11
       - name: test unchanged exact approved runtime only
         run: |
-          test "$(git rev-parse HEAD^)" = 077ee4a3dc9fd74546821aaf033b0cf940449591
-          test "$(git rev-parse HEAD^^)" = 9618ba0353a1f76741eef0eb3157bc60aaa473c1
-          test "$(git rev-parse HEAD^^^)" = 8021a910463916bd35ba6f5b033c89bb871786f6
-          test "$(git rev-parse HEAD^^^^)" = a59bbeeb2c5692ae72f4bca5add9496c4291d01a
-          test "$(git rev-parse HEAD^^^^^)" = d232515e7375610fc4e94e9bcbdd788dbb818827
-          test "$(git hash-object tests/compact_core_v4_validation/tp1_common_orderless_continuation.py)" = 982842064182c667f9d368618ef3ec686af42889
+          test "$(git rev-parse HEAD^)" = 32793e00621c5ab230865ff92f1f52708f863148
+          test "$(git rev-parse HEAD^^)" = 187d48c0236556d9d03b3e64a34190a9a722bde6
+          test "$(git rev-parse HEAD^^^)" = 077ee4a3dc9fd74546821aaf033b0cf940449591
+          test "$(git rev-parse HEAD^^^^)" = 9618ba0353a1f76741eef0eb3157bc60aaa473c1
+          test "$(git rev-parse HEAD^^^^^)" = 8021a910463916bd35ba6f5b033c89bb871786f6
+          test "$(git rev-parse HEAD^^^^^^)" = a59bbeeb2c5692ae72f4bca5add9496c4291d01a
+          test "$(git rev-parse HEAD^^^^^^^)" = d232515e7375610fc4e94e9bcbdd788dbb818827
+          test "$(git hash-object tests/compact_core_v4_validation/tp1_common_orderless_continuation.py)" = fe3b50e2c1daf9eb41859af2de0c61838d97efaa
           test "$(git hash-object tests/compact_core_v4_validation/test_tp1_common_orderless_continuation.py)" = 65f96c5eb3d0efc8f5e40c81e6686104edf983bf
           test "$(git hash-object tests/compact_core_v4_db/test_tp1_common_original_baseline.py)" = 34b810137e311f6acd35b8eb2a55a0de40333764
           git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 -- trader/ migrations/ scripts/
