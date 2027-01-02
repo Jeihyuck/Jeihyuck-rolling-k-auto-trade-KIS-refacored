@@ -23,6 +23,12 @@ from tests.us.test_us_preclaim_scoped_worker_and_atomic_sell_20261231 import rea
 ARM=os.environ["DA_CHASE_ARM"];assert ARM in ("old","fixed")
 from trader.us.execution import kis_us_client as token_module
 from trader.us.execution.kis_us_registry import get_tr_info as exact_registry, TOKEN_PATH
+from pathlib import Path
+from hashlib import sha1
+module_path=Path(token_module.__file__).resolve()
+assert module_path==Path(os.environ["DA_EXACT_TREE"]).resolve()/"trader/us/execution/kis_us_client.py",module_path
+module_raw=module_path.read_bytes()
+assert sha1(("blob "+str(len(module_raw))+chr(0)).encode()+module_raw).hexdigest()==("eb5e015fbeb40570a34afa7f9152f97280985a76" if ARM=="old" else "b1d880bdd3c44eef954e56af5fb0e0863f6a30b5")
 
 def reset_auth(m,tmp):
     d=tmp/"private-token-scope";d.mkdir(mode=0o700)
@@ -42,7 +48,6 @@ def restore_client(m,c,key="fixture-key-A",secret="fixture-secret-A"):
 @pytest.mark.parametrize("rep",range(6))
 def test_native_same_account_sell_receipt_rollback_while_buy_waits(amgn_pg_engine,monkeypatch,tmp_path,rep):
     engine=amgn_pg_engine
-    reset_auth(monkeypatch,tmp_path)
     # Reuse the exact existing real Stage4 worker proof fixture. Only its
     # test-broker isinstance substitution is restored to actual native client.
     from trader.us.execution import order_router as route_module
@@ -56,6 +61,7 @@ def test_native_same_account_sell_receipt_rollback_while_buy_waits(amgn_pg_engin
     monkeypatch.setattr(prior.fixture,"setup_route",route_setup)
     router,repos,worker,sell_client,unused,state,counts,reset,_=prior.setup(engine,monkeypatch,tmp_path)
     reset("overlap");refresh_holder["refresh"]()
+    reset_auth(monkeypatch,tmp_path)
     # The original synthetic 5-order shape fixture defines GD, NYSE, 8,
     # price382.69. This is a new controlled account, not historic market data.
     shape=prior.fixture.SHAPES[0];assert shape==("GD","NYSE",8,382.69)
