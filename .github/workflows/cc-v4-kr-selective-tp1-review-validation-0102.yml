@@ -1,0 +1,59 @@
+name: KR selective TP1 isolated policy review (validation only)
+on:
+  push:
+    branches: [cc-v4-kr-selective-tp1-policy-review-0102-validation]
+permissions:
+  contents: read
+jobs:
+  pure-policy-and-native-threshold:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact reviewed artifact and standard offline guard
+        run: |
+          test "$(git rev-parse HEAD^)" = "a7ea5e3f39b370c3aa23aef9b711b3ba5e6e0b75"
+          test "$(git rev-parse HEAD:trader/compact_core_v4/kr_selective_tp1_review.py)" = "f4be9d1804a5c2f0ffde9817fd32466c2b20b4b9"
+          test "$(git rev-parse HEAD:tests/compact_core_v4/test_kr_selective_tp1_review.py)" = "b0f6c114338d8a2b29c331c9633d5aac0856c796"
+          test "$(git rev-parse HEAD:trader/compact_core_v4/kr_tp_protection.py)" = "b21ef833b65a07db4e66a2016ed725adf64c8ff3"
+          rm -f .env .env.local .env.price_limit
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 python tests/compact_core_v4/run_offline.py
+  unchanged-native-reservation-receipt-runner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+      - name: Exact legacy native route remains unchanged (not candidate integration)
+        run: |
+          test "$(git rev-parse HEAD:trader/compact_core_v4/kr_session_runtime.py)" = "81f8ed2c253e72f057ab21d22463d9765d004d4a"
+          test "$(git rev-parse HEAD:trader/compact_core_v4/kr_pb1_native_proposal.py)" = "e87c2fa32152c468227b8c15dca6fad8d1e4dd28"
+          test "$(git rev-parse HEAD:trader/compact_core_v4/kr_tp_stage_ledger.py)" = "d66e613d3c8f4e3961ac252a39ba8dc912a3dfc2"
+          rm -f .env .env.local .env.price_limit
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 python tests/compact_core_v4_db/run_isolated.py
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 python tests/compact_core_v4_db/run_isolated.py
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" python tests/compact_core_v4_ws_wire/run_wire_isolated.py
