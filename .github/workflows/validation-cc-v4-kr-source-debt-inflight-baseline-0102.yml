@@ -1,0 +1,143 @@
+name: Validation-only held KR source correction during in-flight native entry baseline
+on:
+  push:
+    branches: ["validation-cc-v4-kr-source-debt-inflight-baseline-0102"]
+permissions:
+  contents: read
+jobs:
+  original-http-producer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original DA source and existing tests
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 06d7407c04e91b1cf5beab3edbb31fdd07a531d5
+          git diff --exit-code HEAD^ HEAD -- trader tests migrations scripts
+          git worktree add --detach "$RUNNER_TEMP/da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/kis_wrapper.py")" = fbfe63b2456f7a2f247a36d0921ed003fd65f42a
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/kr/opening_bar_contract.py")" = 2552bb70dec99c203e52a7469bc4f2287254c447
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/kr/test_kr_pb1_minute_egw_final_retry.py")" = 1a3d14a7561b74027a8203a99aebeec088d1e84a
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/kr/test_kr_pb1_minute_native_conflicts.py")" = 01cb272ceb07aadd75f425c03b9be8dcddfa9fa7
+          test "$(git hash-object validation/kr_native_source_debt_baseline_capture_0102.py)" = 53304e729d54ccee387af9a122e39903968544c1
+          cd "$RUNNER_TEMP/da"
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1 pytest
+          mkdir -p "$RUNNER_TEMP/font" "$RUNNER_TEMP/capture"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: Actual exact original native fake HTTP source/immutable body capture with actual 6.2s continuous synthetic-market anchor spacing
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/da"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" MPLCONFIGDIR="$RUNNER_TEMP/font" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice STRATEGY_ENV=practice KIS_HTTP_BLOCK=1 PYTHON_DOTENV_DISABLED=1 CANO=00000000 ACNT_PRDT_CD=01 KR_SOURCE_DEBT_CAPTURE="$RUNNER_TEMP/capture/source-debt.json" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" python - <<'PY'
+          import os,sys,runpy,requests
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          requests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError("no real HTTP"))
+          from trader import kis_wrapper as k
+          from trader.kr import opening_bar_contract as p
+          import hashlib
+          from pathlib import Path
+          for mod,path,blob in [(k,"trader/kis_wrapper.py","fbfe63b2456f7a2f247a36d0921ed003fd65f42a"),(p,"trader/kr/opening_bar_contract.py","2552bb70dec99c203e52a7469bc4f2287254c447")]:
+              actual=Path(mod.__file__).resolve();assert actual==Path.cwd()/path
+              b=actual.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()==blob
+          runpy.run_path(os.environ["GITHUB_WORKSPACE"]+"/validation/kr_native_source_debt_baseline_capture_0102.py",run_name="__main__")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exact-native-kr-source-debt-baseline-capture
+          path: ${{ runner.temp }}/capture/source-debt.json
+          if-no-files-found: error
+  actual-held-851-inflight-baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: original-http-producer
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+        boundary: [reserve,arm,final]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: exact-native-kr-source-debt-baseline-capture
+          path: ${{ runner.temp }}/capture
+      - name: Exact held 851 original runtime and fixture only, fresh PG per boundary
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/held" 23f069b9394dca2d09f2a7a877154c0269263fd4
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/owned_native_minute_entry.py")" = 446c54e9e907a6e7219865e9eb1a795901a5a8cc
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/native_bar_adapter.py")" = 93701878f353221d1e130efe897bbe4a8c0a916d
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/buy_decision_handoff.py")" = df9bac1888c3470d413657f44f86a1fbdf30c546
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/buy_preio_fence.py")" = 937696dbf38d22ba01d6dea87c733e49b762bcec
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/kr_session_runtime.py")" = bf62860864554fb0a649798f1ee965efab8b5144
+          test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_owned_native_minute_entry.py")" = 90a5df47729792a99c09933d748bb9db1a5c8edc
+          test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_owned_kr_session_driver.py")" = 57f5151047289609896d56424926cfbb6c2d447a
+          test "$(git hash-object validation/test_kr_native_source_debt_baseline_0102.py)" = f29f300f7515867b053755c0ce20e22705e7aa95
+          git -C "$RUNNER_TEMP/held" diff --exit-code HEAD -- trader tests migrations
+          cd "$RUNNER_TEMP/held"
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1
+          mkdir -p "$RUNNER_TEMP/font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: Actual correction while original native callback paused before reserve arm or final fake
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/held"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$GITHUB_WORKSPACE/validation" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice STRATEGY_ENV=practice KIS_HTTP_BLOCK=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_MINUTE_LOAD="${{ matrix.load }}" KR_SOURCE_DEBT_BOUNDARY="${{ matrix.boundary }}" KR_SOURCE_DEBT_CAPTURE="$RUNNER_TEMP/capture/source-debt.json" SOURCE_ROOT="$PWD" python - <<'PY' | tee "$RUNNER_TEMP/inflight.log"
+          import os,sys,unittest,hashlib,requests,psycopg2
+          from pathlib import Path
+          from contextlib import closing
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          requests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError("no real HTTP"))
+          with closing(psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")) as db:
+              db.set_session(readonly=True)
+              with db.cursor() as c:
+                  c.execute("SELECT current_database(),current_user,current_setting('server_version_num'),current_setting('transaction_read_only'),to_regclass('public.cc_v4_iso_advisory_reservation')")
+                  name,user,v,ro,prior=c.fetchone()
+                  assert (name,user,ro,prior)==("cc_v4_isolated","postgres","on",None) and v.startswith("16")
+          from trader.compact_core_v4 import owned_native_minute_entry as o,buy_decision_handoff as h,buy_preio_fence as p
+          for mod,path,blob in [(o,"owned_native_minute_entry.py","446c54e9e907a6e7219865e9eb1a795901a5a8cc"),(h,"buy_decision_handoff.py","df9bac1888c3470d413657f44f86a1fbdf30c546"),(p,"buy_preio_fence.py","937696dbf38d22ba01d6dea87c733e49b762bcec")]:
+              actual=Path(mod.__file__).resolve();assert actual==Path(os.environ["SOURCE_ROOT"])/"trader/compact_core_v4"/path
+              b=actual.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()==blob
+          from test_kr_native_source_debt_baseline_0102 import ActualSourceDebtBaseline
+          r=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([ActualSourceDebtBaseline("test_source_correction_during_actual_entry_callback")]))
+          assert r.testsRun==1 and r.wasSuccessful() and not r.skipped
+          PY
+          test "$(grep -c '^KR_SOURCE_DEBT_BASELINE ' "$RUNNER_TEMP/inflight.log")" = 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kr-source-debt-inflight-${{ matrix.load }}-${{ matrix.boundary }}
+          path: ${{ runner.temp }}/inflight.log
