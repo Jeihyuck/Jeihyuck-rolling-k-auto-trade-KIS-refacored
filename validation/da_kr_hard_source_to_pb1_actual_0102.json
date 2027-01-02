@@ -1,0 +1,554 @@
+{
+  "run": 53298058460,
+  "base": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+  "fixture": "65c61f4b8e2be3fc792777396296cda01693cb05",
+  "results": [
+    {
+      "job": 165057363670,
+      "name": "source (15, clean)",
+      "conclusion": "success",
+      "result": {
+        "boundaries": [
+          {
+            "acquired": true,
+            "at": "claim",
+            "code": "123450",
+            "phase": "day",
+            "proof": true,
+            "qty": 3
+          },
+          {
+            "at": "fake",
+            "code": "123450",
+            "phase": "day",
+            "proof": true,
+            "qty": 3
+          },
+          {
+            "acquired": true,
+            "at": "claim",
+            "code": "123451",
+            "phase": "close",
+            "proof": true,
+            "qty": 10
+          },
+          {
+            "at": "fake",
+            "code": "123451",
+            "phase": "close",
+            "proof": true,
+            "qty": 10
+          }
+        ],
+        "claim": {
+          "active": null,
+          "attempts": [
+            [
+              3,
+              3,
+              "FILLED",
+              true
+            ]
+          ],
+          "cum": 3,
+          "key": "020366cb09179047a04c10bdfac20650c4f05e7033d740cae0635e9bc4622b9c",
+          "remaining": 0,
+          "state": "SATISFIED",
+          "target": 3
+        },
+        "fakes": [
+          [
+            "123450",
+            3
+          ],
+          [
+            "123451",
+            10
+          ]
+        ],
+        "get_count": 8,
+        "holds": 15,
+        "marks": [
+          {
+            "code": "123450",
+            "holding": 10,
+            "orderable": 3,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "ORDER_OK",
+            "submitted": 1,
+            "wall_ms": 110.225904,
+            "window": "day"
+          },
+          {
+            "code": "123450",
+            "holding": 7,
+            "orderable": 7,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "EXECUTION_ACTION_ALREADY_SATISFIED",
+            "submitted": 0,
+            "wall_ms": 25.839581,
+            "window": "day"
+          },
+          {
+            "code": "123450",
+            "holding": 7,
+            "orderable": 7,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "EXECUTION_ACTION_ALREADY_SATISFIED",
+            "submitted": 0,
+            "wall_ms": 16.563937,
+            "window": "close"
+          },
+          {
+            "code": "123451",
+            "holding": 10,
+            "orderable": 10,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "ORDER_OK",
+            "submitted": 1,
+            "wall_ms": 49.093394,
+            "window": "close"
+          }
+        ],
+        "mode": "clean",
+        "native_ccdl": 8,
+        "production": false,
+        "sibling_econ": [
+          10,
+          "940.0",
+          1
+        ],
+        "source_auth": false,
+        "target_econ": [
+          3,
+          "282.0",
+          1
+        ],
+        "target_holding": 7
+      }
+    },
+    {
+      "job": 165057364025,
+      "name": "source (15, invalidated_after_claim)",
+      "conclusion": "success",
+      "result": {
+        "boundaries": [
+          {
+            "acquired": true,
+            "at": "claim",
+            "code": "123450",
+            "phase": "day",
+            "proof": true,
+            "qty": 3
+          },
+          {
+            "at": "fake",
+            "code": "123450",
+            "phase": "day",
+            "proof": false,
+            "qty": 3
+          }
+        ],
+        "fakes": [
+          [
+            "123450",
+            3
+          ]
+        ],
+        "get_count": 2,
+        "holds": 15,
+        "marks": [
+          {
+            "code": "123450",
+            "holding": 10,
+            "orderable": 3,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "ORDER_OK",
+            "submitted": 1,
+            "wall_ms": 282.684012,
+            "window": "day"
+          }
+        ],
+        "mode": "invalidated_after_claim",
+        "production": false,
+        "source_auth": false,
+        "target_econ": [
+          0,
+          "0",
+          0
+        ],
+        "target_holding": 10
+      }
+    },
+    {
+      "job": 165057364035,
+      "name": "source (10, clean)",
+      "conclusion": "success",
+      "result": {
+        "boundaries": [
+          {
+            "acquired": true,
+            "at": "claim",
+            "code": "123450",
+            "phase": "day",
+            "proof": true,
+            "qty": 3
+          },
+          {
+            "at": "fake",
+            "code": "123450",
+            "phase": "day",
+            "proof": true,
+            "qty": 3
+          },
+          {
+            "acquired": true,
+            "at": "claim",
+            "code": "123451",
+            "phase": "close",
+            "proof": true,
+            "qty": 10
+          },
+          {
+            "at": "fake",
+            "code": "123451",
+            "phase": "close",
+            "proof": true,
+            "qty": 10
+          }
+        ],
+        "claim": {
+          "active": null,
+          "attempts": [
+            [
+              3,
+              3,
+              "FILLED",
+              true
+            ]
+          ],
+          "cum": 3,
+          "key": "2c967f3f4087f0cdeade4c5b239d4d9395a4728f13777c563bf102ce0dbc9172",
+          "remaining": 0,
+          "state": "SATISFIED",
+          "target": 3
+        },
+        "fakes": [
+          [
+            "123450",
+            3
+          ],
+          [
+            "123451",
+            10
+          ]
+        ],
+        "get_count": 8,
+        "holds": 10,
+        "marks": [
+          {
+            "code": "123450",
+            "holding": 10,
+            "orderable": 3,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "ORDER_OK",
+            "submitted": 1,
+            "wall_ms": 139.116684,
+            "window": "day"
+          },
+          {
+            "code": "123450",
+            "holding": 7,
+            "orderable": 7,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "EXECUTION_ACTION_ALREADY_SATISFIED",
+            "submitted": 0,
+            "wall_ms": 25.881571,
+            "window": "day"
+          },
+          {
+            "code": "123450",
+            "holding": 7,
+            "orderable": 7,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "EXECUTION_ACTION_ALREADY_SATISFIED",
+            "submitted": 0,
+            "wall_ms": 18.373744,
+            "window": "close"
+          },
+          {
+            "code": "123451",
+            "holding": 10,
+            "orderable": 10,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "ORDER_OK",
+            "submitted": 1,
+            "wall_ms": 56.044613,
+            "window": "close"
+          }
+        ],
+        "mode": "clean",
+        "native_ccdl": 8,
+        "production": false,
+        "sibling_econ": [
+          10,
+          "940.0",
+          1
+        ],
+        "source_auth": false,
+        "target_econ": [
+          3,
+          "282.0",
+          1
+        ],
+        "target_holding": 7
+      }
+    },
+    {
+      "job": 165057364046,
+      "name": "source (10, invalidated_after_claim)",
+      "conclusion": "success",
+      "result": {
+        "boundaries": [
+          {
+            "acquired": true,
+            "at": "claim",
+            "code": "123450",
+            "phase": "day",
+            "proof": true,
+            "qty": 3
+          },
+          {
+            "at": "fake",
+            "code": "123450",
+            "phase": "day",
+            "proof": false,
+            "qty": 3
+          }
+        ],
+        "fakes": [
+          [
+            "123450",
+            3
+          ]
+        ],
+        "get_count": 2,
+        "holds": 10,
+        "marks": [
+          {
+            "code": "123450",
+            "holding": 10,
+            "orderable": 3,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "ORDER_OK",
+            "submitted": 1,
+            "wall_ms": 463.297241,
+            "window": "day"
+          }
+        ],
+        "mode": "invalidated_after_claim",
+        "production": false,
+        "source_auth": false,
+        "target_econ": [
+          0,
+          "0",
+          0
+        ],
+        "target_holding": 10
+      }
+    },
+    {
+      "job": 165057364072,
+      "name": "source (5, clean)",
+      "conclusion": "success",
+      "result": {
+        "boundaries": [
+          {
+            "acquired": true,
+            "at": "claim",
+            "code": "123450",
+            "phase": "day",
+            "proof": true,
+            "qty": 3
+          },
+          {
+            "at": "fake",
+            "code": "123450",
+            "phase": "day",
+            "proof": true,
+            "qty": 3
+          },
+          {
+            "acquired": true,
+            "at": "claim",
+            "code": "123451",
+            "phase": "close",
+            "proof": true,
+            "qty": 10
+          },
+          {
+            "at": "fake",
+            "code": "123451",
+            "phase": "close",
+            "proof": true,
+            "qty": 10
+          }
+        ],
+        "claim": {
+          "active": null,
+          "attempts": [
+            [
+              3,
+              3,
+              "FILLED",
+              true
+            ]
+          ],
+          "cum": 3,
+          "key": "d84b9f55b20db4dc025efade672b79aac6f02cf392734f843b094184d6765b07",
+          "remaining": 0,
+          "state": "SATISFIED",
+          "target": 3
+        },
+        "fakes": [
+          [
+            "123450",
+            3
+          ],
+          [
+            "123451",
+            10
+          ]
+        ],
+        "get_count": 8,
+        "holds": 5,
+        "marks": [
+          {
+            "code": "123450",
+            "holding": 10,
+            "orderable": 3,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "ORDER_OK",
+            "submitted": 1,
+            "wall_ms": 117.407962,
+            "window": "day"
+          },
+          {
+            "code": "123450",
+            "holding": 7,
+            "orderable": 7,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "EXECUTION_ACTION_ALREADY_SATISFIED",
+            "submitted": 0,
+            "wall_ms": 15.539169,
+            "window": "day"
+          },
+          {
+            "code": "123450",
+            "holding": 7,
+            "orderable": 7,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "EXECUTION_ACTION_ALREADY_SATISFIED",
+            "submitted": 0,
+            "wall_ms": 10.554225,
+            "window": "close"
+          },
+          {
+            "code": "123451",
+            "holding": 10,
+            "orderable": 10,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "ORDER_OK",
+            "submitted": 1,
+            "wall_ms": 37.343655,
+            "window": "close"
+          }
+        ],
+        "mode": "clean",
+        "native_ccdl": 8,
+        "production": false,
+        "sibling_econ": [
+          10,
+          "940.0",
+          1
+        ],
+        "source_auth": false,
+        "target_econ": [
+          3,
+          "282.0",
+          1
+        ],
+        "target_holding": 7
+      }
+    },
+    {
+      "job": 165057364151,
+      "name": "source (5, invalidated_after_claim)",
+      "conclusion": "success",
+      "result": {
+        "boundaries": [
+          {
+            "acquired": true,
+            "at": "claim",
+            "code": "123450",
+            "phase": "day",
+            "proof": true,
+            "qty": 3
+          },
+          {
+            "at": "fake",
+            "code": "123450",
+            "phase": "day",
+            "proof": false,
+            "qty": 3
+          }
+        ],
+        "fakes": [
+          [
+            "123450",
+            3
+          ]
+        ],
+        "get_count": 2,
+        "holds": 5,
+        "marks": [
+          {
+            "code": "123450",
+            "holding": 10,
+            "orderable": 3,
+            "page_count": 2,
+            "proof_at_input": true,
+            "result": "ORDER_OK",
+            "submitted": 1,
+            "wall_ms": 85.141448,
+            "window": "day"
+          }
+        ],
+        "mode": "invalidated_after_claim",
+        "production": false,
+        "source_auth": false,
+        "target_econ": [
+          0,
+          "0",
+          0
+        ],
+        "target_holding": 10
+      }
+    }
+  ],
+  "disposition": "6/6 diagnostic; source proof not enforced at original route. No product."
+}
