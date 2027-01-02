@@ -31,6 +31,16 @@ def qty(v):return type(v) is int and v>=0
 def clock(v):return isinstance(v,datetime) and v.tzinfo is not None and v.utcoffset() is not None
 def amount(v):return type(v) is Decimal and v.is_finite() and v>=0
 
+def _native_order_key(market,trade_date,exchange,number):
+    if not text(number):raise ValueError("native order identity")
+    numeric=number.isascii() and number.isdecimal()
+    if market=="KR":
+        if not numeric or len(number)!=10 or int(number)<=0:raise ValueError("canonical KR original identity")
+    elif market=="US" and numeric:
+        if int(number)<=0:raise ValueError("positive US numeric identity")
+        number=str(int(number))
+    return (trade_date,exchange,number)
+
 def _parse(raw):
     def unique(pairs):
         out={}
@@ -145,6 +155,8 @@ class NativeCancelSourceFixture:
 
     def valid(self):
         try:
+            if (type(self.raw_pages_json) is not str or not 0<len(self.raw_pages_json)<=262144
+                    or len(self.raw_pages_json.encode("utf-8"))>262144):return False
             raw=_parse(self.raw_pages_json)
             return (self.market in ("KR","US") and is_sha(self.account) and is_sha(self.action_key)
                 and all(text(x) for x in (self.symbol,self.epoch,self.cycle,self.attempt_id,self.client_key,
@@ -152,7 +164,8 @@ class NativeCancelSourceFixture:
                 and type(self.trade_date) is date and clock(self.observed_at)
                 and all(qty(x) for x in (self.requested,self.filled,self.cancelled,self.open_qty,self.custody_revision))
                 and self.requested>0 and self.cancelled>0 and self.open_qty==0 and self.filled+self.cancelled==self.requested
-                and type(self.pages) is int and 1<=self.pages<=100 and 0<len(self.raw_pages_json)<=262144
+                and type(self.pages) is int and 1<=self.pages<=100
+                and _native_order_key(self.market,self.trade_date,self.exchange,self.broker_order_no)!=_native_order_key(self.market,self.trade_date,self.exchange,self.cancel_order_no)
                 and type(raw) in (list,dict) and bool(raw) and is_sha(self.raw_pages_digest)
                 and hash_text(self.raw_pages_json)==self.raw_pages_digest and is_sha(self.ack_digest)
                 and amount(self.applied_notional) and ((self.filled==0 and self.receipt_digest is None and self.applied_notional==0)
@@ -218,7 +231,7 @@ class StageAttemptTerminalAudit:
                 and self.action_key==i.action_key and self.target_digest==root.target_digest
                 and (self.previous_terminal_chain_digest is None or is_sha(self.previous_terminal_chain_digest))
                 and type(self.trade_date) is date and i.trade_date<=self.trade_date
-                and (i.market!="KR" or self.broker_order_no.isascii() and self.broker_order_no.isdecimal() and len(self.broker_order_no)==10 and int(self.broker_order_no)>0)
+                and bool(_native_order_key(i.market,self.trade_date,self.exchange,self.broker_order_no))
                 and qty(self.requested_qty) and qty(self.filled_qty) and 0<=self.filled_qty<=self.requested_qty and self.requested_qty>0
                 and amount(self.cumulative_notional)
                 and all(is_sha(x) for x in (self.stage_proof_digest,self.event_id,self.event_digest,self.ack_digest,self.journal_digest,
@@ -307,23 +320,28 @@ def audit_continuation(*,root,legs,action,custody,verify_root,verify_attempt,ver
                 or not callable(verify_attempt) or not callable(verify_current)):return bad("TERMINAL_ATTEMPT_CHAIN_UNPROVEN")
         if action.active_attempt_id is not None or action.action_state in ("IN_FLIGHT","UNCERTAIN","OPEN"):
             return bad("WAIT_ORIGINAL_TERMINAL")
-        total=0;notional=Decimal(0);prefix=None;prior=None;used_ids=set();used_clients=set();used_brokers=set()
+        total=0;notional=Decimal(0);prefix=None;prior=None;used_ids=set();used_clients=set();used_native=set();used_events=set();used_event_digests=set()
         for index,leg in enumerate(legs,1):
             if type(leg) is not StageAttemptTerminalAudit or not leg.valid(root) or leg.ordinal!=index:
                 return bad("TERMINAL_ATTEMPT_CHAIN_UNPROVEN")
             # Distinct native broker identities incl original date/exchange.
             # US numeric ODNO aliases may denote the same order; normalize
             # ASCII positive numeric identity only for collision detection.
-            broker=leg.broker_order_no
-            if root.identity.market=="US" and broker.isascii() and broker.isdecimal() and int(broker)>0:broker=str(int(broker))
-            broker=(leg.trade_date,leg.exchange,broker)
+            native_keys={_native_order_key(root.identity.market,leg.trade_date,leg.exchange,leg.broker_order_no)}
+            if leg.cancel is not None:
+                native_keys.add(_native_order_key(root.identity.market,leg.trade_date,leg.exchange,leg.cancel.cancel_order_no))
+                if len(native_keys)!=2:return bad("TERMINAL_ATTEMPT_CHAIN_UNPROVEN")
             if (leg.previous_terminal_chain_digest!=prefix or leg.attempt_id in used_ids or leg.client_key in used_clients
-                    or broker in used_brokers or leg.requested_qty>root.target_qty-total
+                    or bool(native_keys&used_native) or leg.event_id in used_events or leg.event_digest in used_event_digests
+                    or leg.requested_qty>root.target_qty-total
                     or index==1 and leg.requested_qty!=root.target_qty
-                    or prior is not None and (leg.event_observed_at<=prior.terminal_observed_at or leg.trade_date<prior.trade_date)
+                    or prior is not None and (leg.event_observed_at<=prior.terminal_observed_at or leg.trade_date<prior.trade_date
+                                               or leg.terminal_custody_revision<=prior.terminal_custody_revision
+                                               or leg.terminal_custody_snapshot_id==prior.terminal_custody_snapshot_id)
                     or verify_attempt(root,leg) is not True):
                 return bad("TERMINAL_ATTEMPT_CHAIN_UNPROVEN")
-            used_ids.add(leg.attempt_id);used_clients.add(leg.client_key);used_brokers.add(broker)
+            used_ids.add(leg.attempt_id);used_clients.add(leg.client_key);used_native.update(native_keys)
+            used_events.add(leg.event_id);used_event_digests.add(leg.event_digest)
             total+=leg.filled_qty;notional+=leg.cumulative_notional
             prefix=leg.terminal_chain_digest(root);prior=leg
         remaining=root.target_qty-total

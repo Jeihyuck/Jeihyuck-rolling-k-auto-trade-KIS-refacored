@@ -51,7 +51,7 @@ def leg(r,ordinal,requested,filled,*,prev=None,broker=None,client_override=None,
         pages=[dict(order=b,requested=requested,filled=filled,cancelled=requested-filled,open_qty=0,source="FIXTURE_ONLY")]
         raw=dump(pages)
         cancel=NativeCancelSourceFixture(i.market,i.account_id,r.symbol,i.trading_epoch_id,i.lifecycle_id,
-            i.action_key,aid,key,DAY,ex,b,"cancel-"+str(ordinal),requested,filled,requested-filled,0,
+            i.action_key,aid,key,DAY,ex,b,str(1000+ordinal).zfill(10) if i.market=="KR" else "cancel-"+str(ordinal),requested,filled,requested-filled,0,
             observed,"query-"+str(ordinal),1,raw,hash_text(raw),ack,receipt,notional,"terminal-"+str(ordinal),ordinal*3)
     state="FILLED" if filled==requested else "CANCELLED_PARTIAL_FILL" if filled else "CANCELLED_ZERO_FILL"
     return StageAttemptTerminalAudit(ordinal,aid,key,i.action_key,r.target_digest,prev,DAY,ex,b,requested,filled,notional,state,
@@ -150,7 +150,9 @@ class PureContinuationContractTests(unittest.TestCase):
             replace(a,cumulative_notional=Decimal(0)),replace(a,target_digest=h("wrong")),
             replace(a,proof_kind=LATER_KIND["US"]),replace(a,ordinal=2),replace(a,state="ACKED"),
             replace(a,requested_qty=2),replace(a,previous_terminal_chain_digest=h("unexpected")),
-            replace(a,cancel=replace(a.cancel,raw_pages_digest=h("wrong")))]
+            replace(a,cancel=replace(a.cancel,raw_pages_digest=h("wrong"))),
+            replace(a,cancel=replace(a.cancel,raw_pages_json="x"*262145)),
+            replace(a,cancel=replace(a.cancel,cancel_order_no=a.broker_order_no))]
         for x in variants:self.diagnostic(invoke(r,(x,)),"TERMINAL_ATTEMPT_CHAIN_UNPROVEN")
         # Coherent rehash of raw pages still denied by independent callback.
         raw=dump([dict(order="other",fixture=True)])
@@ -167,6 +169,28 @@ class PureContinuationContractTests(unittest.TestCase):
                   leg(r,2,2,1,prev=a.terminal_chain_digest(r),broker="0001"),
                   leg(r,2,3,1,prev=a.terminal_chain_digest(r))):
             self.diagnostic(invoke(r,(a,x)),"TERMINAL_ATTEMPT_CHAIN_UNPROVEN")
+        # Rehash structurally valid cancellation/source duplicates; common
+        # chain itself must deny even with synthetic matching callbacks.
+        dup_cancel=replace(b.cancel,cancel_order_no=a.cancel.cancel_order_no)
+        dup=replace(b,cancel=dup_cancel,terminal_native_witness_digest=dup_cancel.sha256)
+        self.assertTrue(dup.valid(r));self.diagnostic(invoke(r,(a,dup)),"TERMINAL_ATTEMPT_CHAIN_UNPROVEN")
+        cross=leg(r,2,2,1,prev=a.terminal_chain_digest(r),broker=a.cancel.cancel_order_no)
+        self.assertTrue(cross.valid(r));self.diagnostic(invoke(r,(a,cross)),"TERMINAL_ATTEMPT_CHAIN_UNPROVEN")
+        old_rev=replace(b.cancel,custody_revision=a.terminal_custody_revision)
+        stale=replace(b,cancel=old_rev,terminal_native_witness_digest=old_rev.sha256,terminal_custody_revision=a.terminal_custody_revision)
+        self.assertTrue(stale.valid(r));self.diagnostic(invoke(r,(a,stale)),"TERMINAL_ATTEMPT_CHAIN_UNPROVEN")
+        for duplicate_event in (replace(b,event_id=a.event_id),replace(b,event_digest=a.event_digest)):
+            self.assertTrue(duplicate_event.valid(r));self.diagnostic(invoke(r,(a,duplicate_event)),"TERMINAL_ATTEMPT_CHAIN_UNPROVEN")
+        # Numeric cancel alias conflict is independent of original broker ID.
+        first_cancel=replace(a.cancel,cancel_order_no="100")
+        ca=replace(a,cancel=first_cancel,terminal_native_witness_digest=first_cancel.sha256)
+        cb=leg(r,2,2,1,prev=ca.terminal_chain_digest(r));second_cancel=replace(cb.cancel,cancel_order_no="000100")
+        cb=replace(cb,cancel=second_cancel,terminal_native_witness_digest=second_cancel.sha256)
+        self.assertTrue(ca.valid(r) and cb.valid(r));self.diagnostic(invoke(r,(ca,cb)),"TERMINAL_ATTEMPT_CHAIN_UNPROVEN")
+        # Canonical KR cancel identity likewise cannot repeat.
+        kr=root("KR");ka=leg(kr,1,3,1);kb=leg(kr,2,2,1,prev=ka.terminal_chain_digest(kr))
+        kc=replace(kb.cancel,cancel_order_no=ka.cancel.cancel_order_no);kb=replace(kb,cancel=kc,terminal_native_witness_digest=kc.sha256)
+        self.assertTrue(kb.valid(kr));self.diagnostic(invoke(kr,(ka,kb)),"TERMINAL_ATTEMPT_CHAIN_UNPROVEN")
         legs=(a,b)
         for x in (replace(action(r,legs),target_qty=4),replace(action(r,legs),filled_qty_before_attempt=0),
                   replace(action(r,legs),cumulative_filled_qty=1),replace(action(r,legs),remaining_target_qty=0)):
