@@ -1,0 +1,500 @@
+{
+  "base": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+  "source": "67e6a72bac9d04c47993b5225262b94f89173642",
+  "stock": {
+    "run": 53297442485,
+    "old": 80,
+    "selected": 80,
+    "jobs": [
+      {
+        "name": "stock (old, 1, tests/kr/test_kr_balance_retry_bound.py, 12)",
+        "id": 165055448768,
+        "conclusion": "success"
+      },
+      {
+        "name": "stock (old, 6, tests/kr/test_kr_psbl_order_circuit.py, 8)",
+        "id": 165055448938,
+        "conclusion": "success"
+      },
+      {
+        "name": "stock (old, 4, tests/kr/test_kr_pb1_current_only_original_balance_proof.py, 11)",
+        "id": 165055449005,
+        "conclusion": "success"
+      },
+      {
+        "name": "stock (selected, 4, tests/kr/test_kr_pb1_current_only_original_balance_proof.py, 11)",
+        "id": 165055449029,
+        "conclusion": "success"
+      },
+      {
+        "name": "stock (old, 3, tests/kr/test_kr_balance_freshness_provenance_20261106.py, 9)",
+        "id": 165055449030,
+        "conclusion": "success"
+      },
+      {
+        "name": "stock (selected, 5, tests/test_trading_epoch_broker_guard.py, 32)",
+        "id": 165055449063,
+        "conclusion": "success"
+      },
+      {
+        "name": "stock (selected, 6, tests/kr/test_kr_psbl_order_circuit.py, 8)",
+        "id": 165055449071,
+        "conclusion": "success"
+      },
+      {
+        "name": "stock (selected, 3, tests/kr/test_kr_balance_freshness_provenance_20261106.py, 9)",
+        "id": 165055449078,
+        "conclusion": "success"
+      },
+      {
+        "name": "stock (selected, 1, tests/kr/test_kr_balance_retry_bound.py, 12)",
+        "id": 165055449090,
+        "conclusion": "success"
+      },
+      {
+        "name": "stock (selected, 2, tests/kr/test_kr_balance_opening_evidence.py, 8)",
+        "id": 165055449101,
+        "conclusion": "success"
+      },
+      {
+        "name": "stock (old, 5, tests/test_trading_epoch_broker_guard.py, 32)",
+        "id": 165055449106,
+        "conclusion": "success"
+      },
+      {
+        "name": "stock (old, 2, tests/kr/test_kr_balance_opening_evidence.py, 8)",
+        "id": 165055449157,
+        "conclusion": "success"
+      }
+    ]
+  },
+  "strict_source_timing": {
+    "run": 53297443528,
+    "all_semantics_equivalent": true,
+    "all_gates_failed": true,
+    "selected_source_only": true,
+    "results": [
+      {
+        "job": 165055451973,
+        "name": "paired (5)",
+        "summary": {
+          "all_equivalent": true,
+          "all_strict": false,
+          "gates": [
+            {
+              "checks": {
+                "max": false,
+                "mean": false,
+                "p95": false
+              },
+              "metric": "wall_ms",
+              "old": {
+                "max": 1.573788,
+                "mean": 1.3304073,
+                "p95": 1.439604
+              },
+              "phase": "cold",
+              "selected": {
+                "max": 2.459342,
+                "mean": 1.89497125,
+                "p95": 1.980316
+              }
+            },
+            {
+              "checks": {
+                "max": false,
+                "mean": false,
+                "p95": false
+              },
+              "metric": "cpu_ms",
+              "old": {
+                "max": 1.619132,
+                "mean": 1.34226905,
+                "p95": 1.448938
+              },
+              "phase": "cold",
+              "selected": {
+                "max": 2.470825,
+                "mean": 1.90518235,
+                "p95": 1.990905
+              }
+            },
+            {
+              "checks": {
+                "max": true,
+                "mean": false,
+                "p95": true
+              },
+              "metric": "wall_ms",
+              "old": {
+                "max": 0.211964,
+                "mean": 0.1620064,
+                "p95": 0.188051
+              },
+              "phase": "warm",
+              "selected": {
+                "max": 0.182604,
+                "mean": 0.16248595,
+                "p95": 0.179648
+              }
+            },
+            {
+              "checks": {
+                "max": true,
+                "mean": false,
+                "p95": true
+              },
+              "metric": "cpu_ms",
+              "old": {
+                "max": 0.213162,
+                "mean": 0.1630043,
+                "p95": 0.188962
+              },
+              "phase": "warm",
+              "selected": {
+                "max": 0.183392,
+                "mean": 0.16317014999999999,
+                "p95": 0.180399
+              }
+            },
+            {
+              "checks": {
+                "max": false,
+                "mean": false,
+                "p95": false
+              },
+              "metric": "wall_ms",
+              "old": {
+                "max": 0.644775,
+                "mean": 0.4995806,
+                "p95": 0.569728
+              },
+              "phase": "invalidated",
+              "selected": {
+                "max": 1.181565,
+                "mean": 0.8985156,
+                "p95": 0.964379
+              }
+            },
+            {
+              "checks": {
+                "max": false,
+                "mean": false,
+                "p95": false
+              },
+              "metric": "cpu_ms",
+              "old": {
+                "max": 0.645644,
+                "mean": 0.50037435,
+                "p95": 0.57081
+              },
+              "phase": "invalidated",
+              "selected": {
+                "max": 1.182471,
+                "mean": 0.8993183,
+                "p95": 0.965101
+              }
+            }
+          ],
+          "holds": 5,
+          "pairs": 20,
+          "production": false,
+          "selected_lookup": {
+            "cpu_ms": {
+              "max": 0.077416,
+              "mean": 0.054506425,
+              "p95": 0.071022
+            },
+            "wall_ms": {
+              "max": 0.076355,
+              "mean": 0.053552775,
+              "p95": 0.070217
+            }
+          },
+          "source_only": true
+        }
+      },
+      {
+        "job": 165055452200,
+        "name": "paired (10)",
+        "summary": {
+          "all_equivalent": true,
+          "all_strict": false,
+          "gates": [
+            {
+              "checks": {
+                "max": false,
+                "mean": false,
+                "p95": false
+              },
+              "metric": "wall_ms",
+              "old": {
+                "max": 1.838361,
+                "mean": 1.7868548,
+                "p95": 1.833441
+              },
+              "phase": "cold",
+              "selected": {
+                "max": 2.706788,
+                "mean": 2.64675465,
+                "p95": 2.693132
+              }
+            },
+            {
+              "checks": {
+                "max": false,
+                "mean": false,
+                "p95": false
+              },
+              "metric": "cpu_ms",
+              "old": {
+                "max": 1.848848,
+                "mean": 1.7972512,
+                "p95": 1.843811
+              },
+              "phase": "cold",
+              "selected": {
+                "max": 2.716567,
+                "mean": 2.6579896,
+                "p95": 2.703889
+              }
+            },
+            {
+              "checks": {
+                "max": false,
+                "mean": false,
+                "p95": false
+              },
+              "metric": "wall_ms",
+              "old": {
+                "max": 0.410283,
+                "mean": 0.3655509,
+                "p95": 0.390715
+              },
+              "phase": "warm",
+              "selected": {
+                "max": 0.415962,
+                "mean": 0.3752584,
+                "p95": 0.414901
+              }
+            },
+            {
+              "checks": {
+                "max": false,
+                "mean": false,
+                "p95": false
+              },
+              "metric": "cpu_ms",
+              "old": {
+                "max": 0.412283,
+                "mean": 0.36763945,
+                "p95": 0.392994
+              },
+              "phase": "warm",
+              "selected": {
+                "max": 0.418151,
+                "mean": 0.3775625,
+                "p95": 0.416609
+              }
+            },
+            {
+              "checks": {
+                "max": false,
+                "mean": false,
+                "p95": false
+              },
+              "metric": "wall_ms",
+              "old": {
+                "max": 1.032885,
+                "mean": 0.8795878,
+                "p95": 0.891304
+              },
+              "phase": "invalidated",
+              "selected": {
+                "max": 1.652442,
+                "mean": 1.57168435,
+                "p95": 1.600576
+              }
+            },
+            {
+              "checks": {
+                "max": false,
+                "mean": false,
+                "p95": false
+              },
+              "metric": "cpu_ms",
+              "old": {
+                "max": 1.035459,
+                "mean": 0.8819336,
+                "p95": 0.893548
+              },
+              "phase": "invalidated",
+              "selected": {
+                "max": 1.669541,
+                "mean": 1.5749689500000001,
+                "p95": 1.602942
+              }
+            }
+          ],
+          "holds": 10,
+          "pairs": 20,
+          "production": false,
+          "selected_lookup": {
+            "cpu_ms": {
+              "max": 0.096113,
+              "mean": 0.085499825,
+              "p95": 0.093649
+            },
+            "wall_ms": {
+              "max": 0.0941,
+              "mean": 0.083651225,
+              "p95": 0.091487
+            }
+          },
+          "source_only": true
+        }
+      },
+      {
+        "job": 165055452263,
+        "name": "paired (15)",
+        "summary": {
+          "all_equivalent": true,
+          "all_strict": false,
+          "gates": [
+            {
+              "checks": {
+                "max": false,
+                "mean": false,
+                "p95": false
+              },
+              "metric": "wall_ms",
+              "old": {
+                "max": 1.526918,
+                "mean": 1.4723746,
+                "p95": 1.500185
+              },
+              "phase": "cold",
+              "selected": {
+                "max": 2.292721,
+                "mean": 2.17180645,
+                "p95": 2.224534
+              }
+            },
+            {
+              "checks": {
+                "max": false,
+                "mean": false,
+                "p95": false
+              },
+              "metric": "cpu_ms",
+              "old": {
+                "max": 1.536246,
+                "mean": 1.4814337,
+                "p95": 1.509584
+              },
+              "phase": "cold",
+              "selected": {
+                "max": 2.294927,
+                "mean": 2.1804014,
+                "p95": 2.234757
+              }
+            },
+            {
+              "checks": {
+                "max": false,
+                "mean": false,
+                "p95": false
+              },
+              "metric": "wall_ms",
+              "old": {
+                "max": 0.350363,
+                "mean": 0.3310662,
+                "p95": 0.345532
+              },
+              "phase": "warm",
+              "selected": {
+                "max": 0.36036,
+                "mean": 0.3392402,
+                "p95": 0.357721
+              }
+            },
+            {
+              "checks": {
+                "max": false,
+                "mean": false,
+                "p95": false
+              },
+              "metric": "cpu_ms",
+              "old": {
+                "max": 0.351263,
+                "mean": 0.33201765,
+                "p95": 0.346631
+              },
+              "phase": "warm",
+              "selected": {
+                "max": 0.361103,
+                "mean": 0.33991665,
+                "p95": 0.358498
+              }
+            },
+            {
+              "checks": {
+                "max": false,
+                "mean": false,
+                "p95": false
+              },
+              "metric": "wall_ms",
+              "old": {
+                "max": 0.720688,
+                "mean": 0.6949273,
+                "p95": 0.717407
+              },
+              "phase": "invalidated",
+              "selected": {
+                "max": 1.31311,
+                "mean": 1.2405229,
+                "p95": 1.262699
+              }
+            },
+            {
+              "checks": {
+                "max": false,
+                "mean": false,
+                "p95": false
+              },
+              "metric": "cpu_ms",
+              "old": {
+                "max": 0.721418,
+                "mean": 0.69568655,
+                "p95": 0.718262
+              },
+              "phase": "invalidated",
+              "selected": {
+                "max": 1.314419,
+                "mean": 1.24140035,
+                "p95": 1.263703
+              }
+            }
+          ],
+          "holds": 15,
+          "pairs": 20,
+          "production": false,
+          "selected_lookup": {
+            "cpu_ms": {
+              "max": 0.090868,
+              "mean": 0.070907475,
+              "p95": 0.089159
+            },
+            "wall_ms": {
+              "max": 0.089844,
+              "mean": 0.070099225,
+              "p95": 0.088127
+            }
+          },
+          "source_only": true
+        }
+      }
+    ],
+    "disposition": "HOLD; no rerun, no whole Tick, no authorization"
+  }
+}
