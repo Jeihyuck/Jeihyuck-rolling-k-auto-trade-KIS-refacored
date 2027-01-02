@@ -1,7 +1,7 @@
-name: Validation only actual US TP1 typed stage completion and no phantom downstream
+name: Validation only exact active first event hardening and projected root composition
 on:
   push:
-    branches: ["validation-cc-v4-us-tp1-stage-completion-0102"]
+    branches: ["validation-cc-v4-us-tp1-active-event-projection-union-0102"]
 permissions:
   contents: read
 jobs:
@@ -37,7 +37,9 @@ jobs:
       - name: Exact original and validation files only; ephemeral candidate copy
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 42ca8741a77e12db70136108ead38ea5118b2d5a
+          test "$(git rev-parse HEAD^)" = a5fbb61731d05c350c04d5be4a6c4bec4c507fe0
+          test "$(git rev-parse HEAD^^)" = 490cd92f116c858445e0828676b33ad6c861620e
+          test "$(git rev-parse HEAD^^^)" = 42ca8741a77e12db70136108ead38ea5118b2d5a
           git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests migrations scripts
           test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = ef880405bdcae2e2d039238459074cd029978af9
           test "$(git hash-object trader/compact_core_v4/decision_reservation_handoff.py)" = d3eec09a685d3b22bf03e6dd334fb5f1c48b9b59
@@ -72,8 +74,8 @@ jobs:
           test "$(git hash-object validation/us_standard_tp1_dedicated_dependencies/us_tp1_native_target.py)" = d56c64a2038116d324b3c06f1ca0132787afc028
           test "$(git hash-object validation/test_us_tp1_prior_daily_0102.py)" = 8e652f71d837e20d45820b24d83098812bb20a5f
           test "$(git hash-object validation/tp1_native_buy_enrollment_probe.py)" = f7af3a5ac8f4fab6d2833edceec230f0406f9d5f
-          test "$(git hash-object validation/tp1_common_target_fixture_registry.py)" = 3cc7202538baa33d050948849c6d4f9f43cde33e
-          test "$(git hash-object validation/tp1_common_typed_contract_bridge.py)" = 0a536fa1417e578c509266a7cd6560b5158bf3c2
+          test "$(git hash-object validation/tp1_common_target_fixture_registry.py)" = 9e5e18ed309e3419bc094abecd0a55c30e9782bd
+          test "$(git hash-object validation/tp1_common_typed_contract_bridge.py)" = 9afc0c3f23d235437c50aaf70beb1b356bc74783
           cp validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_standard_tp1_native_fixture.py trader/compact_core_v4/us_standard_tp1_native_fixture.py
           test "$(git hash-object trader/compact_core_v4/us_standard_tp1_native_fixture.py)" = 6dda29007917430a00fee27bfeaa68ee7acf6e53
           cp validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/reservation_gateway.py trader/compact_core_v4/reservation_gateway.py
@@ -99,9 +101,10 @@ jobs:
           cp validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/settlement_inbox.py trader/compact_core_v4/settlement_inbox.py
           test "$(git hash-object trader/compact_core_v4/settlement_inbox.py)" = 42e15491f276230219b8a8dbc52269f59e61cd6a
           test "$(git hash-object validation/test_us_tp1_ordinal2_candidate_0102.py)" = ce3653e3bdebc7f0af911921a5524aea1852684c
-          test "$(git hash-object validation/tp1_common_locked_continuation.py)" = 3390fe5cbf713ecdc74db10a5efa967033497c77
+          test "$(git hash-object validation/tp1_common_us_read_projection.py)" = 99271313693e3f661470bcb8b5844aa1b667947d
+          test "$(git hash-object validation/tp1_common_locked_continuation.py)" = 130006cbc00ea06226d8a729c40cf40e242334b4
           test "$(git hash-object validation/us_tp1_completion_audit.py)" = d850f291c6eca7a2b1444e966f0efa66ef1bf198
-          test "$(git hash-object validation/test_us_tp1_stage_completion_selective_0102.py)" = 4642af13f020eb9b1b15fe8f91ea995fd1378d0e
+          test "$(git hash-object validation/test_us_tp1_stage_completion_selective_0102.py)" = 2ba7c3ff065fe453eaa27701eaadd6cf67031cad
           test "$(git hash-object validation/test_us_tp1_stage_completion_full_0102.py)" = eebdf5f713fa0e9ecf3d071f60efb13d11d4fa04
           python -m pip install -r requirements.txt
           python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1
@@ -137,8 +140,8 @@ jobs:
               ("trader.compact_core_v4.us_tp1_native_target","trader/compact_core_v4/us_tp1_native_target.py","d56c64a2038116d324b3c06f1ca0132787afc028"),
               ("test_us_tp1_prior_daily_0102","validation/test_us_tp1_prior_daily_0102.py","8e652f71d837e20d45820b24d83098812bb20a5f"),
               ("tp1_native_buy_enrollment_probe","validation/tp1_native_buy_enrollment_probe.py","f7af3a5ac8f4fab6d2833edceec230f0406f9d5f"),
-              ("tp1_common_target_fixture_registry","validation/tp1_common_target_fixture_registry.py","3cc7202538baa33d050948849c6d4f9f43cde33e"),
-              ("tp1_common_typed_contract_bridge","validation/tp1_common_typed_contract_bridge.py","0a536fa1417e578c509266a7cd6560b5158bf3c2"),
+              ("tp1_common_target_fixture_registry","validation/tp1_common_target_fixture_registry.py","9e5e18ed309e3419bc094abecd0a55c30e9782bd"),
+              ("tp1_common_typed_contract_bridge","validation/tp1_common_typed_contract_bridge.py","9afc0c3f23d235437c50aaf70beb1b356bc74783"),
               ("us_tp1_native_cancel_fixture","validation/us_tp1_native_cancel_fixture.py","fe37d69da8875098feb3cd45f1ab41a6345ff841"),
               ("tp1_common_orderless_continuation","validation/tp1_common_orderless_continuation.py","982842064182c667f9d368618ef3ec686af42889"),
               ("trader.us.execution.kis_us_client","trader/us/execution/kis_us_client.py","2f96a8af1f41f228f1e3f24e3e05b5105ab4b438"),
@@ -146,7 +149,9 @@ jobs:
               ("trader.compact_core_v4.cancel_recovery","trader/compact_core_v4/cancel_recovery.py","d5f0d7d640abc44059dcda8e67b95db38994cdd9"),
               ("trader.compact_core_v4.settlement_inbox","trader/compact_core_v4/settlement_inbox.py","42e15491f276230219b8a8dbc52269f59e61cd6a"),
               ("trader.compact_core_v4.us_standard_tp1_second_fixture","trader/compact_core_v4/us_standard_tp1_second_fixture.py","5d0d51481a408dcd72e0a69c01571147e30ff1de"),
-              ("tp1_common_locked_continuation","validation/tp1_common_locked_continuation.py","3390fe5cbf713ecdc74db10a5efa967033497c77"),
+              ("tp1_common_us_read_projection","validation/tp1_common_us_read_projection.py","99271313693e3f661470bcb8b5844aa1b667947d"),
+              ("test_us_tp1_stage_completion_selective_0102","validation/test_us_tp1_stage_completion_selective_0102.py","2ba7c3ff065fe453eaa27701eaadd6cf67031cad"),
+              ("tp1_common_locked_continuation","validation/tp1_common_locked_continuation.py","130006cbc00ea06226d8a729c40cf40e242334b4"),
               ("us_tp1_completion_audit","validation/us_tp1_completion_audit.py","d850f291c6eca7a2b1444e966f0efa66ef1bf198"),
               ("trader.execution_claims","trader/execution_claims.py","c0f28353f75a197d09d0644d65cb8095f1e8d4a9"),
               ("trader.us.entry_exit_contract","trader/us/entry_exit_contract.py","d84e58e89c664e0176ad42c8dfa7757e8afb7fd7"),
@@ -156,13 +161,20 @@ jobs:
               b=actual.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()==blob
           from test_us_tp1_stage_completion_selective_0102 import NativeUSOrdinal2Completion
           from test_us_tp1_stage_completion_full_0102 import NativeUSFullModeCompletion
-          suite=unittest.TestSuite([NativeUSOrdinal2Completion("test_selective_actual_typed_stage_completion_and_downstream"),
-             NativeUSOrdinal2Completion("test_ordinal2_partial_cancel_no_incomplete_stage_or_third_order"),NativeUSFullModeCompletion("test_actual_full_mode_zero_no_phantom")])
+          cases=[]
+          for variant in ("ORIGINAL","PROJECTED"):
+              for test in ("test_selective_actual_typed_stage_completion_and_downstream","test_ordinal2_partial_cancel_no_incomplete_stage_or_third_order"):
+                  case=NativeUSOrdinal2Completion(test);case._projection_composition_variant=variant;cases.append(case)
+          cases.append(NativeUSFullModeCompletion("test_actual_full_mode_zero_no_phantom"))
+          suite=unittest.TestSuite(cases)
           result=unittest.TextTestRunner(verbosity=2).run(suite)
-          assert result.testsRun==3 and not result.skipped and result.wasSuccessful()
+          assert result.testsRun==5 and not result.skipped and result.wasSuccessful()
           PY
+          test "$(grep -Fc US_TP1_DEDICATED_ORDINAL2_FULL_RECEIPT "$RUNNER_TEMP/tp1_stage_completion.log")" = 2
+          test "$(grep -Fc US_TP1_SECOND_PARTIAL_CANCEL_INCOMPLETE "$RUNNER_TEMP/tp1_stage_completion.log")" = 2
+          test "$(grep -Fc US_TP1_TYPED_COMPLETION_SELECTIVE "$RUNNER_TEMP/tp1_stage_completion.log")" = 2
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: native-stage-completion-${{ matrix.load }}
+          name: native-stage-completion-projection-union-${{ matrix.load }}
           path: ${{ runner.temp }}/tp1_stage_completion.log
