@@ -82,6 +82,11 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
         print("US_TP1_THIRD_BOUNDARY_PROFILE "+json.dumps(dict(load=int(os.environ["CC_V4_TP1_LOAD"]),
             sample=self._profile_index,variant=os.environ["CC_V4_PROFILE_VARIANT"],adverse=bool(getattr(self,"_candidate_mutations",False)),boundaries=self.profile.boundaries,
             common_union=self._common_union,common_source_counts=self._common_source_counts,common_boundary_counts=self._common_boundary_counts),sort_keys=True,separators=(",",":"),allow_nan=False),flush=True)
+        if getattr(self,"_diagnose_done",False):
+            self.assertEqual(4,len(self._done_project_trace["projects"]))
+            print("US_TP1_DONE_PROJECT_DIAGNOSTIC "+json.dumps(dict(load=int(os.environ["CC_V4_TP1_LOAD"]),
+                sample=self._profile_index,variant=os.environ["CC_V4_PROFILE_VARIANT"],**self._done_project_trace),
+                sort_keys=True,separators=(",",":"),allow_nan=False),flush=True)
 
     def exercise(self,*,case):
         mode=os.environ.get("CC_V4_PROFILE_VARIANT")
@@ -98,7 +103,11 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
             original_measure=self.profile.measure
             def measure(fixture,name,invoke):
                 before=dict(self._common_source_counts)
-                result=original_measure(fixture,name,invoke)
+                if name=="done" and getattr(self,"_diagnose_done",False):
+                    from us_tp1_done_project_diagnostic_0102 import observe_done_project
+                    result,self._done_project_trace=observe_done_project(fixture,lambda:original_measure(fixture,name,invoke))
+                else:
+                    result=original_measure(fixture,name,invoke)
                 self._common_boundary_counts[name]={key:value-before[key] for key,value in self._common_source_counts.items()}
                 return result
             self.profile.measure=measure
