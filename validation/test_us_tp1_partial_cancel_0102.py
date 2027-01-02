@@ -397,10 +397,16 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
         g=self.g;rt=self.runtime
         physical=dict(market="US",account=sell.account_id,symbol=symbol)
         def one(c,t,where):return c.execute(sa.select(t).where(g._where(t,where))).mappings().one_or_none()
-        def build_root(c):
-            en,buy=reg._native_projection(c,stagekey);row=one(c,reg.targets,stagekey)
-            req(en is not None and buy is not None and buy.order_authorized is False and row is not None,"target enrollment")
-            retained=reg._verified_target(c,row,stagekey,en)
+        def build_root(c,*,source=None,return_buy=False):
+            if source is None:
+                en,buy=reg._native_projection(c,stagekey);row=one(c,reg.targets,stagekey)
+                req(en is not None and buy is not None and buy.order_authorized is False and row is not None,"target enrollment")
+                retained=reg._verified_target(c,row,stagekey,en)
+            else:
+                row=one(c,reg.targets,stagekey)
+                req(row is not None,"projected target enrollment")
+                retained,buy=reg._us_projected_retained_target(c,row,stagekey,source)
+                req(buy is not None and buy.order_authorized is False,"exact projected native BUY")
             req(retained is not None and retained.digest==frozen.digest and retained.order_authorized is False,"first target")
             d=json.loads(retained.body);binding2=json.loads(buy.binding_json)
             req(buy.verified_applied_qty==4 and buy.verified_applied_notional==cost and binding2["legacy_sha"]==base["sha256"],"terminal original BUY")
@@ -408,7 +414,7 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                    buy.enrollment_digest,buy.receipt_digest,d["target_qty"],d["holding"],d["event_id"],d["event_digest"],
                    datetime.fromisoformat(d["observed_at"]))
             req(root.valid(),"common root")
-            return root
+            return (root,buy) if return_buy else root
         def build_leg(c,root):
             a=one(c,g.actions,dict(action_key=sell.action_key));t=one(c,g.attempts,dict(attempt_id=proof.attempt_id))
             r=one(c,g.reservations,dict(attempt_id=proof.attempt_id));p=one(c,g.us_standard_tp1_proofs,dict(attempt_id=proof.attempt_id))
@@ -640,127 +646,265 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                     "complete exact native raw source fixture inventory")
                 return (build_root(c)==rr and len(legs)==1 and build_leg(c,rr)==legs[0]
                     and build_current(c,rr)==cust and prior==common_root(c)[1])
-            kw=dict(runtime=rt,identity=sell,symbol=symbol,writer_term=1,snapshot_id=fresh_snap,
+            from tp1_common_us_read_projection import USNativeReadProjection
+            from tp1_native_buy_enrollment_probe import key as native_enrollment_key
+            from tp1_common_typed_contract_bridge import read_typed_enrollment
+            import tp1_common_us_read_projection as source_module
+            def source_reader(c):
+                return USNativeReadProjection(c,runtime=rt,enrollment_table=reg.native_enrollment,
+                    enrollment_key=native_enrollment_key(reg.buy_identity),identity=reg.buy_identity,
+                    symbol=reg.buy_symbol,receipt_digest=reg.original_receipt_digest)
+            def root_snapshot(c):
+                source=source_reader(c);rr,b=build_root(c,source=source,return_buy=True)
+                p=PriorTerminalRoot(b.context.identity,b.context.attempt_id,b.context.client_key,"BUY",
+                    b.verified_applied_qty,b.verified_applied_notional,b.receipt_digest,b.enrollment_digest)
+                src=dg(dict(original_target=rr.target_digest,buy_enrollment=b.enrollment_digest,
+                    original_receipt=b.receipt_digest,market_stage_proof=proof.digest))
+                return (rr,(p,),src),source
+            def common_root_projected(c):
+                value,source=root_snapshot(c)
+                req(source.revalidate(),"fresh exact native snapshot after market verifier")
+                return value
+            def common_market_inventory_projected(c,rr,prior,inventory,legs):
+                book_rows=c.execute(sa.select(source_table).limit(3)).mappings().all()
+                expected={(proof.attempt_id,"PARTIAL_BOOK",partial_book.raw_pages_json,partial_book.raw_pages_digest),
+                    (proof.attempt_id,"CANCEL_SOURCE",dump(native_source.payload()),native_source.sha256)}
+                req(len(book_rows)==2 and {(x["attempt"],x["kind"],x["body"],x["digest"]) for x in book_rows}==expected,
+                    "complete exact native raw source fixture inventory")
+                result,source=root_snapshot(c)
+                # Preserve independent LEG/CURRENT proof checks and ensure
+                # the immutable original BUY source remains exact AFTER them.
+                valid=(result[0]==rr and result[1]==prior and len(legs)==1
+                    and build_leg(c,rr)==legs[0] and build_current(c,rr)==cust)
+                return valid and source.revalidate()
+            old_kw=dict(runtime=rt,identity=sell,symbol=symbol,writer_term=1,snapshot_id=fresh_snap,
                 market_proof_table=g.us_standard_tp1_proofs,market_source_tables=(source_table,),
                 market_root_tables=(reg.native_enrollment,reg.targets),read_root=common_root,read_leg=common_leg,
                 read_current=common_current,verify_market_inventory=common_market_inventory,mode=MODE)
-            start_locked=perf_counter()
-            locked=read_locked_continuation(db,**kw)
-            locked_ms=(perf_counter()-start_locked)*1000
-            self.assertEqual("REMAINDER_AUDIT_ONLY",locked.status)
-            self.assertEqual(audit_result,locked.continuation)
-            self.assertFalse(locked.order_authorized);self.assertFalse(locked.stage_completed)
-            self.assertEqual(64,len(locked.inventory_digest))
-            # Typed incomplete-source gates (not generic caller success).
-            cases=[
-                ("ROOT_SOURCE_UNPROVEN",kw|{"read_root":lambda c:(root,(),"f"*64)}),
-                ("NATIVE_TERMINAL_LEG_SOURCE_UNPROVEN",kw|{"read_leg":lambda *x:None}),
-                ("NATIVE_SOURCE_INVENTORY_UNPROVEN",kw|{"verify_market_inventory":lambda *x:False}),
-                ("CURRENT_WRITER_CUSTODY_UNPROVEN",kw|{"snapshot_id":"not-current"})]
-            for status,options2 in cases:
-                denied=read_locked_continuation(db,**options2)
-                self.assertEqual(status,denied.status);self.assertFalse(denied.order_authorized)
-            # Unlike the earlier known selected-anchor fixture controls, this
-            # independent generic closed-world audit rejects an unscoped
-            # orphan row without any known action/attempt/client/physical key.
-            with db.begin_nested() as sp:
-                jcopy=dict(one(db,g.dispatch_journal,dict(attempt_id=proof.attempt_id)))
-                db.execute(g.dispatch_journal.insert().values(**(jcopy|{"attempt_id":"unscoped-common-orphan",
-                    "action_key":"e"*64,"token_digest":"f"*64})))
-                denied=read_locked_continuation(db,**kw)
-                self.assertTrue(denied.status.startswith("ORPHAN_OR_MISSING_"),denied.status)
-                self.assertFalse(denied.order_authorized);sp.rollback()
-            with db.begin_nested() as sp:
-                rcopy=dict(one(db,g.receipts,dict(digest=part_receipt)))
-                db.execute(g.receipts.insert().values(**(rcopy|{"digest":"e"*64,"attempt_id":"unscoped-common-receipt","symbol":"OTHER"})))
-                denied=read_locked_continuation(db,**kw)
-                self.assertEqual("ORPHAN_OR_UNRESOLVED_RECEIPT",denied.status);sp.rollback()
-            # Original selected evidence price/qty storage is checked exactly
-            # rather than only the expected latest application projection.
-            with db.begin_nested() as sp:
-                db.execute(settlement_evidence.update().where(settlement_evidence.c.client_order_key==proof.client_key).values(execution_qty=999))
-                denied=read_locked_continuation(db,**kw)
-                self.assertEqual("EXACT_ECONOMIC_EVIDENCE_UNPROVEN",denied.status);sp.rollback()
-            # Fresh action reread after current market source callback:
-            # synthetic out-of-band mutation in this savepoint, not product.
-            calls2=[0]
-            def change_after_current(c,rr,inventory):
-                value=build_current(c,rr);calls2[0]+=1
-                if calls2[0]==2:
-                    c.execute(g.actions.update().where(g.actions.c.action_key==sell.action_key).values(remaining_target_qty=1))
-                return value
-            with db.begin_nested() as sp:
-                denied=read_locked_continuation(db,**(kw|{"read_current":change_after_current}))
-                self.assertEqual(2,calls2[0]);self.assertEqual("CURRENT_CUSTODY_OR_DEBT_UNPROVEN",denied.status)
-                self.assertFalse(denied.order_authorized);sp.rollback()
-            # Actual current callback can return the old exact value while
-            # changing retained raw source/account poll behind it. The final
-            # independent no-callback fingerprint must deny both.
-            def after_poll(c,rr,inventory):
-                value=build_current(c,rr);calls3[0]+=1
-                if calls3[0]==2:
-                    c.execute(g.balance_poll_state.update().where(g._where(g.balance_poll_state,dict(market="US",account=sell.account_id)))
-                        .values(verified_token="changed-after-current",failures=1))
-                return value
-            calls3=[0]
-            with db.begin_nested() as sp:
-                denied=read_locked_continuation(db,**(kw|{"read_current":after_poll}))
-                self.assertEqual(2,calls3[0]);self.assertEqual("CURRENT_CUSTODY_OR_DEBT_UNPROVEN",denied.status)
-                self.assertFalse(denied.order_authorized);sp.rollback()
-            def after_raw(c,rr,inventory):
-                value=build_current(c,rr);calls4[0]+=1
-                if calls4[0]==2:
-                    forged=native_source.payload()|{"query_id":"changed-after-current"}
-                    c.execute(source_table.update().where(source_table.c.attempt==proof.attempt_id,
-                        source_table.c.kind=="CANCEL_SOURCE").values(body=dump(forged),digest=dg(forged)))
-                return value
-            calls4=[0]
-            with db.begin_nested() as sp:
-                denied=read_locked_continuation(db,**(kw|{"read_current":after_raw}))
-                self.assertEqual(2,calls4[0]);self.assertEqual("CURRENT_CUSTODY_OR_DEBT_UNPROVEN",denied.status)
-                self.assertFalse(denied.order_authorized);sp.rollback()
-            # The same final no-callback compare must protect the original
-            # candidate target, typed BUY commitment and terminal cash refresh.
-            def mutate_root_after_current(table,field):
-                calls_local=[0]
-                def source(c,rr,inventory):
-                    value=build_current(c,rr);calls_local[0]+=1
-                    if calls_local[0]==2:
-                        original=c.execute(sa.select(table)).mappings().one();obj=json.loads(original["body"])
-                        obj[field]="coherently-rehashed-after-current"
-                        canonical=dump(obj)
-                        c.execute(table.update().values(body=canonical,digest=dg(obj)))
+            new_kw=old_kw|dict(read_root=common_root_projected,verify_market_inventory=common_market_inventory_projected)
+            exact_controls=[]
+            for variant,kw in (("ORIGINAL",old_kw),("PROJECTED",new_kw)):
+                start_locked=perf_counter()
+                locked=read_locked_continuation(db,**kw)
+                locked_ms=(perf_counter()-start_locked)*1000
+                self.assertEqual("REMAINDER_AUDIT_ONLY",locked.status)
+                self.assertEqual(audit_result,locked.continuation)
+                self.assertFalse(locked.order_authorized);self.assertFalse(locked.stage_completed)
+                self.assertEqual(64,len(locked.inventory_digest))
+                # Typed incomplete-source gates (not generic caller success).
+                cases=[
+                    ("ROOT_SOURCE_UNPROVEN",kw|{"read_root":lambda c:(root,(),"f"*64)}),
+                    ("NATIVE_TERMINAL_LEG_SOURCE_UNPROVEN",kw|{"read_leg":lambda *x:None}),
+                    ("NATIVE_SOURCE_INVENTORY_UNPROVEN",kw|{"verify_market_inventory":lambda *x:False}),
+                    ("CURRENT_WRITER_CUSTODY_UNPROVEN",kw|{"snapshot_id":"not-current"})]
+                for status,options2 in cases:
+                    denied=read_locked_continuation(db,**options2)
+                    self.assertEqual(status,denied.status);self.assertFalse(denied.order_authorized)
+                # Unlike the earlier known selected-anchor fixture controls, this
+                # independent generic closed-world audit rejects an unscoped
+                # orphan row without any known action/attempt/client/physical key.
+                with db.begin_nested() as sp:
+                    jcopy=dict(one(db,g.dispatch_journal,dict(attempt_id=proof.attempt_id)))
+                    db.execute(g.dispatch_journal.insert().values(**(jcopy|{"attempt_id":"unscoped-common-orphan",
+                        "action_key":"e"*64,"token_digest":"f"*64})))
+                    denied=read_locked_continuation(db,**kw)
+                    self.assertTrue(denied.status.startswith("ORPHAN_OR_MISSING_"),denied.status)
+                    self.assertFalse(denied.order_authorized);sp.rollback()
+                with db.begin_nested() as sp:
+                    rcopy=dict(one(db,g.receipts,dict(digest=part_receipt)))
+                    db.execute(g.receipts.insert().values(**(rcopy|{"digest":"e"*64,"attempt_id":"unscoped-common-receipt","symbol":"OTHER"})))
+                    denied=read_locked_continuation(db,**kw)
+                    self.assertEqual("ORPHAN_OR_UNRESOLVED_RECEIPT",denied.status);sp.rollback()
+                # Original selected evidence price/qty storage is checked exactly
+                # rather than only the expected latest application projection.
+                with db.begin_nested() as sp:
+                    db.execute(settlement_evidence.update().where(settlement_evidence.c.client_order_key==proof.client_key).values(execution_qty=999))
+                    denied=read_locked_continuation(db,**kw)
+                    self.assertEqual("EXACT_ECONOMIC_EVIDENCE_UNPROVEN",denied.status);sp.rollback()
+                # Fresh action reread after current market source callback:
+                # synthetic out-of-band mutation in this savepoint, not product.
+                calls2=[0]
+                def change_after_current(c,rr,inventory):
+                    value=build_current(c,rr);calls2[0]+=1
+                    if calls2[0]==2:
+                        c.execute(g.actions.update().where(g.actions.c.action_key==sell.action_key).values(remaining_target_qty=1))
                     return value
                 with db.begin_nested() as sp:
-                    denied=read_locked_continuation(db,**(kw|{"read_current":source}))
-                    self.assertEqual(2,calls_local[0]);self.assertEqual("CURRENT_CUSTODY_OR_DEBT_UNPROVEN",denied.status)
+                    denied=read_locked_continuation(db,**(kw|{"read_current":change_after_current}))
+                    self.assertEqual(2,calls2[0]);self.assertEqual("CURRENT_CUSTODY_OR_DEBT_UNPROVEN",denied.status)
                     self.assertFalse(denied.order_authorized);sp.rollback()
-            mutate_root_after_current(reg.targets,"decision_price")
-            mutate_root_after_current(reg.native_enrollment,"native_evidence")
-            calls5=[0]
-            def after_refresh(c,rr,inventory):
-                value=build_current(c,rr);calls5[0]+=1
-                if calls5[0]==2:c.execute(self.buy.cash_refreshes.delete().where(self.buy.cash_refreshes.c.attempt_id=="a"))
-                return value
+                # Actual current callback can return the old exact value while
+                # changing retained raw source/account poll behind it. The final
+                # independent no-callback fingerprint must deny both.
+                def after_poll(c,rr,inventory):
+                    value=build_current(c,rr);calls3[0]+=1
+                    if calls3[0]==2:
+                        c.execute(g.balance_poll_state.update().where(g._where(g.balance_poll_state,dict(market="US",account=sell.account_id)))
+                            .values(verified_token="changed-after-current",failures=1))
+                    return value
+                calls3=[0]
+                with db.begin_nested() as sp:
+                    denied=read_locked_continuation(db,**(kw|{"read_current":after_poll}))
+                    self.assertEqual(2,calls3[0]);self.assertEqual("CURRENT_CUSTODY_OR_DEBT_UNPROVEN",denied.status)
+                    self.assertFalse(denied.order_authorized);sp.rollback()
+                def after_raw(c,rr,inventory):
+                    value=build_current(c,rr);calls4[0]+=1
+                    if calls4[0]==2:
+                        forged=native_source.payload()|{"query_id":"changed-after-current"}
+                        c.execute(source_table.update().where(source_table.c.attempt==proof.attempt_id,
+                            source_table.c.kind=="CANCEL_SOURCE").values(body=dump(forged),digest=dg(forged)))
+                    return value
+                calls4=[0]
+                with db.begin_nested() as sp:
+                    denied=read_locked_continuation(db,**(kw|{"read_current":after_raw}))
+                    self.assertEqual(2,calls4[0]);self.assertEqual("CURRENT_CUSTODY_OR_DEBT_UNPROVEN",denied.status)
+                    self.assertFalse(denied.order_authorized);sp.rollback()
+                # The same final no-callback compare must protect the original
+                # candidate target, typed BUY commitment and terminal cash refresh.
+                def mutate_root_after_current(table,field):
+                    calls_local=[0]
+                    def source(c,rr,inventory):
+                        value=build_current(c,rr);calls_local[0]+=1
+                        if calls_local[0]==2:
+                            original=c.execute(sa.select(table)).mappings().one();obj=json.loads(original["body"])
+                            obj[field]="coherently-rehashed-after-current"
+                            canonical=dump(obj)
+                            c.execute(table.update().values(body=canonical,digest=dg(obj)))
+                        return value
+                    with db.begin_nested() as sp:
+                        denied=read_locked_continuation(db,**(kw|{"read_current":source}))
+                        self.assertEqual(2,calls_local[0]);self.assertEqual("CURRENT_CUSTODY_OR_DEBT_UNPROVEN",denied.status)
+                        self.assertFalse(denied.order_authorized);sp.rollback()
+                mutate_root_after_current(reg.targets,"decision_price")
+                mutate_root_after_current(reg.native_enrollment,"native_evidence")
+                calls5=[0]
+                def after_refresh(c,rr,inventory):
+                    value=build_current(c,rr);calls5[0]+=1
+                    if calls5[0]==2:c.execute(self.buy.cash_refreshes.delete().where(self.buy.cash_refreshes.c.attempt_id=="a"))
+                    return value
+                with db.begin_nested() as sp:
+                    denied=read_locked_continuation(db,**(kw|{"read_current":after_refresh}))
+                    self.assertEqual(2,calls5[0]);self.assertEqual("CURRENT_CUSTODY_OR_DEBT_UNPROVEN",denied.status)
+                    self.assertFalse(denied.order_authorized);sp.rollback()
+                restored=read_locked_continuation(db,**kw)
+                self.assertEqual(locked,restored)
+                exact_controls.append(variant)
+                print("COMMON_LOCKED_CONTINUATION_ACTUAL_US",dict(load=n,variant=variant,stage_roots=2,selected_attempts=1,remaining=2,
+                    diagnostic_qty=locked.continuation.diagnostic_qty,source_inventory_digest=locked.inventory_digest,
+                    typed_incomplete_sources=4,unscoped_orphan_controls=2,exact_evidence_corruption_denied=True,
+                    fresh_action_change_denied=True,after_current_poll_change_denied=True,after_current_raw_rehash_denied=True,
+                    after_current_target_and_enrollment_rehash_denied=True,after_current_cash_refresh_removal_denied=True,
+                    restored=True,order_authorized=False,stage_completed=False,
+                    local_audit_ms=locked_ms,raw_source_authenticated=False),flush=True)
+            self.assertEqual(["ORIGINAL","PROJECTED"],exact_controls)
+            self.assertEqual(read_locked_continuation(db,**old_kw),read_locked_continuation(db,**new_kw))
+            # Per-source projection parity in actual retained US BUY (not a
+            # new native book or authority); exact independent old predicate.
+            args=dict(runtime=rt,enrollment_table=reg.native_enrollment,identity=reg.buy_identity,
+                symbol=reg.buy_symbol,receipt_digest=reg.original_receipt_digest)
+            original_verifier=reg.verify_historical_buy
+            def native_read(projected=False,verifier=original_verifier):
+                return read_typed_enrollment(db,**args,verify_historical_adapter=verifier,
+                    _us_projection=source_reader(db) if projected else None)
+            expected_buy=native_read();good="TYPED_TERMINAL_BUY_COMMITMENT_AUDIT_ONLY"
+            bad="TYPED_ENROLLMENT_OR_ORIGINAL_BUY_UNPROVEN"
+            self.assertEqual(good,expected_buy.status);self.assertEqual(expected_buy,native_read(True))
+            aid=expected_buy.context.attempt_id
+            br=rt._cash_gate.reserved;outcome=rt._buy.outcomes;acktable=g.ack_bindings
+            approw=db.execute(sa.select(applications).where(applications.c.client_order_key==expected_buy.context.client_key)).mappings().one()
+            ek=approw["settlement_key"];eid=approw["last_evidence_id"]
+            buyout=one(db,outcome,dict(attempt_id=aid))
+            def update(table,key,**values):
+                self.assertEqual(1,db.execute(table.update().where(g._where(table,key)).values(**values)).rowcount)
+            def delete(table,key):
+                self.assertEqual(1,db.execute(table.delete().where(g._where(table,key))).rowcount)
+            def copyrow(table,key,**values):
+                db.execute(table.insert().values(**(dict(one(db,table,key))|values)))
+            controls=[
+                ("missing_enrollment","TYPED_ENROLLMENT_ABSENT",lambda:delete(reg.native_enrollment,dict(attempt_id=aid))),
+                ("missing_outcome",bad,lambda:delete(outcome,dict(attempt_id=aid))),
+                ("missing_event",bad,lambda:delete(rt._inbox.events,dict(identity=buyout["identity"]))),
+                ("missing_reservation",bad,lambda:delete(br,dict(attempt_id=aid))),
+                ("missing_ack",bad,lambda:delete(acktable,dict(attempt_id=aid))),
+                ("missing_journal",bad,lambda:delete(g.dispatch_journal,dict(attempt_id=aid))),
+                ("missing_receipt",bad,lambda:delete(g.receipts,dict(digest=reg.original_receipt_digest))),
+                ("missing_application",bad,lambda:delete(applications,dict(settlement_key=ek))),
+                ("missing_evidence",bad,lambda:delete(settlement_evidence,dict(evidence_id=eid))),
+                ("missing_cash_refresh",bad,lambda:delete(rt._cash_gate.cash_refreshes,dict(attempt_id=aid))),
+                ("changed_outcome_price",bad,lambda:update(outcome,dict(attempt_id=aid),price_micros=buyout["price_micros"]+1)),
+                ("changed_amount",bad,lambda:update(applications,dict(settlement_key=ek),applied_notional=cost+D(1))),
+                ("changed_ack",bad,lambda:update(acktable,dict(attempt_id=aid),client_key="wrong-client")),
+                ("extra_numeric_alias_peer",bad,lambda:copyrow(acktable,dict(attempt_id=aid),attempt_id="projection-alias-peer",broker_order_no="00092")),
+                ("other_attempt",bad,lambda:copyrow(g.attempts,dict(attempt_id=aid),attempt_id="projected-other-attempt",attempt_no=2,client_order_key="other")),
+                ("other_pending",bad,lambda:copyrow(g.receipts,dict(digest=reg.original_receipt_digest),digest="f"*64,state="PENDING")),
+                ("other_cancel",bad,lambda:db.execute(g.cancel_proofs.insert().values(attempt_id=aid,market="US",
+                    account=ident.account_id,trade_date=ident.trade_date,exchange="NASD",cancel_order_no="97",proof_digest="f"*64,filled=1,cancelled=3))),
+            ]
+            labels=[]
+            for label,status,mutate in controls:
+                with db.begin_nested() as sp:
+                    mutate();left=native_read();right=native_read(True)
+                    self.assertEqual((status,left),(right.status,right),label)
+                    self.assertFalse(right.order_authorized);sp.rollback()
+                self.assertEqual(expected_buy,native_read());self.assertEqual(expected_buy,native_read(True));labels.append(label)
+            # Untrusted receipt-key seed drift: perturb only its first use.
+            native_seed=source_module._seed;seed_calls=[0]
+            def altered_seed(obs0):
+                val=native_seed(obs0);seed_calls[0]+=1
+                return ("d"*64,"e"*64,val[2]) if seed_calls[0]==1 else val
+            with patch.object(source_module,"_seed",side_effect=altered_seed):
+                self.assertEqual(bad,native_read(True).status)
+            self.assertGreaterEqual(seed_calls[0],2)
+            self.assertEqual(expected_buy,native_read(True))
+            # Callback changes opaque refresh proof without invalidating old
+            # shape checks; anchored second raw snapshot must deny even if
+            # historical market verifier returned genuine success.
+            market_calls=[0]
+            def mutate_after_verified(binding,*,ctx):
+                ok=original_verifier(binding,ctx=ctx);market_calls[0]+=1
+                update(rt._cash_gate.cash_refreshes,dict(attempt_id=aid),proof_digest="f"*64)
+                return ok
             with db.begin_nested() as sp:
-                denied=read_locked_continuation(db,**(kw|{"read_current":after_refresh}))
-                self.assertEqual(2,calls5[0]);self.assertEqual("CURRENT_CUSTODY_OR_DEBT_UNPROVEN",denied.status)
-                self.assertFalse(denied.order_authorized);sp.rollback()
-            restored=read_locked_continuation(db,**kw)
-            self.assertEqual(locked,restored)
-            # Same actual source and held original writer/custody: diagnostic
-            # profile only, no market source or policy alteration.
-            from tp1_locked_profile_0102 import profile_exact_locked_read
-            profile=profile_exact_locked_read(db,lambda:read_locked_continuation(db,**kw),locked,
-                lambda v:self.assertEqual(locked,v))
-            print("COMMON_LOCKED_CONTINUATION_PROFILE",dict(load=n,**profile),flush=True)
-            print("COMMON_LOCKED_CONTINUATION_ACTUAL_US",dict(load=n,stage_roots=2,selected_attempts=1,remaining=2,
-                diagnostic_qty=locked.continuation.diagnostic_qty,source_inventory_digest=locked.inventory_digest,
-                typed_incomplete_sources=4,unscoped_orphan_controls=2,exact_evidence_corruption_denied=True,
-                fresh_action_change_denied=True,after_current_poll_change_denied=True,after_current_raw_rehash_denied=True,
-                after_current_target_and_enrollment_rehash_denied=True,after_current_cash_refresh_removal_denied=True,
-                restored=True,order_authorized=False,stage_completed=False,
-                local_audit_ms=locked_ms,raw_source_authenticated=False),flush=True)
+                with patch.object(reg,"verify_historical_buy",side_effect=mutate_after_verified):
+                    denied=read_locked_continuation(db,**new_kw)
+                    self.assertNotEqual("REMAINDER_AUDIT_ONLY",denied.status);self.assertFalse(denied.order_authorized)
+                self.assertEqual(1,market_calls[0]);sp.rollback()
+            self.assertEqual(expected_buy,native_read(True))
+            # Actual PG READ COMMITTED split snapshot demonstration. Original
+            # writer/custody remain locked, separate fixture corruption writes
+            # only two unlocked historical tables. No valid instant during
+            # switch: root valid/amount invalid -> root invalid/amount valid.
+            self.assertEqual("READ COMMITTED",db.get_isolation_level())
+            def switch(price,notional):
+                with self.engine.begin() as external:
+                    external.exec_driver_sql("SET LOCAL lock_timeout = '2s'")
+                    self.assertEqual(1,external.execute(outcome.update().where(outcome.c.attempt_id==aid).values(price_micros=price)).rowcount)
+                    self.assertEqual(1,external.execute(applications.update().where(applications.c.settlement_key==ek).values(applied_notional=notional)).rowcount)
+            price=buyout["price_micros"]
+            def split_after_root(binding,*,ctx):
+                ok=original_verifier(binding,ctx=ctx)
+                switch(price+1,cost)
+                return ok
+            try:
+                switch(price,cost+D(1));self.assertEqual(bad,native_read().status)
+                self.assertEqual(expected_buy,native_read(verifier=split_after_root))
+                self.assertEqual(bad,native_read().status)
+            finally:switch(price,cost)
+            try:
+                switch(price,cost+D(1));self.assertEqual(bad,native_read(True).status)
+                self.assertEqual(bad,native_read(True,verifier=split_after_root).status)
+                self.assertEqual(bad,native_read(True).status)
+            finally:switch(price,cost)
+            self.assertEqual(expected_buy,native_read());self.assertEqual(expected_buy,native_read(True))
+            exact_result=read_locked_continuation(db,**old_kw)
+            self.assertEqual(exact_result,read_locked_continuation(db,**new_kw))
+            print("COMMON_US_TYPED_SINGLE_SNAPSHOT_PARITY",dict(load=n,controls=labels,restored=len(labels),seed_drift=True,
+                after_market_callback_mutation_denied=True,old_split_wrong_audit=True,new_same_snapshot_denied=True,
+                no_authority=True,original_callbacks_preserved=True),flush=True)
+            from tp1_locked_projection_benchmark_0102 import compare_exact_locked_reads
+            summary=compare_exact_locked_reads(db,lambda:read_locked_continuation(db,**old_kw),
+                lambda:read_locked_continuation(db,**new_kw),lambda v:self.assertEqual(exact_result,v))
+            print("COMMON_US_TYPED_PROJECTION_BENCHMARK",dict(load=n,**summary),flush=True)
         # Neither current dedicated first-claim route nor exact old generic
         # lower reserve can authorize continuation. The latter is diagnostic
         # only: direct original method on the same isolated schema, no arm.
