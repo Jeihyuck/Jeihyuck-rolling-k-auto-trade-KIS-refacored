@@ -1,0 +1,78 @@
+{
+  "run": 53302928075,
+  "results": [
+    {
+      "job": 165072626956,
+      "name": "source (5, day)",
+      "errs": [
+        "2027-01-02T13:20:32.8334106Z \u001b[36;1mrequests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError(\"no real HTTP\"))\u001b[0m",
+        "2027-01-02T13:20:37.2559555Z DA_SELECTED_SECOND_ROUTE {\"boundaries\": [{\"acquired\": true, \"at\": \"claim\", \"code\": \"123450\", \"phase\": \"day\", \"proof\": true, \"qty\": 3}, {\"at\": \"fake\", \"code\": \"123450\", \"phase\": \"day\", \"proof\": true, \"qty\": 3}, {\"at\": \"fake\", \"code\": \"123450\", \"phase\": \"day\", \"proof\": true, \"qty\": 7}], \"claim\": {\"active\": \"1b81040c11fe4de8a5bc9d5e9848f635\", \"attempts\": [[3, 3, \"FILLED\", true], [7, null, \"UNRESOLVED\", false]], \"cum\": null, \"key\": \"433ef1a953b73045a19788cb2bfbddd9cd6a6aa8737aa7372ccc17253368e470\", \"remaining\": null, \"state\": \"UNCERTAIN\", \"target\": 10}, \"decision\": \"EXIT_HARD_STOP\", \"result\": \"DA_SELECTED_SECOND_ACK_UNPROVEN\", \"selected_type\": \"SelectedDenied\", \"skip\": [\"DA_SELECTED_SECOND_ACK_UNPROVEN\"], \"window\": \"day\"}",
+        "2027-01-02T13:20:37.2699228Z E       AssertionError: {'code': '123450', 'phase': 'exit', 'as_of': '2027-01-02', 'trade_date': '2027-01-02', ...}",
+        "2027-01-02T13:20:37.2702205Z tests/kr/test_da_kr_hard_selected_residual_0102.py:296: AssertionError",
+        "2027-01-02T13:20:37.4172179Z AssertionError",
+        "2027-01-02T13:20:37.4178524Z FAILED tests/kr/test_da_kr_hard_selected_residual_0102.py::test_actual_selected_second_native_leg"
+      ]
+    },
+    {
+      "job": 165072627217,
+      "name": "source (10, day)",
+      "errs": [
+        "2027-01-02T13:20:29.5856188Z \u001b[36;1mrequests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError(\"no real HTTP\"))\u001b[0m",
+        "2027-01-02T13:20:33.4417536Z DA_SELECTED_SECOND_ROUTE {\"boundaries\": [{\"acquired\": true, \"at\": \"claim\", \"code\": \"123450\", \"phase\": \"day\", \"proof\": true, \"qty\": 3}, {\"at\": \"fake\", \"code\": \"123450\", \"phase\": \"day\", \"proof\": true, \"qty\": 3}, {\"at\": \"fake\", \"code\": \"123450\", \"phase\": \"day\", \"proof\": true, \"qty\": 7}], \"claim\": {\"active\": \"4b0f175d161e437c97b9301a0dd72b2e\", \"attempts\": [[3, 3, \"FILLED\", true], [7, null, \"UNRESOLVED\", false]], \"cum\": null, \"key\": \"8c813120b8e21ec99a109701f9acd15d93427d456694d68863423c64a88b737c\", \"remaining\": null, \"state\": \"UNCERTAIN\", \"target\": 10}, \"decision\": \"EXIT_HARD_STOP\", \"result\": \"DA_SELECTED_SECOND_ACK_UNPROVEN\", \"selected_type\": \"SelectedDenied\", \"skip\": [\"DA_SELECTED_SECOND_ACK_UNPROVEN\"], \"window\": \"day\"}",
+        "2027-01-02T13:20:33.4524705Z E       AssertionError: {'code': '123450', 'phase': 'exit', 'as_of': '2027-01-02', 'trade_date': '2027-01-02', ...}",
+        "2027-01-02T13:20:33.4526984Z tests/kr/test_da_kr_hard_selected_residual_0102.py:296: AssertionError",
+        "2027-01-02T13:20:33.6455734Z FAILED tests/kr/test_da_kr_hard_selected_residual_0102.py::test_actual_selected_second_native_leg",
+        "2027-01-02T13:20:33.6462449Z AssertionError"
+      ]
+    },
+    {
+      "job": 165072627251,
+      "name": "source (5, close)",
+      "errs": [
+        "2027-01-02T13:20:35.1099752Z \u001b[36;1mrequests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError(\"no real HTTP\"))\u001b[0m",
+        "2027-01-02T13:20:39.5551323Z DA_SELECTED_SECOND_ROUTE {\"boundaries\": [{\"acquired\": true, \"at\": \"claim\", \"code\": \"123450\", \"phase\": \"day\", \"proof\": true, \"qty\": 3}, {\"at\": \"fake\", \"code\": \"123450\", \"phase\": \"day\", \"proof\": true, \"qty\": 3}, {\"at\": \"fake\", \"code\": \"123450\", \"phase\": \"close\", \"proof\": true, \"qty\": 7}], \"claim\": {\"active\": \"d7a18e801a8b455c85aaaa48d5e67463\", \"attempts\": [[3, 3, \"FILLED\", true], [7, null, \"UNRESOLVED\", false]], \"cum\": null, \"key\": \"43567ca51c4b60fd2d37c120aebe1845817e02eaaa29a6fb6594fe4f672061c1\", \"remaining\": null, \"state\": \"UNCERTAIN\", \"target\": 10}, \"decision\": \"EXIT_HARD_STOP\", \"result\": \"DA_SELECTED_SECOND_ACK_UNPROVEN\", \"selected_type\": \"SelectedDenied\", \"skip\": [\"DA_SELECTED_SECOND_ACK_UNPROVEN\"], \"window\": \"close\"}",
+        "2027-01-02T13:20:39.5682653Z E       AssertionError: {'code': '123450', 'phase': 'exit', 'as_of': '2027-01-02', 'trade_date': '2027-01-02', ...}",
+        "2027-01-02T13:20:39.5685643Z tests/kr/test_da_kr_hard_selected_residual_0102.py:296: AssertionError",
+        "2027-01-02T13:20:39.7665934Z AssertionError",
+        "2027-01-02T13:20:39.7672664Z FAILED tests/kr/test_da_kr_hard_selected_residual_0102.py::test_actual_selected_second_native_leg"
+      ]
+    },
+    {
+      "job": 165072627299,
+      "name": "source (15, close)",
+      "errs": [
+        "2027-01-02T13:20:33.7029320Z \u001b[36;1mrequests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError(\"no real HTTP\"))\u001b[0m",
+        "2027-01-02T13:20:37.9660734Z DA_SELECTED_SECOND_ROUTE {\"boundaries\": [{\"acquired\": true, \"at\": \"claim\", \"code\": \"123450\", \"phase\": \"day\", \"proof\": true, \"qty\": 3}, {\"at\": \"fake\", \"code\": \"123450\", \"phase\": \"day\", \"proof\": true, \"qty\": 3}, {\"at\": \"fake\", \"code\": \"123450\", \"phase\": \"close\", \"proof\": true, \"qty\": 7}], \"claim\": {\"active\": \"48c8584fc783458eacb9007c0b00cd08\", \"attempts\": [[3, 3, \"FILLED\", true], [7, null, \"UNRESOLVED\", false]], \"cum\": null, \"key\": \"87cb7de1ac695b0b0a2c525079f0284bcb3af0c5c474190046b229119c4e17b2\", \"remaining\": null, \"state\": \"UNCERTAIN\", \"target\": 10}, \"decision\": \"EXIT_HARD_STOP\", \"result\": \"DA_SELECTED_SECOND_ACK_UNPROVEN\", \"selected_type\": \"SelectedDenied\", \"skip\": [\"DA_SELECTED_SECOND_ACK_UNPROVEN\"], \"window\": \"close\"}",
+        "2027-01-02T13:20:37.9789975Z E       AssertionError: {'code': '123450', 'phase': 'exit', 'as_of': '2027-01-02', 'trade_date': '2027-01-02', ...}",
+        "2027-01-02T13:20:37.9792627Z tests/kr/test_da_kr_hard_selected_residual_0102.py:296: AssertionError",
+        "2027-01-02T13:20:38.1767076Z AssertionError",
+        "2027-01-02T13:20:38.1775152Z FAILED tests/kr/test_da_kr_hard_selected_residual_0102.py::test_actual_selected_second_native_leg"
+      ]
+    },
+    {
+      "job": 165072627335,
+      "name": "source (15, day)",
+      "errs": [
+        "2027-01-02T13:20:22.6427452Z \u001b[36;1mrequests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError(\"no real HTTP\"))\u001b[0m",
+        "2027-01-02T13:20:25.8983170Z DA_SELECTED_SECOND_ROUTE {\"boundaries\": [{\"acquired\": true, \"at\": \"claim\", \"code\": \"123450\", \"phase\": \"day\", \"proof\": true, \"qty\": 3}, {\"at\": \"fake\", \"code\": \"123450\", \"phase\": \"day\", \"proof\": true, \"qty\": 3}, {\"at\": \"fake\", \"code\": \"123450\", \"phase\": \"day\", \"proof\": true, \"qty\": 7}], \"claim\": {\"active\": \"3f8ace73f3b04c2892afd4efe9f42c62\", \"attempts\": [[3, 3, \"FILLED\", true], [7, null, \"UNRESOLVED\", false]], \"cum\": null, \"key\": \"b7c8455b584fb8d161d2f226cdfe67753bc644fe4d65c3f7b9c9c3fa5e6ea2fe\", \"remaining\": null, \"state\": \"UNCERTAIN\", \"target\": 10}, \"decision\": \"EXIT_HARD_STOP\", \"result\": \"DA_SELECTED_SECOND_ACK_UNPROVEN\", \"selected_type\": \"SelectedDenied\", \"skip\": [\"DA_SELECTED_SECOND_ACK_UNPROVEN\"], \"window\": \"day\"}",
+        "2027-01-02T13:20:25.9101394Z E       AssertionError: {'code': '123450', 'phase': 'exit', 'as_of': '2027-01-02', 'trade_date': '2027-01-02', ...}",
+        "2027-01-02T13:20:25.9103916Z tests/kr/test_da_kr_hard_selected_residual_0102.py:296: AssertionError",
+        "2027-01-02T13:20:26.1465517Z AssertionError",
+        "2027-01-02T13:20:26.1469219Z FAILED tests/kr/test_da_kr_hard_selected_residual_0102.py::test_actual_selected_second_native_leg"
+      ]
+    },
+    {
+      "job": 165072627338,
+      "name": "source (10, close)",
+      "errs": [
+        "2027-01-02T13:20:39.6648751Z \u001b[36;1mrequests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError(\"no real HTTP\"))\u001b[0m",
+        "2027-01-02T13:20:43.5899377Z DA_SELECTED_SECOND_ROUTE {\"boundaries\": [{\"acquired\": true, \"at\": \"claim\", \"code\": \"123450\", \"phase\": \"day\", \"proof\": true, \"qty\": 3}, {\"at\": \"fake\", \"code\": \"123450\", \"phase\": \"day\", \"proof\": true, \"qty\": 3}, {\"at\": \"fake\", \"code\": \"123450\", \"phase\": \"close\", \"proof\": true, \"qty\": 7}], \"claim\": {\"active\": \"cfb52f09adbc4304b4da500f935825eb\", \"attempts\": [[3, 3, \"FILLED\", true], [7, null, \"UNRESOLVED\", false]], \"cum\": null, \"key\": \"b86704abcb79b67135725b6c7b19fafe79a0a417090c3dd8c644f63c20b42143\", \"remaining\": null, \"state\": \"UNCERTAIN\", \"target\": 10}, \"decision\": \"EXIT_HARD_STOP\", \"result\": \"DA_SELECTED_SECOND_ACK_UNPROVEN\", \"selected_type\": \"SelectedDenied\", \"skip\": [\"DA_SELECTED_SECOND_ACK_UNPROVEN\"], \"window\": \"close\"}",
+        "2027-01-02T13:20:43.6006264Z E       AssertionError: {'code': '123450', 'phase': 'exit', 'as_of': '2027-01-02', 'trade_date': '2027-01-02', ...}",
+        "2027-01-02T13:20:43.6008888Z tests/kr/test_da_kr_hard_selected_residual_0102.py:296: AssertionError",
+        "2027-01-02T13:20:43.8014602Z AssertionError",
+        "2027-01-02T13:20:43.8019045Z FAILED tests/kr/test_da_kr_hard_selected_residual_0102.py::test_actual_selected_second_native_leg"
+      ]
+    }
+  ],
+  "disposition": "0/6 raw HOLD. All actual first3 native complete, selected second7 original fake callback reached positive local ACK, subsequent selected verify_submitted denied, original action UNCERTAIN second attempt UNRESOLVED, no second economic receipt. Exact readback needed; no retry/waiver."
+}
