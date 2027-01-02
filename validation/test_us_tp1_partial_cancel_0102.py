@@ -15,6 +15,7 @@ import importlib.util,sys
 from pathlib import Path
 import json,os
 import sqlalchemy as sa
+from sqlalchemy.sql.elements import quoted_name
 from trader.compact_core_v4.decision_events import ClockSource,Lane
 from trader.compact_core_v4.decision_payload import _dump
 from trader.us.entry_exit_contract import build_us_entry_exit_contract,verify_us_entry_exit_contract
@@ -608,6 +609,8 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
             self.assertNotEqual(_primitive(0.1),_primitive(D("0.1")))
             self.assertNotEqual(_primitive(0.1),_primitive(["float_IEEE_exact",(0.1).hex()]))
             self.assertNotEqual(_primitive(-0.0),_primitive(0.0))
+            self.assertEqual(_primitive({quoted_name("client_key",True):"fixture"}),_primitive({"client_key":"fixture"}))
+            with self.assertRaises(IncompleteInventory):_primitive({1:"not a SQL label"})
             with self.assertRaises(IncompleteInventory):_primitive(float("nan"))
             with self.assertRaises(IncompleteInventory):_primitive(float("inf"))
             # Separate common joined inventory against exact previously
