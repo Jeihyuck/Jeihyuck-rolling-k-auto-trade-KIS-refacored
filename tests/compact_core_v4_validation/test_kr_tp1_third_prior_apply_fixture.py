@@ -35,14 +35,15 @@ class KRPriorApplyProfile(PriorApplyMode,KRThirdNativeProfile):
         self.assertEqual(2,len(self.prior_reports))
         own,replay=self.prior_reports
         self.assertEqual(1,own["original_prior_checks_in_apply"])
-        self.assertGreaterEqual(own["reused_prior_only"],1)
+        self.assertEqual(2,own["reused_prior_only"])
         self.assertTrue(own["final_pre_economic_guard"])
         self.assertGreater(own["native_nonlock_dml_after_guard"],0)
         self.assertGreater(own["post_dml_original_checks"],0)
         self.assertEqual(0,replay["reused_prior_only"]);self.assertFalse(replay["final_pre_economic_guard"])
         self.assertGreater(replay["outside_original_checks"],0)
         self.assertEqual(self.use_fresh_union,own["fresh_union_enabled"])
-        self.assertEqual(own["raw_guards"] if self.use_fresh_union else 0,own["fresh_union_reads"])
+        self.assertEqual(5,own["raw_guards"])
+        self.assertEqual(5 if self.use_fresh_union else 0,own["fresh_union_reads"])
         self.assertEqual(0,replay["fresh_union_reads"])
         self.assertEqual(12,len(prof.records));self.assertEqual(1,sum(x["fake_posts"] for x in prof.records))
         print("KR_TP1_THIRD_PRIOR_APPLY_PROFILE",json.dumps(dict(engine=self.engine.dialect.name,
@@ -144,11 +145,12 @@ class KRPriorApplyFaults(KRActualThirdFinal):
             self.assertEqual(after,self.exact_third_snapshot())
         self.assertEqual(2,len(report));own,replay=report
         self.assertEqual(1,own["original_prior_checks_in_apply"])
-        self.assertGreaterEqual(own["reused_prior_only"],1);self.assertTrue(own["final_pre_economic_guard"])
+        self.assertEqual(2,own["reused_prior_only"]);self.assertTrue(own["final_pre_economic_guard"])
         self.assertGreater(own["post_dml_original_checks"],0);self.assertGreater(own["native_nonlock_dml_after_guard"],0)
         self.assertFalse(replay["final_pre_economic_guard"]);self.assertEqual(0,replay["reused_prior_only"])
         self.assertGreater(replay["outside_original_checks"],0)
-        self.assertEqual(own["raw_guards"] if self.use_fresh_union else 0,own["fresh_union_reads"])
+        self.assertEqual(5,own["raw_guards"])
+        self.assertEqual(5 if self.use_fresh_union else 0,own["fresh_union_reads"])
         self.assertEqual(0,replay["fresh_union_reads"])
         self.assertEqual(["a","stop",ATTEMPT,SPEC.attempt,THIRD_SPEC.attempt],self.transport.requests)
         print("KR_TP1_PRIOR_APPLY_MUTATION_CONTROLS",json.dumps(dict(exact_negative_count=9,fresh_union_mode=self.use_fresh_union,
