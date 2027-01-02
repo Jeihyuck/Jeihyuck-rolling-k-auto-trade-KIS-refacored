@@ -783,6 +783,23 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                     denied=read_locked_continuation(db,**(kw|{"read_current":after_refresh}))
                     self.assertEqual(2,calls5[0]);self.assertEqual("CURRENT_CUSTODY_OR_DEBT_UNPROVEN",denied.status)
                     self.assertFalse(denied.order_authorized);sp.rollback()
+                # Independent OUTER current callback occurs after market
+                # inventory's own revalidation. First TP1 decision event
+                # (actual NO_ORDER) is separate from later order event.
+                distinct_first=json.loads(frozen.body)["event_id"]
+                self.assertNotEqual(distinct_first,json.loads(proof.body)["event_id"])
+                self.assertEqual("NO_ORDER",one(db,rt._inbox.events,dict(identity=distinct_first))["state"])
+                calls6=[0]
+                def after_outer_first_event(c,rr,inventory):
+                    value=build_current(c,rr);calls6[0]+=1
+                    if calls6[0]==2:
+                        self.assertEqual(1,c.execute(rt._inbox.events.update().where(
+                            rt._inbox.events.c.identity==distinct_first).values(digest="d"*64)).rowcount)
+                    return value
+                with db.begin_nested() as sp:
+                    denied=read_locked_continuation(db,**(kw|{"read_current":after_outer_first_event}))
+                    self.assertEqual(2,calls6[0]);self.assertEqual("CURRENT_CUSTODY_OR_DEBT_UNPROVEN",denied.status)
+                    self.assertFalse(denied.order_authorized);sp.rollback()
                 restored=read_locked_continuation(db,**kw)
                 self.assertEqual(locked,restored)
                 exact_controls.append(variant)
@@ -790,7 +807,7 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                     diagnostic_qty=locked.continuation.diagnostic_qty,source_inventory_digest=locked.inventory_digest,
                     typed_incomplete_sources=4,unscoped_orphan_controls=2,exact_evidence_corruption_denied=True,
                     fresh_action_change_denied=True,after_current_poll_change_denied=True,after_current_raw_rehash_denied=True,
-                    after_current_target_and_enrollment_rehash_denied=True,after_current_cash_refresh_removal_denied=True,
+                    after_current_target_and_enrollment_rehash_denied=True,after_current_cash_refresh_removal_denied=True,after_outer_first_target_event_denied=True,
                     restored=True,order_authorized=False,stage_completed=False,
                     local_audit_ms=locked_ms,raw_source_authenticated=False),flush=True)
             self.assertEqual(["ORIGINAL","PROJECTED"],exact_controls)

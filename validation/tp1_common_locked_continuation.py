@@ -11,6 +11,7 @@ from datetime import date,datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from math import isfinite
+import json
 import sqlalchemy as sa
 from sqlalchemy.sql.elements import quoted_name
 
@@ -236,10 +237,26 @@ def read_bounded_linked_inventory(c,*,runtime,identity,symbol,prior,root_anchor,
             clients[client]=aid;event_ids.append(out["identity"])
             event_expected.append((out,ident,ack,side))
         need(len(event_ids)==len(set(event_ids)),"DUPLICATE_OUTCOME_EVENT")
-        events=[dict(x) for x in c.execute(sa.select(runtime._inbox.events).where(runtime._inbox.events.c.identity.in_(event_ids))
-                .limit(len(event_ids)+1)).mappings().all()]
+        # The immutable first TP1 classifier event may be distinct from the
+        # subsequently submitted SELL event. Keep exact original first event
+        # in each authoritative outer inventory fingerprint, including the
+        # last no-callback comparison after independent current source read.
+        event_keys=set(event_ids)|{root_anchor.first_event_id}
+        events=[dict(x) for x in c.execute(sa.select(runtime._inbox.events).where(runtime._inbox.events.c.identity.in_(event_keys))
+                .limit(len(event_keys)+1)).mappings().all()]
         by_event=_unique(events,"identity","DUPLICATE_OUTCOME_EVENT")
-        need(set(by_event)==set(event_ids),"ORIGINAL_EVENT_UNPROVEN")
+        need(set(by_event)==event_keys,"ORIGINAL_EVENT_UNPROVEN")
+        first=by_event[root_anchor.first_event_id];target=json.loads(root_anchor.target_body)
+        item=decode(first["payload"],first["digest"]);scope=item.event.scope;field=target["price_field"]
+        need(first["state"] in ("CLAIMED","NO_ORDER","DONE") and first["symbol"]==symbol
+            and first["digest"]==root_anchor.first_event_digest and event_identity(item)==root_anchor.first_event_id
+            and encode(item)[1]==root_anchor.first_event_digest and scope.market==i.market and hash_text(scope.account)==i.account_id
+            and scope.epoch==i.trading_epoch_id and scope.trading_date==i.trade_date and item.event.symbol==symbol
+            and item.lane is Lane.PB1_PROTECTION and item.event.kind is EventKind.QUOTE
+            and item.event.clock_source is ClockSource.NATIVE_EXCHANGE and item.quote is not None and field in ("bid","last")
+            and getattr(item.quote,field)==Decimal(target["decision_price"])
+            and item.event.source_at.isoformat()==target["source_at"]
+            and item.event.observed_at==root_anchor.first_event_observed_at,"ORIGINAL_FIRST_TARGET_EVENT_UNPROVEN")
         for out,ident,ack,side in event_expected:
             ev=by_event[out["identity"]];item=decode(ev["payload"],ev["digest"]);scope=item.event.scope
             need(ev["state"]=="DONE" and ev["symbol"]==symbol and ev["digest"]==out["digest"]
