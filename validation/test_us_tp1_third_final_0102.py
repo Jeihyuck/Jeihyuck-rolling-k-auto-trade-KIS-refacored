@@ -1187,6 +1187,27 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
                         attempt_id="new-generic-third-denied",client_order_key=proof.client_key+":R3:generic",qty=1,writer_term=1,
                         custody_snapshot_id=snap2,verified_fresh_custody=True,_account_balance_clock=lambda:self.now).status)
                     self.assertEqual(before_third,full_snapshot())
+                    # Exact original bound repo must not allow a naked
+                    # caller's fresh_validation flag to create ordinal3.
+                    loose=g.claims.acquire(sell,attempt_id="naked-third-denied",requested_qty=1,
+                        client_order_key=proof.client_key+":R3:naked",fresh_validation=True)
+                    self.assertFalse(loose.acquired);self.assertEqual("typed_tp1_continuation_claim_required",loose.reason)
+                    with self.engine.begin() as db:
+                        loose2=g.claims.acquire(sell,attempt_id="naked-third-conn-denied",requested_qty=1,
+                            client_order_key=proof.client_key+":R3:naked-conn",fresh_validation=True,_conn=db)
+                        self.assertFalse(loose2.acquired);self.assertEqual("typed_tp1_continuation_claim_required",loose2.reason)
+                    lower_alias=replace(sell,market="us",strategy_owner="us_standard",action=" sell:take_profit_tp1 ")
+                    self.assertEqual(sell.action_key,lower_alias.action_key)
+                    loose_alias=g.claims.acquire(lower_alias,attempt_id="naked-alias-denied",requested_qty=1,
+                        client_order_key=proof.client_key+":R3:naked-alias",fresh_validation=1)
+                    self.assertFalse(loose_alias.acquired);self.assertEqual("typed_tp1_continuation_claim_required",loose_alias.reason)
+                    # Even if in-process source is missing, durable first
+                    # marker keeps the selected lower continuation fenced.
+                    with patch.object(g,"_us_standard_tp1_fixture",None):
+                        loose_lost=g.claims.acquire(sell,attempt_id="naked-lost-authority-denied",requested_qty=1,
+                            client_order_key=proof.client_key+":R3:naked-lost",fresh_validation=True)
+                    self.assertFalse(loose_lost.acquired);self.assertEqual("typed_tp1_continuation_claim_required",loose_lost.reason)
+                    self.assertEqual(before_third,full_snapshot())
                     authority3=USStandardTP1ThirdFixture(route,second_attempt=stage2,second_cancel=native_cancel,mode=MODE3)
                     self.assertTrue(route.configure_third_fixture(authority3))
                     with self.engine.begin() as db:
@@ -1412,7 +1433,7 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
                     print("US_TP1_ACTUAL_THIRD_TERMINAL_REMAINDER_ONE",dict(load=n,target=3,first_native=1,second_native=1,third_native=1,
                         confirmed=3,remaining_target=0,fresh_custody=1,sell_notional=str(later+offer_price+third_price),typed_done=True,
                         product_stage_completed=False,order_authorized=False,real_orders=0,fake_sell=3,fourth_order=0,
-                        old_generic_denied=True,missing_prior_second_marker_denied=True,missing_marker_preio_receipt_denied=True,prior_cancel_corrupt_denied=True,
+                        old_generic_denied=True,naked_original_bound_claim_denied=True,naked_alias_and_lost_authority_denied=True,missing_prior_second_marker_denied=True,missing_marker_preio_receipt_denied=True,prior_cancel_corrupt_denied=True,
                         after_callback_first_event_denied=True,app_only_denied=True,late_prior_and_same_third_pending=True,
                         after_claim_rollback=True,duplicate_receipt_unchanged=True,no_tp2_tp3_partial=True,third_cancel_denied=True,
                         app_evidence_replay_denied=True,runner_exit=runner_exit['qty'],hard_stop=hard_one.sell_qty,

@@ -12,7 +12,8 @@ from pathlib import Path
 from tempfile import gettempdir
 
 import sqlalchemy as sa
-from trader.execution_claims import DurableExecutionClaimRepo, build_execution_claim_tables
+from trader.execution_claims import DurableExecutionClaimRepo, build_execution_claim_tables, ExecutionClaim
+from contextvars import ContextVar
 from trader.execution_state import SemanticActionIdentity
 
 from .decision_events import Scope
@@ -23,6 +24,46 @@ class ReservationResult:
     status: str
     attempt_id: str
     reserved_qty: int = 0
+
+
+class _SelectedTypedTP1ClaimRepo(DurableExecutionClaimRepo):
+    """Scratch validation lower-bound guard, not a product claim rewrite.
+    Actual original acquisition follows only exact private selected proof.
+    Other scopes and ordinary no-fresh-validation conflict audit unchanged."""
+    def __init__(self,gateway,engine,actions,attempts):
+        super().__init__(engine,actions,attempts);self.gateway=gateway
+    def acquire(self,identity,*,attempt_id,requested_qty,fresh_validation=False,client_order_key=None,
+                retry_action_prefix=None,allow_partial_retry=False,_conn=None):
+        g=self.gateway
+        if (isinstance(identity,SemanticActionIdentity) and fresh_validation is not False and identity.market.strip().upper()=="US"
+                and identity.strategy_owner.strip().upper()=="US_STANDARD" and identity.action.strip().upper()=="SELL:TAKE_PROFIT_TP1" and identity.action_instance is None):
+            from .us_standard_tp1_native_fixture import USStandardTP1FixtureRoute
+            from .us_standard_tp1_second_fixture import USStandardTP1SecondProof
+            from .us_standard_tp1_third_fixture import USStandardTP1ThirdProof
+            authority=g._us_standard_tp1_fixture
+            buy=getattr(getattr(authority,"registry",None),"buy_identity",None)
+            def scoped(x):return (x.env.strip().lower(),x.market.strip().upper(),x.account_id.strip(),x.trading_epoch_id.strip(),
+                    x.strategy_owner.strip().upper(),x.lifecycle_id.strip())
+            selected=type(authority) is USStandardTP1FixtureRoute and buy is not None and scoped(identity)==scoped(buy)
+            if not selected:
+                def has_marker(c):
+                    return c.execute(sa.select(g.us_standard_tp1_proofs.c.attempt_id).where(
+                         g.us_standard_tp1_proofs.c.market=="US",g.us_standard_tp1_proofs.c.account==identity.account_id.strip(),
+                         g.us_standard_tp1_proofs.c.cycle==identity.lifecycle_id.strip(),g.us_standard_tp1_proofs.c.stage=="TP1").limit(1)).first() is not None
+                if _conn is None:
+                    with self.engine.connect() as c:selected=has_marker(c)
+                else:selected=has_marker(_conn)
+            if selected:
+                cap=g._typed_tp1_claim_context.get();p=None if cap is None else cap[1]
+                if (fresh_validation is not True or _conn is None or cap is None or cap[0] is not _conn or _conn.engine is not self.engine or not _conn.in_transaction()
+                        or type(authority) is not USStandardTP1FixtureRoute or authority._inside.get()!=(_conn,p)
+                        or type(p) not in (USStandardTP1SecondProof,USStandardTP1ThirdProof) or not p.valid()
+                        or p.identity!=identity or p.attempt_id!=attempt_id or p.client_key!=client_order_key
+                        or type(requested_qty) is not int or requested_qty!=p.qty or retry_action_prefix is not None
+                        or allow_partial_retry is not False):
+                    return ExecutionClaim(False,identity.action_key,reason="typed_tp1_continuation_claim_required")
+        return super().acquire(identity,attempt_id=attempt_id,requested_qty=requested_qty,fresh_validation=fresh_validation,
+             client_order_key=client_order_key,retry_action_prefix=retry_action_prefix,allow_partial_retry=allow_partial_retry,_conn=_conn)
 
 
 class IsolatedReservationGateway:
@@ -41,7 +82,8 @@ class IsolatedReservationGateway:
         self.engine = engine
         self.metadata = sa.MetaData()
         self.actions, self.attempts = build_execution_claim_tables(self.metadata, "cc_v4_iso_claim", "cc_v4_iso_attempt")
-        self.claims = DurableExecutionClaimRepo(engine, self.actions, self.attempts)
+        self._typed_tp1_claim_context=ContextVar("selected_tp1_exact_original_acquire",default=None)
+        self.claims = _SelectedTypedTP1ClaimRepo(self,engine,self.actions,self.attempts)
         # Runner partial/final is a lifecycle-wide budget, including prior
         # Trading Epochs. Index the bounded stage lookup; no full claim scan.
         sa.Index("ix_cc_v4_iso_runner_lifecycle",self.actions.c.market,self.actions.c.account_id,
@@ -523,7 +565,13 @@ class IsolatedReservationGateway:
                 elif (prior.status!="TQQQ_FIRST_EXIT_ABSENT" and not tqqq_retry) or p.prior_digest is not None or p.post_tp1_state_digest is not None:
                     return blocked("TQQQ_NATIVE_STAGE_CHANGED")
             # No retry permissions until a separate terminal-evidence path proves them.
-            result=self.claims.acquire(identity,attempt_id=attempt_id,requested_qty=qty,client_order_key=client_order_key,fresh_validation=fresh_no_send or tqqq_retry or second_verified or third_verified,allow_partial_retry=False,_conn=conn)
+            claim_args=dict(attempt_id=attempt_id,requested_qty=qty,client_order_key=client_order_key,
+                fresh_validation=fresh_no_send or tqqq_retry or second_verified or third_verified,allow_partial_retry=False,_conn=conn)
+            if second_verified or third_verified:
+                tok=self._typed_tp1_claim_context.set((conn,_us_standard_tp1_proof))
+                try:result=self.claims.acquire(identity,**claim_args)
+                finally:self._typed_tp1_claim_context.reset(tok)
+            else:result=self.claims.acquire(identity,**claim_args)
             if not result.acquired:
                 return blocked("SEMANTIC_CLAIM_BLOCKED")
             conn.execute(self.reservations.insert().values(**physical,attempt_id=attempt_id,action_key=identity.action_key,writer_term=writer_term,client_key=client_order_key,requested=qty))

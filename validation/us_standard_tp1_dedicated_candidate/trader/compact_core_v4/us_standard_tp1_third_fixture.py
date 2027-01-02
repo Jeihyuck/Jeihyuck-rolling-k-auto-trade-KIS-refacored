@@ -213,7 +213,10 @@ class USStandardTP1ThirdFixture:
             original_buy_action=buy.identity.action_key,original_buy_attempt=buy.attempt_id,original_buy_client=buy.client_key,
             original_target_row_digest=target,original_enrollment_row_digest=enroll,original_buy_cash_refresh_digest=refresh,
             original_first_event_row_digest=firstevent,first_proof_digest=l1.stage_proof_digest,second_proof_digest=l2.stage_proof_digest,
-            prior_first=l1.payload(),prior_second=l2.payload(),terminal_chain_digest=chain,prefix_fingerprint=common_digest(_primitive(fp)),
+            prior_first=l1.payload(),prior_second=l2.payload(),terminal_chain_digest=chain,
+            # Historical pre-reserve whole audit includes evolving action/poll;
+            # active proof separately re-reads immutable prior raw economics.
+            prefix_fingerprint=common_digest(_primitive(fp)),
             prior_raw_economics_fingerprint=self._prior_fingerprint(c,root,buy,l1,l2),
             poll_fingerprint=common_digest(_primitive(dict(poll))),current_context_digest=_hash(_dump(_fixture_value(ctx))),claim_token_digest=_hash(ctx.claim.token),
             event_id=ctx.claim.identity,event_digest=ed,event_observed_at=ev.observed_at.isoformat(),source_generation=ev.generation,source_sequence=ev.sequence,
@@ -266,7 +269,7 @@ class USStandardTP1ThirdFixture:
             and t["attempt_id"]==r["attempt_id"]==o["attempt_id"]==aid and t["action_key"]==r["action_key"]==o["action_key"]==i.action_key
             and t["attempt_no"]==3 and t["requested_qty"]==r["requested"]==o["qty"]==1
             and t["client_order_key"]==r["client_key"]==o["client_key"]==proof.client_key
-            and r["writer_term"]==d["term"] and all(r[k]==v for k,v in phys.items())
+            and r["writer_term"]==d["term"] and r["native_economics_mode"] is None and all(r[k]==v for k,v in phys.items())
             and r["filled"]==(1 if terminal else 0) and r["terminal"] is terminal
             and o["identity"]==proof.event_id and o["digest"]==proof.event_digest and o["native_quote_deadline"]==proof.deadline.isoformat()
             and o["native_quote_deadline_digest"]==NativeQuoteGenerationFence.deadline_digest(proof.event_id,proof.event_digest,
@@ -411,7 +414,9 @@ class USStandardTP1ThirdFixture:
             d=json.loads(p.body);root,buy,l1,l2,_=self._active(c,p,"PREIO")
             _check((inventory["snapshot_id"],inventory["revision"],inventory["holding"],inventory["orderable"])==
                  (d["snapshot_id"],d["custody_revision"],2,2) and inventory["uncertain"] is False
-                 and _hash(_dump(_fixture_value(ctx)))==d["current_context_digest"],"current exact original source/context")
+                 and ctx.claim.identity==p.event_id and ctx.claim.scope==p.scope and ctx.claim.term==d["term"]
+                 and event_identity(ctx.claim.item)==p.event_id and encode(ctx.claim.item)[1]==p.event_digest
+                 and _hash(ctx.claim.token)==d["claim_token_digest"] and _hash(_dump(_fixture_value(ctx)))==d["current_context_digest"],"current exact original source/context")
             now=self.runtime._gate.clock();src,observed=self.second._account(c,identity,inventory,ctx=ctx,now=now)
             _check(src==d["account_source_digest"] and observed.isoformat()==d["account_source_observed_at"]
                 and ctx.now<=now<=p.deadline and self._signal(c,ctx,identity,root,l1,l2,inventory,now)==1,"current native threshold/priority")
