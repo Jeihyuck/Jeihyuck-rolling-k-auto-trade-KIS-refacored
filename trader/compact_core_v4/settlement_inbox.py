@@ -116,6 +116,18 @@ class IsolatedSettlementInbox:
                               broker_order_no=verified.broker_order_no,exchange="KRX",proof_digest=verified.proof_digest,
                               authoritative_ack=True,verified_native=verified)
 
+    def _fixture_capture_kr_ack(self,conn,*,identity,physical,attempt_id,client_key,verified_native,inserted):
+        """Validation-copy prospective raw ACK observer; default no-op."""
+        return None
+
+    def _fixture_capture_kr_receipt(self,conn,*,identity,physical,attempt_id,observation,body,digest,native_proof,inserted):
+        """Validation-copy prospective raw PENDING observer; default no-op."""
+        return None
+
+    def _fixture_capture_kr_terminal(self,conn,*,identity,physical,attempt_id,observation,receipt,replayed):
+        """Validation-copy prospective terminal observer before commit."""
+        return None
+
     def _bind_ack(self, *, identity, symbol, attempt_id, client_key, broker_order_no,
                   exchange, proof_digest, authoritative_ack, verified_native):
         # This is an offline explicit ACK witness, never derived from balance.
@@ -173,6 +185,9 @@ class IsolatedSettlementInbox:
                 # full book (different evidence hash). Only the exact same
                 # raw receipt and durable identity may replay as one ACK.
                 if all(prev[k]==v for k,v in key.items()) and prev["client_key"]==client_key and (prev["proof_digest"]==proof_digest or same_receipt) and prev["symbol"]==symbol and prev["side"]=="SELL":
+                    if identity.market=="KR" and identity.strategy_owner=="PB1":
+                        self._fixture_capture_kr_ack(conn,identity=identity,physical=physical,attempt_id=attempt_id,
+                            client_key=client_key,verified_native=verified_native,inserted=False)
                     return "ACK_ALREADY_BOUND"
                 conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(uncertain=True,uncertain_reason="ACK_IDENTITY_CONFLICT"))
                 return "ACK_IDENTITY_CONFLICT_FENCED"
@@ -194,6 +209,9 @@ class IsolatedSettlementInbox:
             conn.execute(table.insert().values(**key,attempt_id=attempt_id,symbol=symbol,side="SELL",client_key=client_key,proof_digest=proof_digest,
                 native_receipt_digest=verified_native.receipt_digest if verified_native is not None else None,
                 native_received_at=verified_native.received_at if verified_native is not None else None))
+            if identity.market=="KR" and identity.strategy_owner=="PB1":
+                self._fixture_capture_kr_ack(conn,identity=identity,physical=physical,attempt_id=attempt_id,
+                    client_key=client_key,verified_native=verified_native,inserted=True)
         return "ACK_BOUND_NO_DISPATCH"
 
     def _check_observation(self, conn, identity, physical, attempt_id, obs, *, receiving=False, native_proof=None, body=None):
@@ -350,6 +368,9 @@ class IsolatedSettlementInbox:
                 if identity.strategy_owner=="KR_INFINITE" and identity.action in ("SELL:KR_INFINITE:INITIAL_EXIT","SELL:KR_INFINITE:FINAL_EXIT"):
                     self._check_observation(conn,identity,physical,attempt_id,observation,receiving=True,
                                             native_proof=row["native_kr_book_proof"],body=body)
+            if identity.market=="KR" and identity.strategy_owner=="PB1":
+                self._fixture_capture_kr_receipt(conn,identity=identity,physical=physical,attempt_id=attempt_id,
+                    observation=observation,body=body,digest=digest,native_proof=_native_kr_book_proof,inserted=row is None)
         return digest
 
     def _kr_pb1_attempt_filled_base(self, conn, *, identity, physical, attempt, observation, decision, reservation, custody):
@@ -439,6 +460,9 @@ class IsolatedSettlementInbox:
         def finalize(conn,observation,replayed):
             self._locked_scope(conn,physical,identity.trading_epoch_id)
             _finalize_receipt(conn,self.g.receipts,receipt,replayed=replayed)
+            if identity.market=="KR" and identity.strategy_owner=="PB1":
+                self._fixture_capture_kr_terminal(conn,identity=identity,physical=physical,attempt_id=attempt,
+                    observation=observation,receipt=receipt,replayed=replayed)
         settle_atomic(self.engine,obs,apply,validate_replay=validate_replay if standard_us_numeric_receipt(
             obs.market,obs.strategy_owner,obs.broker_order_no) else None,finalize_receipt=finalize,prepare_transaction=prepare)
         return "APPLIED"

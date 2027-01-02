@@ -103,6 +103,10 @@ class IsolatedDecisionReservationHandoff:
         return self.reserve_then_complete(claim,qty=decision.sell_qty,_prior_soft_fill=prior,
             _native_quote_deadline=min(claim.item.event.source_at,claim.item.event.observed_at)+max_quote_age,**reservation)
 
+    def _fixture_capture_kr_admission(self,c,*,claim,identity,attempt_id,client_key,native_proof):
+        """Validation-copy private prospective observer, default no-op."""
+        return None
+
     def reserve_then_complete(self,claim,*,identity,attempt_id,client_order_key,qty,writer_term,
                               custody_snapshot_id,verified_fresh_custody,_prior_soft_fill=None,_kr_native_proof=None,_kr_stage_guard=None,_native_quote_deadline=None,_tqqq_exit_proof=None,_us_runner_proof=None,_balance_denial_rearm=None,
                               _kr_balance_denial_prior=None):
@@ -259,6 +263,9 @@ class IsolatedDecisionReservationHandoff:
                 done=c.execute(e.update().where(e.c.id==event["id"],e.c.state=="CLAIMED",e.c.token==claim.token,
                     e.c.term==claim.term).values(state="DONE",token=None,term=None))
                 if done.rowcount!=1:raise RuntimeError("advisory acknowledgement lost; roll back reservation")
+                if identity.market=="KR" and identity.strategy_owner=="PB1":
+                    self._fixture_capture_kr_admission(c,claim=claim,identity=identity,attempt_id=attempt_id,
+                        client_key=client_order_key,native_proof=_kr_native_proof)
                 if self._session is not None and not self._session.allows_item(claim.item):raise SessionReservationExpired()
                 if not native_current():raise NativeGenerationExpired()
                 return blocked("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED")
