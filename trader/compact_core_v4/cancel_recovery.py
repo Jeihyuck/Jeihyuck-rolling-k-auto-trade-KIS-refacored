@@ -144,6 +144,15 @@ class IsolatedCancelRecovery:
                 return "DEFERRED_BUDGET"
             raise
 
+    def _kr_pb1_cancel_filled_base(self, conn, *, identity, physical, attempt_id, proof, reservation, custody, ack):
+        """Ordinary KR cancellation is a first attempt (zero aggregate base).
+
+        Validation-only private seam for a separately selected typed native
+        prior-terminal proof under this same writer transaction. Default
+        behavior never derives a base from unverified action fields.
+        """
+        return 0
+
     def _apply(self,*,identity,symbol,attempt_id,proof,budget):
         if (not isinstance(identity,SemanticActionIdentity) or identity.env!="practice" or not isinstance(proof,TerminalCancellationEvidence)
                 or not proof.valid() or proof.trade_date!=identity.trade_date or not isinstance(symbol,str) or not symbol or not isinstance(attempt_id,str) or not attempt_id):return "CANCEL_PROOF_UNVERIFIED"
@@ -218,6 +227,11 @@ class IsolatedCancelRecovery:
                 if budget is not None:budget.require("peer_conflict_before_commit",reserve=.25)
                 return "CANCEL_IDENTITY_CONFLICT_FENCED"
             base_qty=0
+            if identity.market=="KR" and identity.strategy_owner=="PB1":
+                base_qty=self._kr_pb1_cancel_filled_base(conn,identity=identity,physical=physical,attempt_id=attempt_id,
+                    proof=proof,reservation=r,custody=custody,ack=ack)
+                if type(base_qty) is not int or base_qty<0:
+                    return "KR_CANCEL_ORDINAL_BASE_UNPROVEN"
             if native_tqqq:
                 action=conn.execute(sa.select(self.g.actions.c.filled_qty_before_attempt).where(
                     self.g.actions.c.action_key==identity.action_key)).scalar_one_or_none()
