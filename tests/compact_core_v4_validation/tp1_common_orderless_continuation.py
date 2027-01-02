@@ -23,6 +23,8 @@ CANCEL_SOURCE_KIND="ISOLATED_NATIVE_SHAPED_COMPLETE_CANCEL_BOOK"
 ACTUAL_US_SECOND_KIND="US_STANDARD_TP1_CONTINUATION_VALIDATION_V1"
 ACTUAL_KR_SECOND_KIND="KR_PB1_NATIVE_SELECTIVE_TP1_REMAINDER_FIXTURE_V1"
 ACTUAL_KR_SECOND_PARTIAL_MODE="PARTIAL1_CANCEL2_FIXTURE_ONLY"
+ACTUAL_KR_THIRD_KIND="KR_PB1_NATIVE_SELECTIVE_TP1_FINAL_REMAINDER_FIXTURE_V1"
+ACTUAL_KR_THIRD_FULL_MODE="FINAL_REMAINDER2_FIXTURE_ONLY"
 
 
 def dump(v):return json.dumps(v,sort_keys=True,separators=(",",":"),ensure_ascii=True,allow_nan=False)
@@ -473,7 +475,104 @@ def audit_kr_native_second_cancelled_terminal_fixture(*,root,legs,action,custody
     return _audit_continuation(root=root,legs=legs,action=action,custody=custody,verify_root=verify_root,
         verify_attempt=verify_attempt,verify_current=verify_current,_native_kr_second=(second_proof,verify_actual_second_proof))
 
-def _audit_continuation(*,root,legs,action,custody,verify_root,verify_attempt,verify_current,_native_second=None,_native_kr_second=None):
+def _actual_kr_third_binding(root,legs,second_proof,third_proof):
+    """Exact separate native KR ordinal3 full terminal fixture shape.
+
+    Re-proves existing selected two canceled legs; native market callbacks
+    remain mandatory for actual receipts, raw book/cancel and current source.
+    """
+    try:
+        from kr_tp1_third_final_fixture import KRThirdFinalProof,THIRD_SPEC
+        from trader.compact_core_v4.kr_pb1_native_proposal import kr_proof_digest
+        if (type(legs) is not tuple or len(legs)!=3 or any(type(x) is not StageAttemptTerminalAudit for x in legs)
+            or not _actual_kr_second_binding(root,legs[:2],second_proof)
+            or type(third_proof) is not KRThirdFinalProof):
+            return False
+        first,second,third=legs;i=root.identity;p=third_proof.payload()
+        first_chain=first.terminal_chain_digest(root);second_chain=second.terminal_chain_digest(root)
+        if not (third.ordinal==3 and third.proof_kind==p["kind"]==ACTUAL_KR_THIRD_KIND
+            and p["attempt_mode"]==third_proof.attempt_mode==ACTUAL_KR_THIRD_FULL_MODE
+            and first.trade_date==second.trade_date==third.trade_date==i.trade_date and third.exchange=="KRX"
+            and third.state=="FILLED" and third.cancel is None
+            and (root.initial_holding,root.target_qty,first.requested_qty,first.filled_qty,
+                 second.requested_qty,second.filled_qty,third.requested_qty,third.filled_qty)==(5,5,5,2,3,1,2,2)
+            and third._valid_expected_kind(root,ACTUAL_KR_THIRD_KIND)
+            and third_proof.identity==i and third_proof.symbol==root.symbol==p["symbol"]
+            and third_proof.attempt_id==third.attempt_id==p["attempt_id"]==THIRD_SPEC.attempt
+            and third_proof.client_key==third.client_key==p["client_key"]==THIRD_SPEC.client
+            and third.broker_order_no==THIRD_SPEC.odno and p["native_tick_id"]==THIRD_SPEC.tick
+            and third_proof.event_id==third.event_id==p["event_id"]
+            and third_proof.event_digest==third.event_digest==p["event_digest"]
+            and third_proof.qty==third.requested_qty==p["qty"]==root.target_qty-first.filled_qty-second.filled_qty
+            and p["holding"]==p["orderable"]==root.initial_holding-first.filled_qty-second.filled_qty==2
+            and all(qty(p[k]) for k in ("ordinal","root_target_qty","prior_fill","prior_first_fill","prior_second_fill",
+                "qty","holding","orderable","writer_term","custody_revision"))
+            and kr_proof_digest(p)==third.stage_proof_digest and third.stage_proof_digest not in (first.stage_proof_digest,second.stage_proof_digest)
+            and p["action_key"]==i.action_key and p["cycle"]==i.lifecycle_id
+            and p["ordinal"]==3 and p["reason"]=="KR_TAKE_PROFIT_TP1" and p["stage"]=="KR_US_TP1"
+            and p["root_target_digest"]==root.target_digest and p["root_target_qty"]==root.target_qty
+            and p["candidate_contract_sha"]==root.candidate_sha and p["contract_sha"]==root.legacy_sha
+            and p["original_buy_enrollment"]==root.original_buy_enrollment and p["original_buy_receipt"]==root.original_buy_receipt
+            and p["first_event_id"]==root.first_event_id and p["first_event_digest"]==root.first_event_digest
+            and p["prior_attempt"]==second.attempt_id and p["prior_client"]==second.client_key
+            and p["prior_fill"]==first.filled_qty+second.filled_qty==3
+            and p["prior_cancel_sha"]==second.cancel.sha256
+            and p["prior_terminal_chain"]==second_chain==third.previous_terminal_chain_digest
+            and p["prior_first_attempt"]==first.attempt_id and p["prior_first_client"]==first.client_key
+            and p["prior_first_fill"]==first.filled_qty and p["prior_second_fill"]==second.filled_qty
+            and p["prior_first_terminal_chain"]==first_chain and p["prior_first_cancel_sha"]==first.cancel.sha256
+            and p["prior_first_proof_digest"]==first.stage_proof_digest and p["prior_second_proof_digest"]==second.stage_proof_digest
+            and p["fixture_only"] is True and p["real_order_authorized"] is False
+            and p["writer_term"]==1 and second.terminal_custody_revision+1<p["custody_revision"]
+            and p["custody_revision"]+1==third.terminal_custody_revision
+            and text(p["custody_snapshot_id"]) and p["custody_snapshot_id"]==third.terminal_custody_snapshot_id
+            and p["custody_snapshot_id"]!=second.terminal_custody_snapshot_id
+            and all(text(p[k]) for k in ("native_lifecycle","portfolio_epoch")) and is_sha(p["policy_digest"])):
+            return False
+        deadline=datetime.fromisoformat(p["quote_deadline"])
+        if not clock(deadline) or not third.event_observed_at<=third.submitted_at<=deadline:return False
+        legacy=_parse(third_proof.legacy_proposal_json)
+        if (p["legacy_proposal"]!=legacy or kr_proof_digest(legacy)!=p["legacy_proposal_digest"]
+            or legacy["kind"]!="KR_PB1_NATIVE_PROTECTION_V2" or not all(qty(legacy[k]) for k in ("qty","holding","orderable"))
+            or legacy["qty"]!=1
+            or any(legacy[k]!=p[k] for k in ("action_key","cycle","native_lifecycle","portfolio_epoch","symbol","event_id","event_digest",
+                "holding","orderable","reason","stage","order_type","quote_deadline","policy_digest","contract_sha","stage_ledger_digest"))):
+            return False
+        cutoff=_parse(third_proof.cutoff_json)
+        if (p["cutoff"]!=cutoff or hash_text(third_proof.cutoff_json)!=p["cutoff_sha"]
+            or cutoff["kind"]!="KR_TYPED_TP1_THIRD_CURRENT_BOOK_FIXTURE_V1" or cutoff["fixture_only"] is not True
+            or cutoff["actual_source_authenticated"] is not False
+            or cutoff["event_id"]!=third.event_id or cutoff["event_digest"]!=third.event_digest
+            or cutoff["prior_terminal_chain"]!=second_chain or cutoff["prior_cancel_sha"]!=second.cancel.sha256
+            or cutoff["prior_first_terminal_chain"]!=first_chain
+            or cutoff["query_id"]!="fixture-native-retry-third-current-complete" or cutoff["query_id"] in (first.cancel.query_id,second.cancel.query_id)
+            or type(cutoff["raw_pages_json"]) is not str or not 0<len(cutoff["raw_pages_json"])<=262144
+            or len(cutoff["raw_pages_json"].encode("utf-8"))>262144 or hash_text(cutoff["raw_pages_json"])!=cutoff["raw_pages_digest"]):
+            return False
+        started=datetime.fromisoformat(cutoff["started_at"]);observed=datetime.fromisoformat(cutoff["observed_at"])
+        if not (clock(started) and clock(observed) and second.terminal_observed_at<started<=observed==third.event_observed_at
+            and observed-started<=timedelta(seconds=10)):return False
+        raw=_parse(cutoff["raw_pages_json"]);old=_parse(second.cancel.raw_pages_json)
+        return (raw==old|{"query_id":cutoff["query_id"]} and len(raw["pages"])==1
+                and raw["pages"][0]["continuation"]=="END")
+    except (ImportError,ValueError,TypeError,KeyError,IndexError,AttributeError,ArithmeticError,RuntimeError):return False
+
+def audit_kr_native_third_full_terminal_fixture(*,root,legs,action,custody,second_proof,third_proof,
+        verify_root,verify_attempt,verify_current,verify_actual_second_proof,verify_actual_third_proof):
+    """Exact actual native KR 2+1+2 economics and fresh explicit zero diagnostic.
+
+    Separate selected full third fixture only. No fourth leg, original stage
+    completion, native authorization, or generic kind override. Both market
+    callbacks must re-read exact actual source under original writer/custody.
+    """
+    if (not callable(verify_actual_second_proof) or not callable(verify_actual_third_proof)
+        or not _actual_kr_third_binding(root,legs,second_proof,third_proof)):
+        return ContinuationAudit("ACTUAL_KR_THIRD_TERMINAL_PROOF_UNPROVEN")
+    return _audit_continuation(root=root,legs=legs,action=action,custody=custody,verify_root=verify_root,
+        verify_attempt=verify_attempt,verify_current=verify_current,_native_kr_second=(second_proof,verify_actual_second_proof),
+        _native_kr_third=(third_proof,verify_actual_third_proof))
+
+def _audit_continuation(*,root,legs,action,custody,verify_root,verify_attempt,verify_current,_native_second=None,_native_kr_second=None,_native_kr_third=None):
     """Diagnostic quantity only. All callbacks are explicit native fixture
     proof re-read contracts, not trusted booleans from a caller's classifier.
 
@@ -488,7 +587,8 @@ def _audit_continuation(*,root,legs,action,custody,verify_root,verify_attempt,ve
                 or verify_root(root) is not True):return bad("FROZEN_CANDIDATE_ROOT_UNPROVEN")
         if (type(legs) is not tuple or not 1<=len(legs)<=MAX_LEGS or type(action) is not StageActionAudit
                 or not callable(verify_attempt) or not callable(verify_current)):return bad("TERMINAL_ATTEMPT_CHAIN_UNPROVEN")
-        if _native_second is not None and _native_kr_second is not None:
+        if (_native_second is not None and _native_kr_second is not None
+            or _native_kr_third is not None and (_native_kr_second is None or _native_second is not None)):
             return bad("TERMINAL_ATTEMPT_CHAIN_UNPROVEN")
         if _native_second is not None:
             proof,actual_verifier=_native_second;actual_kind=ACTUAL_US_SECOND_KIND
@@ -498,8 +598,13 @@ def _audit_continuation(*,root,legs,action,custody,verify_root,verify_attempt,ve
         elif _native_kr_second is not None:
             proof,actual_verifier=_native_kr_second;actual_kind=ACTUAL_KR_SECOND_KIND
             actual_error="ACTUAL_KR_SECOND_TERMINAL_PROOF_UNPROVEN"
-            if not callable(actual_verifier) or not _actual_kr_second_binding(root,legs,proof):
+            second_legs=legs[:2] if _native_kr_third is not None else legs
+            if not callable(actual_verifier) or not _actual_kr_second_binding(root,second_legs,proof):
                 return bad(actual_error)
+        if _native_kr_third is not None:
+            final_proof,final_verifier=_native_kr_third
+            if not callable(final_verifier) or not _actual_kr_third_binding(root,legs,proof,final_proof):
+                return bad("ACTUAL_KR_THIRD_TERMINAL_PROOF_UNPROVEN")
         if action.active_attempt_id is not None or action.action_state in ("IN_FLIGHT","UNCERTAIN","OPEN"):
             return bad("WAIT_ORIGINAL_TERMINAL")
         total=0;notional=Decimal(0);prefix=None;prior=None;used_ids=set();used_clients=set();used_native=set();used_events=set();used_event_digests=set()
@@ -507,7 +612,9 @@ def _audit_continuation(*,root,legs,action,custody,verify_root,verify_attempt,ve
             if type(leg) is not StageAttemptTerminalAudit or leg.ordinal!=index:
                 return bad("TERMINAL_ATTEMPT_CHAIN_UNPROVEN")
             exact_native_second=(_native_second is not None or _native_kr_second is not None) and index==2
-            if not (leg._valid_expected_kind(root,actual_kind) if exact_native_second else leg.valid(root)):
+            exact_native_third=_native_kr_third is not None and index==3
+            if not (leg._valid_expected_kind(root,ACTUAL_KR_THIRD_KIND) if exact_native_third else
+                leg._valid_expected_kind(root,actual_kind) if exact_native_second else leg.valid(root)):
                 return bad("TERMINAL_ATTEMPT_CHAIN_UNPROVEN")
             # Distinct native broker identities incl original date/exchange.
             # US numeric ODNO aliases may denote the same order; normalize
@@ -527,6 +634,8 @@ def _audit_continuation(*,root,legs,action,custody,verify_root,verify_attempt,ve
                 return bad("TERMINAL_ATTEMPT_CHAIN_UNPROVEN")
             if exact_native_second and actual_verifier(root,legs[0],leg,proof) is not True:
                 return bad(actual_error)
+            if exact_native_third and final_verifier(root,legs[0],legs[1],leg,proof,final_proof) is not True:
+                return bad("ACTUAL_KR_THIRD_TERMINAL_PROOF_UNPROVEN")
             used_ids.add(leg.attempt_id);used_clients.add(leg.client_key);used_native.update(native_keys)
             used_events.add(leg.event_id);used_event_digests.add(leg.event_digest)
             total+=leg.filled_qty;notional+=leg.cumulative_notional
@@ -552,6 +661,8 @@ def _audit_continuation(*,root,legs,action,custody,verify_root,verify_attempt,ve
                 or custody.unresolved is not False or custody.reflection_proven is not True or not is_sha(custody.source_digest)
                 or verify_current(root,legs,action,custody) is not True):return result("CURRENT_CUSTODY_OR_DEBT_UNPROVEN")
         if remaining==0:
+            if _native_kr_third is not None and (custody.holding!=0 or custody.orderable!=0 or custody.unreflected_local_reserved!=0):
+                return result("OTHER_ECONOMIC_CHANGE_UNPROVEN")
             # Stage economics exactly reached, NOT a real stage-completion
             # certificate; native stage ledger and other exits are separate.
             return result("TARGET_ECONOMICS_REACHED_AUDIT_ONLY")
