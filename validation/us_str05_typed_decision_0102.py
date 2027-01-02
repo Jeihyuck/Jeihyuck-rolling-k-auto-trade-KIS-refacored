@@ -8,7 +8,7 @@ from dataclasses import dataclass,asdict
 from datetime import datetime,timedelta
 from decimal import Decimal
 from hashlib import sha256
-import json,sqlite3
+import json,sqlite3,traceback
 import sqlalchemy as sa
 from contextlib import closing
 from pathlib import Path
@@ -299,5 +299,10 @@ def read_selected_decision(c,*,rt,reg,claim,holdings,position,evidence,risk,runn
             gross_price_basis=buy.price_basis,actual_fixture_buy_fee=json.loads(local_seal.body)["actual_fixture_buy_fee"],advisory=json.loads(selected.evidence_body),order_authorized=False,
             source_authenticated=False,stage_completed=False))
         return STR05DecisionAudit("STR05_TYPED_TARGET_AUDIT_ONLY",selected.target_qty,body,sha256(body.encode()).hexdigest())
-    except (IncompleteInventory,ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sqlite3.Error,sa.exc.SQLAlchemyError):
+    except (IncompleteInventory,ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sqlite3.Error,sa.exc.SQLAlchemyError) as exc:
+        # Scratch-only controlled reason; never dump SQL parameters or raw source.
+        frames=traceback.extract_tb(exc.__traceback__)
+        own=[(Path(f.filename).name,f.lineno) for f in frames if Path(f.filename).name.startswith("us_str05")]
+        label=str(exc) if (isinstance(exc,IncompleteInventory) or isinstance(exc,ValueError) and str(exc).startswith(("STR05_HELD_MINUTE:","STR05_DEBT:"))) else None
+        print("US_STR05_DECISION_DIAGNOSTIC "+json.dumps(dict(error=type(exc).__name__,where=own,controlled_reason=label),sort_keys=True),flush=True)
         return fail("STR05_TYPED_INPUT_UNPROVEN")
