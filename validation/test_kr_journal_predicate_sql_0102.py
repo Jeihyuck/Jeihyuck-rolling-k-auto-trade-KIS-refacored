@@ -85,8 +85,9 @@ class JournalPredicateDifferential(ReservationGatewayContract):
                 self.lexical.append((label,None,"INSERT_REJECTED",getattr(ex.orig,"pgcode",None)));return
         else:c.execute(j.insert().values(**row,kr_native_intent=body))
         try:
-            dbrow=c.execute(sa.select(j.c.attempt_id,j.c.action_key,j.c.status,j.c.kr_native_intent)).one()
-            old=conflict(dbrow,p)
+            with c.begin_nested():
+                dbrow=c.execute(sa.select(j.c.attempt_id,j.c.action_key,j.c.status,j.c.kr_native_intent)).one()
+                old=conflict(dbrow,p)
         except (ValueError,UnicodeError,sa.exc.DBAPIError) as ex:
             if not lexical:raise
             # No original Python accepted-row claim if PG or its decoder
