@@ -44,7 +44,7 @@ from tp1_common_typed_contract_bridge import SelectedTypedFixtureEnrollmentProbe
 from tp1_common_target_fixture_registry import FixtureDecision,key_for
 from tp1_common_orderless_continuation import (StageTargetRoot,NativeCancelSourceFixture,StageAttemptTerminalAudit,
     StageActionAudit,ContinuationCustodyAudit,audit_continuation,generic_cancel_row_is_source_proof)
-from tp1_common_locked_continuation import PriorTerminalRoot,read_locked_continuation,MODE
+from tp1_common_locked_continuation import PriorTerminalRoot,read_locked_continuation,MODE,_primitive,IncompleteInventory
 from us_tp1_native_cancel_fixture import (raw_order,read_fake_book,verify_book,exact_original,exact_terminal_cancel,
     dump,dg,FakeBook)
 
@@ -604,6 +604,12 @@ class NativeUSPartialCancelCase(PreparedLifecycle):
                 self.assertNotEqual("REMAINDER_AUDIT_ONLY",bad.status);self.assertFalse(bad.order_authorized)
                 sp.rollback()
             self.assertEqual("REMAINDER_AUDIT_ONLY",audit_continuation(root=root,legs=(leg,),action=action,custody=cust,**callbacks).status)
+            self.assertEqual(["float_IEEE_exact",(0.1).hex()],_primitive(0.1))
+            self.assertNotEqual(_primitive(0.1),_primitive(D("0.1")))
+            self.assertNotEqual(_primitive(0.1),_primitive(["float_IEEE_exact",(0.1).hex()]))
+            self.assertNotEqual(_primitive(-0.0),_primitive(0.0))
+            with self.assertRaises(IncompleteInventory):_primitive(float("nan"))
+            with self.assertRaises(IncompleteInventory):_primitive(float("inf"))
             # Separate common joined inventory against exact previously
             # verified original selected source; no new candidate orders.
             def common_root(c):

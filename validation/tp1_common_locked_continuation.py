@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import date,datetime
 from decimal import Decimal
 from types import SimpleNamespace
+from math import isfinite
 import sqlalchemy as sa
 
 from trader.execution_state import SemanticActionIdentity
@@ -39,21 +40,33 @@ def need(condition,status):
 
 
 def _primitive(v):
-    if v is None or type(v) in (bool,int,str):return v
+    if v is None:return ["null"]
+    if type(v) is bool:return ["bool",v]
+    if type(v) is int:return ["int",str(v)]
+    if type(v) is str:return ["str",v]
+    if type(v) is float:
+        need(isfinite(v),"INVENTORY_VALUE_NONFINITE_FLOAT")
+        return ["float_IEEE_exact",v.hex()]
     if type(v) is Decimal:
-        need(v.is_finite(),"INVENTORY_VALUE_UNPROVEN")
+        need(v.is_finite(),"INVENTORY_VALUE_NONFINITE_DECIMAL")
         return ["Decimal",str(v)]
     if type(v) is datetime:return ["datetime",v.isoformat()]
     if type(v) is date:return ["date",v.isoformat()]
     if type(v) is dict:
-        need(all(type(k) is str for k in v),"INVENTORY_VALUE_UNPROVEN")
-        return {k:_primitive(value) for k,value in v.items()}
-    if type(v) in (list,tuple):return [_primitive(x) for x in v]
-    # No repr, float coercion or hidden objects in the canonical DB witness.
-    raise IncompleteInventory("INVENTORY_VALUE_UNPROVEN")
+        need(all(type(k) is str for k in v),"INVENTORY_KEY_UNPROVEN")
+        return ["dict",{k:_primitive(value) for k,value in v.items()}]
+    if type(v) in (list,tuple):return [type(v).__name__,[_primitive(x) for x in v]]
+    # No repr, float-to-decimal coercion or hidden objects in the canonical
+    # DB witness. Finite binary floats above retain their exact IEEE value.
+    # Report only type, never raw field/content.
+    raise IncompleteInventory("INVENTORY_VALUE_UNPROVEN:"+type(v).__name__)
 
 
-def _row_digest(row):return digest(_primitive(row))
+def _row_digest(row):
+    # Exact original market adapter journal JSON digest, not the internal
+    # type-tagged full inventory fingerprint. Original dispatch row stores
+    # only JSON-compatible fields and its opaque token/epoch/snapshot.
+    return digest(row)
 def _rows_digest(rows):return digest(sorted((_primitive(r) for r in rows),key=dump))
 
 
