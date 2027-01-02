@@ -12,6 +12,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 from math import isfinite
 import sqlalchemy as sa
+from sqlalchemy.sql.elements import quoted_name
 
 from trader.execution_state import SemanticActionIdentity
 from trader.compact_core_v4.decision_events import EventKind,ClockSource,Lane
@@ -43,7 +44,7 @@ def _primitive(v):
     if v is None:return ["null"]
     if type(v) is bool:return ["bool",v]
     if type(v) is int:return ["int",str(v)]
-    if type(v) is str:return ["str",v]
+    if type(v) in (str,quoted_name):return ["str",str(v)]
     if type(v) is float:
         need(isfinite(v),"INVENTORY_VALUE_NONFINITE_FLOAT")
         return ["float_IEEE_exact",v.hex()]
@@ -53,8 +54,16 @@ def _primitive(v):
     if type(v) is datetime:return ["datetime",v.isoformat()]
     if type(v) is date:return ["date",v.isoformat()]
     if type(v) is dict:
-        need(all(type(k) is str for k in v),"INVENTORY_KEY_UNPROVEN")
-        return ["dict",{k:_primitive(value) for k,value in v.items()}]
+        normal={}
+        for k,value in v.items():
+            # SQLAlchemy Column.name/RowMapping keys are frequently exact
+            # quoted_name string subclasses; use their literal label, never
+            # generic str() on arbitrary key objects or numeric coercion.
+            need(type(k) in (str,quoted_name),"INVENTORY_KEY_UNPROVEN:"+type(k).__name__)
+            label=str(k)
+            need(label not in normal,"INVENTORY_KEY_COLLISION")
+            normal[label]=_primitive(value)
+        return ["dict",normal]
     if type(v) in (list,tuple):return [type(v).__name__,[_primitive(x) for x in v]]
     # No repr, float-to-decimal coercion or hidden objects in the canonical
     # DB witness. Finite binary floats above retain their exact IEEE value.

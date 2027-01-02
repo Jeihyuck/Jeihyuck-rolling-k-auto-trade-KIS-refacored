@@ -748,7 +748,7 @@ class NativeUSOrdinal2Candidate(PreparedLifecycle):
                 for table in (g.actions,g.attempts,g.reservations,g.ack_bindings,g.receipts,g.dispatch_journal,
                               g.cancel_proofs,g.us_standard_tp1_proofs,g.us_standard_tp1_second_proofs,g.custody,
                               self.buy.cash,self.buy.reserved,applications,settlement_evidence,rt._sell.outcomes,
-                              rt._buy.outcomes,rt._inbox.events,source_table):
+                              rt._buy.outcomes,rt._inbox.events,source_table,reg.targets,reg.native_enrollment,self.buy.cash_refreshes):
                     rows=[dict(r) for r in db.execute(sa.select(table)).mappings().all()]
                     result[table.name]=sorted(rows,key=lambda r:repr(tuple(r.values())))
                 return result
@@ -787,6 +787,24 @@ class NativeUSOrdinal2Candidate(PreparedLifecycle):
             self.assertIsNotNone(g._locked(db,g.writer,dict(market="US",account=sell.account_id),"term"))
             self.assertIsNotNone(g._locked(db,g.custody,physical,"holding"))
             second_route._active_inventory(db,p2,phase="PREIO") # orderless exact diagnostic, no permit
+        # Corrupted old BUY partial evidence retains its economic quantity
+        # but disagrees with original native cumulative evidence semantics.
+        with self.engine.begin() as db:
+            db.execute(settlement_evidence.update().where(settlement_evidence.c.client_order_key=="a",settlement_evidence.c.confirmed_cumulative_qty==1)
+                .values(execution_qty=999))
+        self.assertIsNone(rt.arm_sell(**arm2));self.assertEqual(2,self.count(g.dispatch_journal))
+        with self.engine.begin() as db:
+            db.execute(settlement_evidence.update().where(settlement_evidence.c.client_order_key=="a",
+                settlement_evidence.c.confirmed_cumulative_qty==1).values(execution_qty=None))
+        # Apparent cumulative zero before ACK (even a coherent claimed
+        # aggregate) must not be treated as original unknown CREATED state.
+        with self.engine.begin() as db:
+            db.execute(g.attempts.update().where(g.attempts.c.attempt_id==stage2).values(cumulative_filled_qty=0))
+            db.execute(g.actions.update().where(g.actions.c.action_key==sell.action_key).values(cumulative_filled_qty=1,remaining_target_qty=2))
+        self.assertIsNone(rt.arm_sell(**arm2));self.assertEqual(2,self.count(g.dispatch_journal))
+        with self.engine.begin() as db:
+            db.execute(g.attempts.update().where(g.attempts.c.attempt_id==stage2).values(cumulative_filled_qty=None))
+            db.execute(g.actions.update().where(g.actions.c.action_key==sell.action_key).values(cumulative_filled_qty=None,remaining_target_qty=None))
         t_start=perf_counter();pmt=rt.arm_sell(**arm2);arm2_ms=(perf_counter()-t_start)*1000
         self.assertIsNotNone(pmt);fake2=FakeTransport("lost_ack");second_at=self.now.replace(microsecond=0)
         t_start=perf_counter()
@@ -824,7 +842,20 @@ class NativeUSOrdinal2Candidate(PreparedLifecycle):
         rec2=rt.receipts.receive(identity=sell,symbol=symbol,attempt_id=stage2,observation=obs2,authoritative_fill=True)
         # Receipt prefix corruption must fail in the original same economic
         # transaction and roll provisional application/evidence back.
+        with self.engine.connect() as db:
+            a=one(db,g.actions,dict(action_key=sell.action_key));t=one(db,g.attempts,dict(attempt_id=stage2))
+            self.assertEqual(("ACKED",True,0,"IN_FLIGHT",1,2),(t["attempt_state"],t["authoritative"],t["cumulative_filled_qty"],
+                  a["action_state"],a["cumulative_filled_qty"],a["remaining_target_qty"]))
         before2=full_snapshot()
+        with self.engine.begin() as db:
+            db.execute(g.actions.update().where(g.actions.c.action_key==sell.action_key).values(cumulative_filled_qty=None,remaining_target_qty=None))
+        bad_ack=full_snapshot()
+        with self.assertRaisesRegex(SettlementConflict,"US_STANDARD_TP1_SECOND_RECEIPT_PREFIX_UNPROVEN"):
+            rt.receipts.drain(rec2)
+        self.assertEqual(bad_ack,full_snapshot())
+        with self.engine.begin() as db:
+            db.execute(g.actions.update().where(g.actions.c.action_key==sell.action_key).values(cumulative_filled_qty=1,remaining_target_qty=2))
+        self.assertEqual(before2,full_snapshot())
         with self.engine.begin() as db:
             db.execute(source_table.update().where(source_table.c.attempt==stage2,source_table.c.kind=="SECOND_BOOK")
                       .values(digest="f"*64))
@@ -835,6 +866,17 @@ class NativeUSOrdinal2Candidate(PreparedLifecycle):
         with self.engine.begin() as db:
             db.execute(source_table.update().where(source_table.c.attempt==stage2,source_table.c.kind=="SECOND_BOOK")
                       .values(digest=book2.raw_pages_digest))
+        self.assertEqual(before2,full_snapshot())
+        # Original first SELL cumulative receipt evidence scope/quantity
+        # cannot drift after arm while keeping applied amount unchanged.
+        with self.engine.begin() as db:
+            db.execute(settlement_evidence.update().where(settlement_evidence.c.client_order_key==proof.client_key).values(execution_qty=1))
+        bad_old_evidence=full_snapshot()
+        with self.assertRaisesRegex(SettlementConflict,"US_STANDARD_TP1_SECOND_RECEIPT_PREFIX_UNPROVEN"):
+            rt.receipts.drain(rec2)
+        self.assertEqual(bad_old_evidence,full_snapshot())
+        with self.engine.begin() as db:
+            db.execute(settlement_evidence.update().where(settlement_evidence.c.client_order_key==proof.client_key).values(execution_qty=None))
         self.assertEqual(before2,full_snapshot())
         original_record=g.claims.record_observation
         trace=[]
@@ -850,6 +892,24 @@ class NativeUSOrdinal2Candidate(PreparedLifecycle):
         complete=full_snapshot()
         self.assertEqual(rec2,rt.receipts.receive(identity=sell,symbol=symbol,attempt_id=stage2,observation=obs2,authoritative_fill=True))
         self.assertEqual("APPLIED",rt.receipts.drain(rec2));self.assertEqual("APPLIED",rt.receipts.drain(part_receipt))
+        self.assertEqual(complete,full_snapshot())
+        # Existing economic evidence with a genuinely PENDING receipt
+        # (artificial old split-commit scenario) must fail closed. Historical
+        # APPLIED replay above remains read-only even after restart.
+        with self.engine.begin() as db:
+            stored_p2=dict(one(db,g.us_standard_tp1_second_proofs,dict(attempt_id=stage2)))
+            db.execute(g.receipts.update().where(g.receipts.c.digest==rec2).values(state="PENDING"))
+            db.execute(g.us_standard_tp1_second_proofs.delete().where(g.us_standard_tp1_second_proofs.c.attempt_id==stage2))
+        missing_marker=full_snapshot()
+        with self.assertRaisesRegex(SettlementConflict,"US_STANDARD_TP1_SECOND_RECEIPT_PREFIX_UNPROVEN"):
+            rt.receipts.drain(rec2)
+        self.assertEqual(missing_marker,full_snapshot())
+        with self.engine.begin() as db:db.execute(g.us_standard_tp1_second_proofs.insert().values(**stored_p2))
+        pending_replay=full_snapshot()
+        with self.assertRaisesRegex(SettlementConflict,"US_STANDARD_TP1_SECOND_RECEIPT_REPLAY_UNPROVEN"):
+            rt.receipts.drain(rec2)
+        self.assertEqual(pending_replay,full_snapshot())
+        with self.engine.begin() as db:db.execute(g.receipts.update().where(g.receipts.c.digest==rec2).values(state="APPLIED"))
         self.assertEqual(complete,full_snapshot())
         with self.engine.connect() as db:
             a=one(db,g.actions,dict(action_key=sell.action_key));r1=one(db,g.reservations,dict(attempt_id=proof.attempt_id))
@@ -868,6 +928,17 @@ class NativeUSOrdinal2Candidate(PreparedLifecycle):
             self.assertEqual((oldcash["spendable_micros"],oldcash["revision"]+1,True),(cash["spendable_micros"],cash["revision"],cash["uncertain"]))
         self.assertEqual(2,self.count(g.reservations));self.assertEqual(3,self.count(g.dispatch_journal))
         self.assertEqual([stage2],fake2.requests)
+        # New native observation of the same full economics is intentionally
+        # not a completion in this full-only ordinal2 prototype. Distinct
+        # evidence would otherwise take the original zero-delta path.
+        alt_source=dg(dict(kind="SECOND_SAME_ECONOMICS_ADDITIONAL_FAKE_WITNESS",base=source2))
+        alt_obs=replace(obs2,evidence_digest=alt_source)
+        alt_receipt=rt.receipts.receive(identity=sell,symbol=symbol,attempt_id=stage2,observation=alt_obs,authoritative_fill=True)
+        alt_before=full_snapshot()
+        with self.assertRaisesRegex(SettlementConflict,"US_STANDARD_TP1_SECOND_RECEIPT_REPLAY_UNPROVEN"):
+            rt.receipts.drain(alt_receipt)
+        self.assertEqual(alt_before,full_snapshot())
+        with self.engine.connect() as db:self.assertEqual("PENDING",one(db,g.receipts,dict(digest=alt_receipt))["state"])
         # Late contradictory old first fill is kept unresolved, never silently
         # normalised as a successful second stage or re-sent. Exact prior
         # APPLIED replay earlier was unchanged.
@@ -895,7 +966,8 @@ class NativeUSOrdinal2Candidate(PreparedLifecycle):
             stage_notional=str(later+2*offer_price),holding=1,local_stage_action="SATISFIED",
             product_stage_completed=False,first_frozen_unchanged=True,distinct_native_client_attempt=True,
             fake_sell=2,actual_orders=0,retry_fake_only=True,third_order=0,late_old_contradiction_pending=True,
-            stale_source_preio_denied=True,exact_atomic_rollbacks=3,receipt_replay_unchanged=True,
+            stale_source_preio_denied=True,preio_false_zero_denied=True,ack_null_aggregate_denied=True,prior_evidence_corruption_denied=True,
+            pending_replay_missing_marker_denied=True,duplicate_economics_pending=True,exact_atomic_rollbacks=5,receipt_replay_unchanged=True,
             native_quote_expired_before_receipt=True,raw_source_authenticated=False,
             reserve_ms=reserve2_ms,arm_ms=arm2_ms,fake_ms=fake2_ms,receipt_ms=receipt2_ms,
             elapsed_ms=(perf_counter()-start)*1000),flush=True)

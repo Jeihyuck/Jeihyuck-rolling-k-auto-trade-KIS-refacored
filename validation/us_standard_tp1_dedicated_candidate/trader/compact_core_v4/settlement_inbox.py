@@ -365,31 +365,53 @@ class IsolatedSettlementInbox:
                     self._locked_scope(conn,physical,identity.trading_epoch_id)
                     self._check_observation(conn,identity,physical,attempt,obs,native_proof=receipt["native_kr_book_proof"],body=body)
             return receipt["state"]
+        def typed_second_required(conn):
+            # Exact selected validation-only canonical TP1 ordinal. A
+            # missing second marker must not fall through to native replay.
+            if (identity.market!="US" or identity.strategy_owner!="US_STANDARD"
+                    or identity.action!="SELL:TAKE_PROFIT_TP1" or identity.action_instance is not None
+                    or getattr(self.g,"us_standard_tp1_second_proofs",None) is None):
+                return False
+            t=conn.execute(sa.select(self.g.attempts.c.attempt_no,self.g.attempts.c.action_key,self.g.attempts.c.client_order_key).where(
+                self.g.attempts.c.attempt_id==attempt)).one_or_none()
+            marker=conn.execute(sa.select(self.g.us_standard_tp1_second_proofs.c.attempt_id).where(
+                self.g.us_standard_tp1_second_proofs.c.attempt_id==attempt)).scalar_one_or_none()
+            if t is None or t.action_key!=identity.action_key or type(t.attempt_no) is not int:
+                raise SettlementConflict("US_STANDARD_TP1_SECOND_RECEIPT_PREFIX_UNPROVEN")
+            first=conn.execute(sa.select(self.g.us_standard_tp1_proofs.c.attempt_id).where(
+                self.g.us_standard_tp1_proofs.c.market=="US",self.g.us_standard_tp1_proofs.c.account==identity.account_id,
+                self.g.us_standard_tp1_proofs.c.cycle==identity.lifecycle_id,self.g.us_standard_tp1_proofs.c.stage=="TP1")).scalar_one_or_none()
+            if t.attempt_no==1 and marker is None and first in (None,attempt) and ":R2:" not in str(t.client_order_key):return False
+            if t.attempt_no!=2 or marker!=attempt or first is None or first==attempt:
+                raise SettlementConflict("US_STANDARD_TP1_SECOND_RECEIPT_PREFIX_UNPROVEN")
+            return True
         def apply(conn, observation, decision):
             custody=self._locked_scope(conn,physical,identity.trading_epoch_id)
             r=self._check_observation(conn,identity,physical,attempt,observation,native_proof=receipt["native_kr_book_proof"],body=body)
             if r["filled"]+decision.qty_delta!=observation.cumulative_qty or custody["holding"]<decision.qty_delta or (r["terminal"] and decision.qty_delta):
                 raise SettlementConflict("ISOLATED_FILL_DELTA_CONFLICT")
             full=observation.cumulative_qty==r["requested"]
+            needs_second=typed_second_required(conn)
             from .original_ack_identity import standard_us_numeric_receipt
             if (standard_us_numeric_receipt(observation.market,observation.strategy_owner,observation.broker_order_no)
                     and decision.qty_delta==0 and decision.notional_delta==0 and r["terminal"]==full):
-                # A new raw witness of identical economics is audit-only.
+                # Native ordinal2 prototype admits no new PENDING replay
+                # as completion. Exact historic APPLIED drain remains audit.
+                if needs_second:raise SettlementConflict("US_STANDARD_TP1_SECOND_RECEIPT_REPLAY_UNPROVEN")
+                # A new ordinary raw witness of identical economics is audit-only.
                 return
             base_qty=0
-            # Validation-only exact second native proof. Original first,
-            # ordinary legacy, KR and TQQQ semantics remain unchanged.
-            if identity.market=="US" and identity.strategy_owner=="US_STANDARD" and identity.action=="SELL:TAKE_PROFIT_TP1" and identity.action_instance is None:
-                table=getattr(self.g,"us_standard_tp1_second_proofs",None)
-                if table is not None and conn.execute(sa.select(table.c.attempt_id).where(table.c.attempt_id==attempt)).scalar_one_or_none() is not None:
-                    from .us_standard_tp1_native_fixture import USStandardTP1FixtureRoute
-                    from .us_standard_tp1_second_fixture import USStandardTP1SecondFixture
-                    authority=getattr(self.g,"_us_standard_tp1_fixture",None)
-                    if type(authority) is not USStandardTP1FixtureRoute or type(authority.second) is not USStandardTP1SecondFixture:
-                        raise SettlementConflict("US_STANDARD_TP1_SECOND_RECEIPT_PREFIX_UNPROVEN")
-                    base_qty=authority.second.receipt_base(conn,identity,attempt,receipt,observation)
-                    if type(base_qty) is not int or base_qty<=0:
-                        raise SettlementConflict("US_STANDARD_TP1_SECOND_RECEIPT_PREFIX_UNPROVEN")
+            # Validation-only exact ordinary second full receipt. Base
+            # is read from verified retained first terminal receipt/cancel.
+            if needs_second:
+                from .us_standard_tp1_native_fixture import USStandardTP1FixtureRoute
+                from .us_standard_tp1_second_fixture import USStandardTP1SecondFixture
+                authority=getattr(self.g,"_us_standard_tp1_fixture",None)
+                if type(authority) is not USStandardTP1FixtureRoute or type(authority.second) is not USStandardTP1SecondFixture:
+                    raise SettlementConflict("US_STANDARD_TP1_SECOND_RECEIPT_PREFIX_UNPROVEN")
+                base_qty=authority.second.receipt_base(conn,identity,attempt,receipt,observation)
+                if type(base_qty) is not int or base_qty<=0:
+                    raise SettlementConflict("US_STANDARD_TP1_SECOND_RECEIPT_PREFIX_UNPROVEN")
             if identity.market=="US" and identity.strategy_owner=="TQQQ_INFINITE":
                 from .tqqq_exit_ledger import verified_partial_attempt_base
                 from .decision_events import Scope
@@ -434,8 +456,10 @@ class IsolatedSettlementInbox:
         def validate_replay(conn,observation):
             self._locked_scope(conn,physical,identity.trading_epoch_id)
             self._check_observation(conn,identity,physical,attempt,observation,native_proof=receipt["native_kr_book_proof"],body=body)
+            if typed_second_required(conn):raise SettlementConflict("US_STANDARD_TP1_SECOND_RECEIPT_REPLAY_UNPROVEN")
         def finalize(conn,observation,replayed):
             self._locked_scope(conn,physical,identity.trading_epoch_id)
+            if replayed and typed_second_required(conn):raise SettlementConflict("US_STANDARD_TP1_SECOND_RECEIPT_REPLAY_UNPROVEN")
             _finalize_receipt(conn,self.g.receipts,receipt,replayed=replayed)
         settle_atomic(self.engine,obs,apply,validate_replay=validate_replay if standard_us_numeric_receipt(
             obs.market,obs.strategy_owner,obs.broker_order_no) else None,finalize_receipt=finalize,prepare_transaction=prepare)

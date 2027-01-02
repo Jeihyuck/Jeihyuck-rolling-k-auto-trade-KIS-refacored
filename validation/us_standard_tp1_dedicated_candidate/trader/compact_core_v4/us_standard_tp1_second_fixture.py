@@ -6,7 +6,7 @@ the original claim's entire remaining quantity in this fake fixture. No
 third leg, no source auth, no product/default/real order. Receipt accounting
 has a separate immutable prefix verifier; it never depends on current quote.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass,asdict
 from copy import deepcopy
 from datetime import datetime,date,timedelta
 from decimal import Decimal
@@ -327,27 +327,74 @@ class USStandardTP1SecondFixture:
             journal_expected+=((aid,i.action_key),)
         closed(j,("attempt_id","action_key"),journal_expected)
         original_receipts=c.execute(sa.select(g.receipts).where(g.receipts.c.attempt_id==buy.attempt_id).limit(33)).mappings().all()
-        _check(1<=len(original_receipts)<=32 and sum(x["digest"]==buy.terminal_receipt_digest for x in original_receipts)==1
-            and all(x["state"]=="APPLIED" and all(x[z]==v for z,v in phys.items()) for x in original_receipts),"BUY receipt inventory")
+        _check(1<=len(original_receipts)<=32 and sum(x["digest"]==buy.terminal_receipt_digest for x in original_receipts)==1,
+               "BUY receipt inventory")
         original_keys=tuple((buy.attempt_id,x["digest"],"APPLIED") for x in original_receipts)+((pri,leg.receipt_digest,"APPLIED"),)
         econ=applications;evd=settlement_evidence
         prior_apps=((buy.client_key,"BUY",buy.quantity,buy.notional),(leg.client_key,"SELL",leg.filled_qty,leg.cumulative_notional))
-        # All original BUY evidence rows are retained and bound one-to-one to
-        # original receipts. No orphan old or other stage evidence can appear.
-        original_evidence=[]
+        from .original_ack_identity import receipt_ack_matches
+        from .settlement_inbox import _digest as original_receipt_digest
+        def original_observation(rr,identity,attempt,client,side,requested,ack):
+            _check(rr is not None and rr["attempt_id"]==attempt and rr["state"]=="APPLIED"
+                and all(rr[z]==v for z,v in phys.items()) and rr["native_kr_book_proof"] is None,
+                "exact prior receipt physical/state")
+            body=rr["body"];raw=body["observation"];idbody=asdict(identity);idbody["trade_date"]=identity.trade_date.isoformat()
+            _check(original_receipt_digest(body)==rr["digest"] and body["identity"]==idbody and body["symbol"]==proof.symbol
+                and body["attempt_id"]==attempt,"exact original prior receipt identity")
+            data=dict(raw);data["broker_trade_date"]=date.fromisoformat(data["broker_trade_date"])
+            data["execution_price"]=Decimal(data["execution_price"])
+            obs0=SettlementObservation(**data)
+            _check(obs0.env==identity.env and obs0.market=="US" and obs0.account_scope==i.account_id
+                and obs0.trading_epoch_id==identity.trading_epoch_id and obs0.strategy_owner=="US_STANDARD"
+                and obs0.position_cycle_id==identity.lifecycle_id and obs0.client_order_key==client
+                and obs0.broker_trade_date==identity.trade_date and obs0.exchange=="NASD" and obs0.side==side and obs0.currency=="USD"
+                and obs0.requested_qty==requested and type(obs0.cumulative_qty) is int and 0<obs0.cumulative_qty<=requested
+                and obs0.evidence_type=="KIS_ORDER_CUMULATIVE_ACTUAL" and obs0.execution_qty is None
+                and type(obs0.execution_price) is Decimal and obs0.execution_price.is_finite() and obs0.execution_price>0
+                and receipt_ack_matches(ack,obs0) and ack["side"]==side and ack["symbol"]==proof.symbol,
+                "exact original prior observation/native ACK")
+            key=canonical_settlement_key(obs0);eid=_evidence_id(obs0);e=self._one(c,evd,dict(evidence_id=eid))
+            fields=("env","market","account_scope","trading_epoch_id","strategy_owner","position_cycle_id",
+                "client_order_key","broker_trade_date","exchange","side","currency")
+            _check(e is not None and e["settlement_key"]==key and all(e[n]==getattr(obs0,n) for n in fields)
+                and e["broker_order_no"]==obs0.broker_order_no and e["evidence_type"]==obs0.evidence_type
+                and e["evidence_digest"]==obs0.evidence_digest and e["confirmed_cumulative_qty"]==obs0.cumulative_qty
+                and e["execution_price"]==obs0.execution_price and e["execution_qty"] is None,
+                "exact prior native evidence economics")
+            return obs0,key,eid
+        def verify_application(last,key,eid,expected_qty,expected_notional,settled):
+            ap=self._one(c,econ,dict(settlement_key=key));fields=("env","market","account_scope","trading_epoch_id","strategy_owner",
+                "position_cycle_id","client_order_key","broker_trade_date","exchange","side","currency","requested_qty")
+            _check(ap is not None and all(ap[n]==getattr(last,n) for n in fields) and ap["applied_qty"]==ap["priced_qty"]==expected_qty
+                and ap["applied_notional"]==expected_notional==last.cumulative_qty*last.execution_price
+                and ap["price_status"]=="CONFIRMED" and ap["settlement_status"]==settled and ap["last_evidence_id"]==eid,
+                "exact prior economic application")
+        by_buy=[]
         for rr in original_receipts:
-            body=rr["body"];ob=body["observation"]
-            _check(_hash(_dump(body))==rr["digest"] and ob["client_order_key"]==buy.client_key and ob["side"]=="BUY"
-                and ob["broker_order_no"]==prior_ack["broker_order_no"],"original BUY receipt body")
-            original_evidence.append((buy.client_key,"BUY",ob["cumulative_qty"],Decimal(ob["execution_price"]),ob["evidence_digest"]))
-        original_evidence.append((leg.client_key,"SELL",leg.filled_qty,leg.cumulative_notional/leg.filled_qty,
-                                  self._one(c,g.receipts,dict(digest=leg.receipt_digest))["body"]["observation"]["evidence_digest"]))
+            ob,key,eid=original_observation(rr,buy.identity,buy.attempt_id,buy.client_key,"BUY",buy.quantity,prior_ack)
+            by_buy.append((ob,key,eid,rr["digest"]))
+        by_buy.sort(key=lambda row:row[0].cumulative_qty)
+        _check(len({x[0].cumulative_qty for x in by_buy})==len(by_buy)
+            and len({x[1] for x in by_buy})==1 and all(x[0].cumulative_qty*x[0].execution_price<=y[0].cumulative_qty*y[0].execution_price
+                  for x,y in zip(by_buy,by_buy[1:])),"complete monotonic original BUY receipt/evidence history")
+        last,key,eid,dig=by_buy[-1]
+        _check(last.cumulative_qty==buy.quantity and dig==buy.terminal_receipt_digest,"exact terminal original BUY")
+        verify_application(last,key,eid,buy.quantity,buy.notional,"SETTLED")
+        first_rr=self._one(c,g.receipts,dict(digest=leg.receipt_digest))
+        first_ack=self._one(c,k,dict(attempt_id=pri))
+        first_obs,key,eid=original_observation(first_rr,i,pri,leg.client_key,"SELL",leg.requested_qty,first_ack)
+        _check(first_obs.cumulative_qty==leg.filled_qty and first_obs.broker_order_no==leg.broker_order_no,
+               "exact first terminal partial receipt")
+        verify_application(first_obs,key,eid,leg.filled_qty,leg.cumulative_notional,"PARTIALLY_SETTLED")
+        original_evidence=tuple((x[0].client_order_key,x[0].side,x[0].cumulative_qty,x[0].execution_price,x[0].evidence_digest)
+                    for x in by_buy)+((first_obs.client_order_key,first_obs.side,first_obs.cumulative_qty,first_obs.execution_price,first_obs.evidence_digest),)
         source=self.source.source_table
         first_raw=((pri,"PARTIAL_BOOK"),(pri,"CANCEL_SOURCE"))
         if phase=="PREIO":
-            _check(ack is None and trow["attempt_state"] in ("CREATED","UNRESOLVED") and trow["cumulative_filled_qty"] in (None,0)
-                and act["action_state"] in ("IN_FLIGHT","UNCERTAIN") and act["cumulative_filled_qty"] is None
-                and act["remaining_target_qty"] is None and (journal is None or journal["status"]=="POSSIBLE_SEND"),
+            _check(ack is None and trow["authoritative"] is False and trow["cumulative_filled_qty"] is None
+                and act["cumulative_filled_qty"] is None and act["remaining_target_qty"] is None
+                and ((journal is None and trow["attempt_state"]=="CREATED" and act["action_state"]=="IN_FLIGHT")
+                    or (journal is not None and journal["status"]=="POSSIBLE_SEND" and trow["attempt_state"]=="UNRESOLVED" and act["action_state"]=="UNCERTAIN")),
                 "own unarmed or possible-send state")
             closed(k,("attempt_id","client_key","broker_order_no"),ack_expected)
             closed(g.receipts,("attempt_id","digest","state"),original_keys)
@@ -366,8 +413,9 @@ class USStandardTP1SecondFixture:
                 and ack is not None and ack["side"]=="SELL" and ack["client_key"]==proof.client_key and ack["broker_order_no"]==obs.broker_order_no
                 and ack["trade_date"]==obs.broker_trade_date==i.trade_date and ack["exchange"]==obs.exchange=="NASD"
                 and all(ack[x]==v for x,v in phys.items()) and journal is not None and journal["status"] in ("POSSIBLE_SEND","FAKE_ACK_LOST","FAKE_ACK_OBSERVED")
-                and trow["attempt_state"]=="ACKED" and trow["authoritative"] is True and trow["cumulative_filled_qty"] in (None,0)
-                and act["action_state"]=="IN_FLIGHT" and act["cumulative_filled_qty"] is None and act["remaining_target_qty"] is None,
+                and trow["attempt_state"]=="ACKED" and trow["authoritative"] is True and trow["cumulative_filled_qty"]==0
+                and act["action_state"]=="IN_FLIGHT" and act["cumulative_filled_qty"]==leg.filled_qty
+                and act["remaining_target_qty"]==proof.qty,
                 "exact own full native receipt before economic application")
             from .original_ack_identity import receipt_ack_matches,receipt_order_identity
             _check(receipt_ack_matches(ack,obs) and receipt_order_identity("US","US_STANDARD",obs.broker_order_no) not in

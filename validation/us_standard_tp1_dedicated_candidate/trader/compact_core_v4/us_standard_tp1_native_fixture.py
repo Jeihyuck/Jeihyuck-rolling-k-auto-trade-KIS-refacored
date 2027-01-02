@@ -357,5 +357,11 @@ class USStandardTP1FixtureRoute:
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return False
 
     def handoff_source_current(self,proof):
-        try:return self._quote_current(self._contexts[proof.event_id],self.runtime._gate.clock())
+        try:
+            now=self.runtime._gate.clock()
+            from .us_standard_tp1_second_fixture import USStandardTP1SecondProof
+            if type(proof) is USStandardTP1SecondProof:
+                observed=datetime.fromisoformat(json.loads(proof.body)["account_source_observed_at"])
+                if not observed<=now<observed+timedelta(seconds=30):return False
+            return self._quote_current(self._contexts[proof.event_id],now)
         except (ValueError,TypeError,KeyError,AttributeError):return False
