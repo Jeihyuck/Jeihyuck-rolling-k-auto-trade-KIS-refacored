@@ -147,28 +147,47 @@ class KRDownstreamNativeFixture(KRKeep25Fixture):
                 self.now+=timedelta(seconds=2)
                 rr=ex.receipts.receive_sell(**bound,broker_order_no=spec.odno,book=book)
                 if stage=="TP2":
-                    # Coherent exact placeholder+evidence persisted outside
-                    # actual native atomic callback is NOT a transient proof.
-                    # Scratch DML deliberately reproduces the same shape;
-                    # read must deny before economics, then restore it.
-                    with self.engine.begin() as c:
+                    # Persisted coherent zero app alone, then exact app+evidence,
+                    # are both denied outside the native actual apply callback.
+                    with self.engine.connect() as c:
                         receipt=one(c,self.g.receipts,digest=rr)
                         _,_,obs,_,_=_decode_sell_receipt(receipt,rr)
-                        fields=("env","market","account_scope","trading_epoch_id","strategy_owner","position_cycle_id",
-                            "client_order_key","broker_trade_date","exchange","side","currency")
-                        scope={f:getattr(obs,f) for f in fields}
-                        key=canonical_settlement_key(obs);eid=_evidence_id(obs)
-                        c.execute(applications.insert().values(**scope,settlement_key=key,requested_qty=obs.requested_qty,
-                            applied_qty=0,applied_notional=Decimal(0),priced_qty=0,price_status="PRICE_PENDING",settlement_status="QUANTITY_PENDING"))
-                        c.execute(evidence.insert().values(**scope,evidence_id=eid,settlement_key=key,broker_order_no=obs.broker_order_no,
-                            evidence_type=obs.evidence_type,evidence_digest=obs.evidence_digest,confirmed_cumulative_qty=obs.cumulative_qty,
-                            execution_price=obs.execution_price,execution_qty=obs.execution_qty))
+                    fields=("env","market","account_scope","trading_epoch_id","strategy_owner","position_cycle_id",
+                        "client_order_key","broker_trade_date","exchange","side","currency")
+                    scope={f:getattr(obs,f) for f in fields};key=canonical_settlement_key(obs);eid=_evidence_id(obs)
+                    app_values=dict(**scope,settlement_key=key,requested_qty=obs.requested_qty,
+                        applied_qty=0,applied_notional=Decimal(0),priced_qty=0,price_status="PRICE_PENDING",settlement_status="QUANTITY_PENDING")
+                    ev_values=dict(**scope,evidence_id=eid,settlement_key=key,broker_order_no=obs.broker_order_no,
+                        evidence_type=obs.evidence_type,evidence_digest=obs.evidence_digest,confirmed_cumulative_qty=obs.cumulative_qty,
+                        execution_price=obs.execution_price,execution_qty=obs.execution_qty)
+                    with self.engine.begin() as c:c.execute(applications.insert().values(**app_values))
+                    with self.assertRaises(SettlementConflict):ex.receipts.drain_sell(rr)
+                    with self.engine.begin() as c:c.execute(evidence.insert().values(**ev_values))
                     with self.assertRaises(SettlementConflict):ex.receipts.drain_sell(rr)
                     self.assertIsNone(m.atomic_apply.get());self.assertEqual(holding,self.custody()["holding"])
                     with self.engine.begin() as c:
                         self.assertEqual("PENDING",one(c,self.g.receipts,digest=rr)["state"])
                         self.assertEqual(0,one(c,self.g.reservations,attempt_id=spec.attempt)["filled"])
                         c.execute(evidence.delete().where(evidence.c.evidence_id==eid))
+                        c.execute(applications.delete().where(applications.c.settlement_key==key))
+                    # Race-shaped app-only row appears after actual outer
+                    # receipt read and immediately before original atomic
+                    # insertion. Native application ON CONFLICT rowcount=0
+                    # (actual original txn); evidence=1 cannot certify both.
+                    import trader.compact_core_v4.settlement_inbox as native_settle
+                    old_atomic=native_settle.settle_atomic;seen_race=[]
+                    def race(engine,observation,apply,**kw):
+                        seen_race.append(True)
+                        with engine.begin() as c:c.execute(applications.insert().values(**app_values))
+                        return old_atomic(engine,observation,apply,**kw)
+                    with patch.object(native_settle,"settle_atomic",side_effect=race):
+                        with self.assertRaisesRegex(SettlementConflict,"FIXTURE_DOWNSTREAM_ATOMIC_INSERT_WITNESS_UNPROVEN"):
+                            ex.receipts.drain_sell(rr)
+                    self.assertEqual([True],seen_race);self.assertEqual(holding,self.custody()["holding"])
+                    with self.engine.begin() as c:
+                        self.assertEqual(0,one(c,applications,settlement_key=key)["applied_qty"])
+                        self.assertIsNone(one(c,evidence,evidence_id=eid))  # original evidence insert rolled back
+                        self.assertEqual(0,one(c,self.g.reservations,attempt_id=spec.attempt)["filled"])
                         c.execute(applications.delete().where(applications.c.settlement_key==key))
                 self.assertEqual("APPLIED",ex.receipts.drain_sell(rr))
                 self.assertIsNone(m.atomic_apply.get())
@@ -234,7 +253,7 @@ class KRDownstreamNativeFixture(KRKeep25Fixture):
         print("KR_TYPED_DOWNSTREAM_NATIVE_FIXTURE",json.dumps(dict(actual_buy=10,typed_tp1=2,native_v2_tp2=2,native_v2_tp3=1,
             remaining_holding=5,actual_fake_sell_posts=3,actual_real_orders=0,same_day_runner="V3_POST_ENTRY_KIS_HIGH_MISSING",
             predecessor_digest_typed=True,legacy_contract_unchanged=True,pending_replay_fault_rollback=True,
-            persisted_atomic_placeholder_denied=True,
+            persisted_atomic_placeholder_denied=True,app_only_race_insert_witness_denied=True,
             direct_generic_and_legacy_fenced=True,stage_authorized=False),sort_keys=True))
 
     def test_actual_hard_stop_unblocked_by_bad_typed_stage_prefix(self):

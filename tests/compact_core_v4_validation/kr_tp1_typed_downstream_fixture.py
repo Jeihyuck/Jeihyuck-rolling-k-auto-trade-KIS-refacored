@@ -546,13 +546,31 @@ class SelectedDownstreamReceipt(TypedFixtureReceipt):
         original=native_settle.settle_atomic
         def exact_settle(engine,observation,apply,**kw):
             need(engine is manager.g.engine and observation==obs and manager.atomic_apply.get() is None)
+            inserted=[];key=canonical_settlement_key(obs);eid=_evidence_id(obs)
+            def after_insert(conn,cursor,statement,parameters,context,executemany):
+                compiled=getattr(context,"compiled",None);stmt=getattr(compiled,"statement",None)
+                table=getattr(stmt,"table",None);params=getattr(context,"compiled_parameters",None)
+                if (not executemany and getattr(stmt,"is_insert",False) and (table is applications or table is evidence)
+                        and type(params) is list and len(params)==1 and params[0].get("settlement_key")==key
+                        and (table is applications or params[0].get("evidence_id")==eid)):
+                    inserted.append((conn,table,cursor.rowcount))
             def exact_apply(c,actual,decision):
-                need(c.engine is manager.g.engine and c.in_transaction() and actual==obs and decision==preview_decision(obs)
-                    and manager.atomic_apply.get() is None)
+                # Evidence/app shape is not enough: original INSERT ON
+                # CONFLICT DO NOTHING must actually insert BOTH exact rows
+                # in this very transaction. A persisted app-only marker can
+                # otherwise reach the real callback. Observe DML only; no
+                # added SQL/lock or altered original rowcount.
+                native_inserts=[(table,count) for conn,table,count in inserted if conn is c]
+                if not (c.engine is manager.g.engine and c.in_transaction() and actual==obs and decision==preview_decision(obs)
+                        and len(native_inserts)==2 and native_inserts[0][0] is applications and native_inserts[0][1]==1
+                        and native_inserts[1][0] is evidence and native_inserts[1][1]==1 and manager.atomic_apply.get() is None):
+                    raise SettlementConflict("FIXTURE_DOWNSTREAM_ATOMIC_INSERT_WITNESS_UNPROVEN")
                 token=manager.atomic_apply.set((c,spec,receipt_digest,obs,decision))
                 try:return apply(c,actual,decision)
                 finally:manager.atomic_apply.reset(token)
-            return original(engine,observation,exact_apply,**kw)
+            sa.event.listen(engine,"after_cursor_execute",after_insert)
+            try:return original(engine,observation,exact_apply,**kw)
+            finally:sa.event.remove(engine,"after_cursor_execute",after_insert)
         with patch.object(native_settle,"settle_atomic",side_effect=exact_settle):
             return super().drain_sell(receipt_digest,lock_timeout_ms=lock_timeout_ms)
 
