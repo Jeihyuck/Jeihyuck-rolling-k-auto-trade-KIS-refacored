@@ -175,9 +175,8 @@ class ActualHardLogicalTargetIntermediate(ActualKRHardResidual):
             self.assertEqual(7,target["holding"])
             self.assertCountEqual([("SELL",3,Decimal(282)),("SELL",10,Decimal(940))],db.execute(sa.select(applications.c.side,applications.c.applied_qty,applications.c.applied_notional)).all())
         st=self.target_state(second["attempt"])
-        self.assertEqual((7,0,False),st["reservation"]);self.assertEqual("ACKED",st["attempt"][0])
-        self.assertIsNone(st["attempt"][1]);self.assertEqual(2,st["receipts"])
-        self.assertEqual(("IN_FLIGHT",10,None,None,second["attempt"]),st["action"])
+        self.assertEqual((7,0,False),st["reservation"]);self.assertEqual(("ACKED",0,True),st["attempt"]);self.assertEqual(2,st["receipts"])
+        self.assertEqual(("IN_FLIGHT",10,3,7,second["attempt"]),st["action"])
         self.assertEqual([4,7],failures);self.assertEqual(2,h.count(applications));self.assertEqual(4,h.count(evidence));self.assertEqual(6,h.count(h.g.receipts))
         self.assertEqual([first["attempt"],second["attempt"]],self.target_fake.requests);self.assertEqual(1,len(h.fake.requests))
         print("KR_HARD_LOGICAL_BASE0 "+canonical(dict(holds=self.load,candidates=len(self.source.health()),
