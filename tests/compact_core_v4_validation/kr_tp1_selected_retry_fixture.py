@@ -26,8 +26,8 @@ from trader.compact_core_v4.reservation_gateway import ReservationResult
 from trader.compact_core_v4.decision_reservation_handoff import HandoffResult
 from trader.compact_core_v4.settlement_inbox import _decode_sell_receipt
 from trader.execution_state import SemanticActionIdentity
-from trader.settlement.core import SettlementConflict
-from kr_tp1_selective_fake_execution_fixture import need,ClosedPriorRootsReadOnly,TypedFixturePreIO,SAFETY,FixtureFinalFence
+from trader.settlement.core import SettlementConflict,preview_decision
+from kr_tp1_selective_fake_execution_fixture import need,ClosedPriorRootsReadOnly,TypedFixturePreIO,TypedFixtureSettlement,SAFETY,FixtureFinalFence
 from kr_tp1_selected_cancel_fixture import KRFixtureCancellationAudit,ATTEMPT,CLIENT,PARENT,CHILD,one,StageDiagnostic
 from kr_tp1_typed_downstream_fixture import KRDownstreamFixture,SelectedDownstreamReceipt,StageSpec
 from tp1_common_orderless_continuation import (dump,digest,hash_text,StageTargetRoot,StageAttemptTerminalAudit,
@@ -175,6 +175,66 @@ class RetryDiagnostic:
     order_authorized:bool=False
     stage_authorized:bool=False
 
+class SelectedRetrySettlement(TypedFixtureSettlement):
+    """Only exact selected original KR ordinal2 aggregate base; no caller
+    quantity flag, no generic receipt authorization or returned-state spoof.
+    """
+    def _kr_pb1_attempt_filled_base(self,c,*,identity,physical,attempt,observation,decision,reservation,custody):
+        x=self.x
+        try:
+            ctx=x.atomic_apply.get()
+            need(type(x) is KRSelectedRetryFixture and c.engine is x.g.engine and c.in_transaction()
+                and identity==x.identity and physical==x.physical and attempt==SPEC.attempt
+                and self.receipt_call.get()==(identity,x.symbol,attempt)
+                and ctx is not None and ctx[0] is c and ctx[1]==SPEC and ctx[3]==observation
+                and ctx[4]==decision==preview_decision(observation))
+            rr=one(c,x.g.receipts,digest=ctx[2])
+            need(rr is not None and rr["attempt_id"]==SPEC.attempt and rr["state"]=="PENDING")
+            root,leg,live,h=x.chain(c,current=False)
+            need(root.target_qty==5 and leg.filled_qty==2 and live["a"]["filled_qty_before_attempt"]==leg.filled_qty
+                and live["a"]["cumulative_filled_qty"]==leg.filled_qty and live["a"]["remaining_target_qty"]==3
+                and live["t"]["attempt_state"]=="ACKED" and live["r"]==reservation and h==custody
+                and live["r"]["filled"]==0 and live["r"]["terminal"] is False and live["obs"]==observation
+                and observation.cumulative_qty==observation.requested_qty==decision.qty_delta==3)
+            return leg.filled_qty
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError) as exc:
+            raise SettlementConflict("FIXTURE_SELECTED_RETRY_BASE_UNPROVEN") from exc
+
+
+class SelectedRetryReceipt(SelectedDownstreamReceipt):
+    def __init__(self,x):
+        super().__init__(x);self.sell=SelectedRetrySettlement(x)
+
+    def drain_sell(self,receipt_digest,*,lock_timeout_ms=None):
+        # Keep exact native atomic application/evidence insertion witness
+        # from the green downstream fixture. A selected PENDING replay never
+        # silently finalizes an existing application/evidence split.
+        x=self.x
+        with x.g.engine.connect() as c:
+            rr=one(c,x.g.receipts,digest=receipt_digest)
+            need(rr is not None)
+            _,identity,expected,attempt,physical=_decode_sell_receipt(rr,receipt_digest)
+            need(identity==x.identity and attempt==SPEC.attempt and physical==x.physical)
+        import trader.compact_core_v4.settlement_inbox as ns
+        original=ns.settle_atomic
+        def guarded(engine,observation,apply,**kw):
+            need(engine is x.g.engine and observation==expected)
+            final=kw["finalize_receipt"]
+            def finalize(c,actual,replayed):
+                need(c.engine is x.g.engine and c.in_transaction() and actual==expected)
+                if replayed:
+                    # Native duplicate-evidence replay skips apply. Acquire
+                    # original writer/custody after native application lock,
+                    # validate exact historical lineage, and refuse promotion.
+                    x.chain(c,current=False)
+                    live=one(c,x.g.receipts,digest=receipt_digest)
+                    need(live is not None and live["state"]=="PENDING" and live["attempt_id"]==SPEC.attempt)
+                    raise SettlementConflict("FIXTURE_SELECTED_RETRY_PENDING_REPLAY_UNPROVEN")
+                return final(c,actual,replayed)
+            return original(engine,observation,apply,**(kw|{"finalize_receipt":finalize}))
+        with patch.object(ns,"settle_atomic",side_effect=guarded):
+            return super().drain_sell(receipt_digest,lock_timeout_ms=lock_timeout_ms)
+
 class KRSelectedRetryFixture:
     # Reuse the previously independently green exact native ACK/economic
     # full-only predicate and atomic settlement insertion witness. This is
@@ -195,7 +255,7 @@ class KRSelectedRetryFixture:
         self.legacy=ContextVar("selected_kr_tp1_retry_original_safety",default=None)
         self.atomic_apply=ContextVar("selected_kr_tp1_retry_atomic_apply",default=None)
         self.closed={};self.acks={};self.books={};self._installed=False
-        self.preio=TypedFixturePreIO(self);self.receipts=SelectedDownstreamReceipt(self)
+        self.preio=TypedFixturePreIO(self);self.receipts=SelectedRetryReceipt(self)
         # SelectedDownstreamReceipt uses x.manager (all shared exact callback
         # inputs) but this isolated retry has only one known ordinal.
         self.manager=self

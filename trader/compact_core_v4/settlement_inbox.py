@@ -352,6 +352,16 @@ class IsolatedSettlementInbox:
                                             native_proof=row["native_kr_book_proof"],body=body)
         return digest
 
+    def _kr_pb1_attempt_filled_base(self, conn, *, identity, physical, attempt, observation, decision, reservation, custody):
+        """Ordinary KR native receipt is a first attempt (zero aggregate base).
+
+        Validation-only private seam: a separately selected typed adapter may
+        prove an exact previous terminal native leg under this same writer
+        transaction. Default and existing routes retain zero, never derive it
+        from unverified action/quantity fields.
+        """
+        return 0
+
     def drain(self, digest: str, *, lock_timeout_ms=None) -> str:
         from .recovery_budget import receipt_lock_config
         prepare=receipt_lock_config(lock_timeout_ms)
@@ -377,6 +387,11 @@ class IsolatedSettlementInbox:
                 # A new raw witness of identical economics is audit-only.
                 return
             base_qty=0
+            if identity.market=="KR" and identity.strategy_owner=="PB1":
+                base_qty=self._kr_pb1_attempt_filled_base(conn,identity=identity,physical=physical,attempt=attempt,
+                    observation=observation,decision=decision,reservation=r,custody=custody)
+                if type(base_qty) is not int or base_qty<0:
+                    raise SettlementConflict("KR_ORDINAL_BASE_UNPROVEN")
             if identity.market=="US" and identity.strategy_owner=="TQQQ_INFINITE":
                 from .tqqq_exit_ledger import verified_partial_attempt_base
                 from .decision_events import Scope

@@ -9,6 +9,7 @@ import sqlalchemy as sa
 from test_kr_tp1_retry_baseline_fixture import KRRetryBaseline
 from kr_tp1_selected_cancel_fixture import ATTEMPT,CLIENT,PARENT,CHILD,FillCapture,one
 from kr_tp1_selected_retry_fixture import KRSelectedRetryFixture,SPEC,KIND,RetryDiagnostic
+from kr_tp1_selective_fake_execution_fixture import TypedFixtureSettlement
 from tp1_common_orderless_continuation import dump,digest,hash_text
 from trader.compact_core_v4.kr_ack_evidence import RetainedKRAck
 from trader.compact_core_v4.kr_sell_native_amount import NativeKRSellBook,raw_rows_digest
@@ -168,6 +169,30 @@ class KRActualOrdinal2(KRRetryBaseline):
             with self.engine.connect() as c:
                 rec=one(c,self.g.receipts,digest=rr);_,_,obs,_,_=_decode_sell_receipt(rec,rr)
             key=canonical_settlement_key(obs);eid=_evidence_id(obs);custody_before=dict(self.custody())
+            # Actual ORIGINAL native KR base0 receipt rollback baseline:
+            # same PENDING raw native receipt, exact prior terminal2, actual
+            # original record_observation returns aggregate5. Default native
+            # base0 rejects before reservation/custody/economic commit.
+            selected_settlement=m.receipts.sell;m.receipts.sell=TypedFixtureSettlement(m)
+            record=self.g.claims.record_observation;base_seen=[]
+            def observe_record(identity,**kw):
+                result=record(identity,**kw)
+                if kw.get("attempt_id")==SPEC.attempt:
+                    base_seen.append((result.cumulative_filled_qty,result.action_state,result.active_attempt_id))
+                return result
+            try:
+                with patch.object(self.g.claims,"record_observation",side_effect=observe_record):
+                    with self.assertRaisesRegex(SettlementConflict,"ISOLATED_NATIVE_CLAIM_DELTA_CONFLICT"):
+                        m.receipts.drain_sell(rr)
+            finally:m.receipts.sell=selected_settlement
+            self.assertEqual([(5,"SATISFIED",None)],base_seen)
+            self.retry_state(state="IN_FLIGHT",total=2,remaining=3,active=SPEC.attempt,attempt_state="ACKED",filled=0,authoritative=True)
+            self.assertEqual(custody_before,dict(self.custody()))
+            with self.engine.connect() as c:
+                self.assertEqual("PENDING",one(c,self.g.receipts,digest=rr)["state"])
+                self.assertIsNone(one(c,applications,settlement_key=key));self.assertIsNone(one(c,evidence,evidence_id=eid))
+                self.assertEqual([("BUY",10,Decimal(250)),("SELL",2,Decimal(52)),("SELL",5,Decimal(120))],
+                    sorted(c.execute(sa.select(applications.c.side,applications.c.applied_qty,applications.c.applied_notional)).all()))
             # Coherent existing base0 application cannot qualify as a new
             # native insert, including a race after outer projection.
             fields=("env","market","account_scope","trading_epoch_id","strategy_owner","position_cycle_id",
@@ -220,6 +245,19 @@ class KRActualOrdinal2(KRRetryBaseline):
                 self.assertEqual([("BUY",10,Decimal(250)),("SELL",2,Decimal(52)),("SELL",5,Decimal(120))],
                     sorted(c.execute(sa.select(applications.c.side,applications.c.applied_qty,applications.c.applied_notional)).all()))
             self.assertEqual("APPLIED",m.receipts.drain_sell(rr));self.assertEqual("APPLIED",m.receipts.drain_sell(rr))
+            # Adversarial former split shape: exact economic application and
+            # evidence exist, but receipt manually PENDING. Run actual native
+            # duplicate replay path under same transaction, deny promotion.
+            with self.engine.begin() as c:
+                exact_applied=one(c,self.g.receipts,digest=rr)
+                exact_app=one(c,applications,settlement_key=key)
+                c.execute(self.g.receipts.update().where(self.g.receipts.c.digest==rr).values(state="PENDING"))
+            with self.assertRaisesRegex(SettlementConflict,"FIXTURE_SELECTED_RETRY_PENDING_REPLAY_UNPROVEN"):
+                m.receipts.drain_sell(rr)
+            with self.engine.begin() as c:
+                self.assertEqual(dict(exact_applied)|{"state":"PENDING"},dict(one(c,self.g.receipts,digest=rr)))
+                self.assertEqual(dict(exact_app),dict(one(c,applications,settlement_key=key)))
+                c.execute(self.g.receipts.update().where(self.g.receipts.c.digest==rr).values(state="APPLIED"))
             self.retry_state(state="SATISFIED",total=5,remaining=0,active=None,attempt_state="FILLED",filled=3,authoritative=True)
             h=self.custody();self.assertEqual((0,True),(h["holding"],h["uncertain"]))
             m.closed[SPEC.stage]=FillCapture(rr,book,ack,self.now,h["snapshot_id"],h["revision"])
@@ -246,7 +284,7 @@ class KRActualOrdinal2(KRRetryBaseline):
         self.assertEqual((3,4,2),(self.count(self.g.actions),self.count(self.g.attempts),self.count(e.bindings)+self.count(m.bindings)))
         print("KR_TP1_ORDINAL2_NATIVE_FULL_FIXTURE",json.dumps(dict(first_target=5,first_fill=2,terminal_cancel3=3,ordinal2_full=3,
             aggregate_filled=5,remaining_holding=0,actual_fake_candidate_posts=2,actual_real_orders=0,
-            actual_second_receipt_rollback=True,base0_insert_race_fenced=True,prior_economics_preserved=True,old_late_novel_fenced=True,
+            actual_original_native_base0_rollback=True,actual_second_receipt_rollback=True,base0_insert_race_fenced=True,pending_replay_denied=True,prior_economics_preserved=True,old_late_novel_fenced=True,
             no_generic_retry=True,no_phantom_stage=True,second_partial_held=True,stage_authorized=False),sort_keys=True))
 
     def test_actual_retry_final_native_quote_fence_preserves_possible_send(self):
