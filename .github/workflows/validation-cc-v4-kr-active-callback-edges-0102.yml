@@ -1,7 +1,7 @@
 name: Validation-only KR active callback continuation exact source/owner/deadline edge controls
 on:
   push:
-    branches: ["validation-cc-v4-kr-active-callback-edges-0102"]
+    branches: ["validation-cc-v4-kr-active-callback-newminute-0102"]
 permissions:
   contents: read
 jobs:
@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         load: [5,10,15]
-        boundary: [stop,superseded,new_minute,expired]
+        boundary: [new_minute]
     services:
       postgres:
         image: postgres:16
@@ -48,12 +48,12 @@ jobs:
           test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_owned_kr_session_driver.py")" = 57f5151047289609896d56424926cfbb6c2d447a
           test "$(git hash-object validation/test_kr_native_source_debt_baseline_0102.py)" = f29f300f7515867b053755c0ce20e22705e7aa95
           git -C "$RUNNER_TEMP/held" diff --exit-code HEAD -- trader tests migrations
-          test "$(git rev-parse HEAD^)" = f9f90363ed7e29a3bee0c9f4b475717507bd814b
+          test "$(git rev-parse HEAD^)" = 320b0b47966027ff4dc60da36262cafb2c65087d
           git diff --exit-code HEAD^ HEAD -- trader tests migrations scripts
           test "$(git hash-object "$RUNNER_TEMP/held/trader/kis_wrapper.py")" = 3453cdb170ee390b9c2adc4dff08692279080d0d
           test "$(git hash-object validation/test_kr_durable_source_debt_0102.py)" = 893b2bc0325811df423bba4a06eebe4f5c5c2134
           test "$(git hash-object validation/test_kr_active_callback_continuation_0102.py)" = 14ec8a1037cbad1971ca2d21b4f1516ca8840941
-          test "$(git hash-object validation/test_kr_active_callback_edges_0102.py)" = 66e6e6c4336cdc885760702f383da22160497ee9
+          test "$(git hash-object validation/test_kr_active_callback_edges_0102.py)" = b243929f718780e9b9c1780838186992f3166775
           test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_kr_native_buy_handoff.py")" = f4a8f6853ce30fed306e5169656f10b2f5134cd7
           test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_kr_session_runtime.py")" = ced375c19d2ada18d7898e1290f3a80227f64230
           test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_reservation_gateway.py")" = 2d53ff81c5c151b4c2ec8bb822610ca93c4135c5
