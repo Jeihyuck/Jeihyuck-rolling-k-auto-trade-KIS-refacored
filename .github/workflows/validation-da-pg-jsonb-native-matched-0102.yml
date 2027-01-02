@@ -1,0 +1,70 @@
+name: Validation-only DA compiler candidate exact matched native PG lifecycle (scoped HOLD)
+on:
+  push:
+    branches: ["validation-da-pg-jsonb-native-matched-0102"]
+permissions:
+  contents: read
+jobs:
+  matched:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: da_hard_logical_isolated
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: fixture-only
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original 2.0.46 and candidate repos only
+        run: |
+          set -euo pipefail
+          BASE=206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          FIX=beb67c6fe731bd85c22548da0e1b35d1362a3968
+          test -z "$(git diff --name-only "$BASE" HEAD -- trader tests migrations scripts)"
+          test "$(git hash-object validation/test_da_original_pg_native_compiler_0102.py)" = 64c0fab53f13e9c021e4144e6ec16f85cd347c1d
+          for arm in old fixed; do
+            tree="$RUNNER_TEMP/compiler-perf-$arm"
+            git worktree add --detach "$tree" "$BASE"
+            test "$(git -C "$tree" rev-parse HEAD)" = "$BASE"
+            test "$(git hash-object "$tree/trader/db/repos.py")" = 4194fc7b59eba19894773162fafbbb13c371c3e7
+            test "$(git hash-object "$tree/trader/pb1_engine.py")" = fee878c4333fa162957da17343cb6cbe6bfc9a7c
+            test "$(git hash-object "$tree/trader/reconcile_kis.py")" = b43816a03812e76fc25d9e3e4b5ec2109c8c3958
+            test "$(git hash-object "$tree/trader/execution_claims.py")" = 169e0a28f98cd4044376d0cdf0ae99f3bdb68d36
+            test "$(git hash-object "$tree/tests/kr/execution_claim_fixtures.py")" = d1ebf5cd73071b24248f8cd9d8ba6d1449f62e8d
+            test "$(git hash-object "$tree/trader/db/schema.py")" = 08387225f10ce49d543b48c66ffa171ec2264d4b
+          done
+          git show "$FIX:validation/da_pg_jsonb_compat_candidate/trader/db/repos.py" > "$RUNNER_TEMP/compiler-perf-fixed/trader/db/repos.py"
+          test "$(git hash-object "$RUNNER_TEMP/compiler-perf-fixed/trader/db/repos.py")" = d3443ecc5f7dccb3016d4fcf679311154ac7c75b
+          test "$(git -C "$RUNNER_TEMP/compiler-perf-fixed" diff --name-only HEAD -- trader tests migrations scripts)" = trader/db/repos.py
+          test -z "$(git -C "$RUNNER_TEMP/compiler-perf-old" diff --name-only HEAD -- trader tests migrations scripts)"
+          python -m pip install -r "$RUNNER_TEMP/compiler-perf-old/requirements.txt"
+          python -m pip install SQLAlchemy==2.0.46 pytest psycopg2-binary
+          mkdir -p "$RUNNER_TEMP/font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: Balanced exact same-input native route pairs (no +8 candidate claim)
+        run: |
+          set -euo pipefail
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" RUNNER_TEMP="$RUNNER_TEMP" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_ACTIONS=true DA_HARD_RESIDUAL_LOAD="${{ matrix.load }}" python validation/da_pg_jsonb_native_perf_driver_0102.py | tee "$RUNNER_TEMP/da-compiler-native-perf-${{ matrix.load }}.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: da-compiler-native-perf-${{ matrix.load }}
+          path: |
+            ${{ runner.temp }}/da-compiler-native-perf-${{ matrix.load }}.json
+            ${{ runner.temp }}/da-compiler-native-perf-${{ matrix.load }}.log
+          if-no-files-found: error
