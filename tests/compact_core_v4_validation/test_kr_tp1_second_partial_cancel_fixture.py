@@ -15,8 +15,9 @@ from trader.compact_core_v4.kr_pb1_native_proposal import kr_proof_digest
 from trader.compact_core_v4.kr_sell_native_amount import raw_rows_digest
 from trader.compact_core_v4.cancel_recovery import IsolatedCancelRecovery
 from trader.compact_core_v4.kr_tp_stage_ledger import read_stage_ledger
-from trader.settlement.core import SettlementConflict
-from trader.settlement.schema import applications
+from trader.compact_core_v4.settlement_inbox import _decode_sell_receipt
+from trader.settlement.core import SettlementConflict,canonical_settlement_key,_evidence_id
+from trader.settlement.schema import applications,evidence
 
 class KRActualSecondPartialCancel(KRActualOrdinal2):
     retry_type=KRSecondPartialCancelFixture
@@ -49,7 +50,49 @@ class KRActualSecondPartialCancel(KRActualOrdinal2):
             with self.assertRaises(SettlementConflict):m.receipts.receive_sell(**bound,broker_order_no=SPEC.odno,book=full)
             self.now+=timedelta(seconds=2)
             rr=m.receipts.receive_sell(**bound,broker_order_no=SPEC.odno,book=book)
+            # Actual selected partial-mode base0 witness, not only former
+            # full-mode regression. Persisted coherent zero placeholders
+            # cannot satisfy the fresh native INSERT1+1 callback.
+            before_partial=self.exact_snapshot()
+            with self.engine.connect() as c:
+                partial_row=one(c,self.g.receipts,digest=rr)
+                _,_,partial_obs,_,_=_decode_sell_receipt(partial_row,rr)
+            key=canonical_settlement_key(partial_obs);eid=_evidence_id(partial_obs)
+            fields=("env","market","account_scope","trading_epoch_id","strategy_owner","position_cycle_id",
+                "client_order_key","broker_trade_date","exchange","side","currency")
+            scope_fields={f:getattr(partial_obs,f) for f in fields}
+            app_values=dict(**scope_fields,settlement_key=key,requested_qty=3,applied_qty=0,applied_notional=Decimal(0),
+                priced_qty=0,price_status="PRICE_PENDING",settlement_status="QUANTITY_PENDING")
+            ev_values=dict(**scope_fields,evidence_id=eid,settlement_key=key,broker_order_no=partial_obs.broker_order_no,
+                evidence_type=partial_obs.evidence_type,evidence_digest=partial_obs.evidence_digest,
+                confirmed_cumulative_qty=1,execution_price=partial_obs.execution_price,execution_qty=partial_obs.execution_qty)
+            with self.engine.begin() as c:c.execute(applications.insert().values(**app_values))
+            with self.assertRaises(SettlementConflict):m.receipts.drain_sell(rr)
+            with self.engine.begin() as c:
+                self.assertEqual(("PENDING",0),(one(c,self.g.receipts,digest=rr)["state"],one(c,applications,settlement_key=key)["applied_qty"]))
+                self.assertIsNone(one(c,evidence,evidence_id=eid))
+                c.execute(evidence.insert().values(**ev_values))
+            with self.assertRaises(SettlementConflict):m.receipts.drain_sell(rr)
+            with self.engine.begin() as c:
+                self.assertEqual(("PENDING",0),(one(c,self.g.receipts,digest=rr)["state"],one(c,applications,settlement_key=key)["applied_qty"]))
+                self.assertEqual(1,one(c,evidence,evidence_id=eid)["confirmed_cumulative_qty"])
+                c.execute(evidence.delete().where(evidence.c.evidence_id==eid))
+                c.execute(applications.delete().where(applications.c.settlement_key==key))
+            self.assertEqual(before_partial,self.exact_snapshot())
+            self.retry_state(state="IN_FLIGHT",total=2,remaining=3,active=SPEC.attempt,attempt_state="ACKED",filled=0,authoritative=True)
             self.assertEqual("APPLIED",m.receipts.drain_sell(rr));self.assertEqual("APPLIED",m.receipts.drain_sell(rr))
+            # Actual coherent existing partial economics + PENDING receipt
+            # must not silently promote through the native duplicate replay.
+            with self.engine.begin() as c:
+                exact_app=one(c,applications,settlement_key=key)
+                exact_partial=one(c,self.g.receipts,digest=rr)
+                c.execute(self.g.receipts.update().where(self.g.receipts.c.digest==rr).values(state="PENDING"))
+            with self.assertRaisesRegex(SettlementConflict,"FIXTURE_SELECTED_RETRY_PENDING_REPLAY_UNPROVEN"):
+                m.receipts.drain_sell(rr)
+            with self.engine.begin() as c:
+                self.assertEqual(dict(exact_app),dict(one(c,applications,settlement_key=key)))
+                self.assertEqual(dict(exact_partial)|{"state":"PENDING"},dict(one(c,self.g.receipts,digest=rr)))
+                c.execute(self.g.receipts.update().where(self.g.receipts.c.digest==rr).values(state="APPLIED"))
             self.retry_state(state="PARTIALLY_SATISFIED",total=3,remaining=2,active=SPEC.attempt,
                 attempt_state="PARTIALLY_FILLED",filled=1,authoritative=True)
             h=self.custody()
@@ -139,6 +182,23 @@ class KRActualSecondPartialCancel(KRActualOrdinal2):
             with self.engine.begin() as c:c.execute(self.g.dispatch_journal.delete().where(
                 self.g.dispatch_journal.c.attempt_id=="fixture-orphan-second-cancel"))
             self.assertEqual(before,self.exact_snapshot())
+            # Actual old and second APPLIED economic evidence are mandatory
+            # under the same selected cancellation proof, not raw only.
+            with self.engine.connect() as c:
+                _,_,old_obs,_,_=_decode_sell_receipt(one(c,self.g.receipts,digest=cap1.receipt),cap1.receipt)
+            for ev_id in (_evidence_id(old_obs),eid):
+                with self.engine.begin() as c:
+                    exact=one(c,evidence,evidence_id=ev_id)
+                    c.execute(evidence.update().where(evidence.c.evidence_id==ev_id).values(execution_qty=99))
+                self.assertEqual("FIXTURE_SECOND_CANCEL_SOURCE_UNPROVEN",m.apply_cancel(cap2,source))
+                with self.engine.begin() as c:c.execute(evidence.update().where(evidence.c.evidence_id==ev_id).values(**dict(exact)))
+                self.assertEqual(before,self.exact_snapshot())
+            with self.engine.begin() as c:
+                exact=one(c,applications,settlement_key=key)
+                c.execute(applications.update().where(applications.c.settlement_key==key).values(applied_notional=Decimal(27)))
+            self.assertEqual("FIXTURE_SECOND_CANCEL_SOURCE_UNPROVEN",m.apply_cancel(cap2,source))
+            with self.engine.begin() as c:c.execute(applications.update().where(applications.c.settlement_key==key).values(**dict(exact)))
+            self.assertEqual(before,self.exact_snapshot())
             for phase in ("AFTER_SIDECAR","BEFORE_ORIGINAL_COMMIT"):
                 faults=[]
                 def fail(p):
@@ -192,6 +252,6 @@ class KRActualSecondPartialCancel(KRActualOrdinal2):
         self.assertEqual((3,4,1,1),(self.count(self.g.actions),self.count(self.g.attempts),self.cutoff_reader.call_count,source_reader.call_count))
         print("KR_TP1_SECOND_PARTIAL_CANCEL_NATIVE_FIXTURE",json.dumps(dict(first_target=5,first_filled=2,first_cancelled=3,
             second_requested=3,second_filled=1,second_cancelled=2,aggregate_filled=3,remaining_target=2,current_holding=2,
-            original_generic_cancel_base0_rollback=True,selected_verified_base2=True,cancel_sidecar_fault_rollbacks=2,
+            original_generic_cancel_base0_rollback=True,selected_verified_base2=True,partial_existing_insert_fenced=True,partial_pending_replay_denied=True,economic_tamper_denied=True,cancel_sidecar_fault_rollbacks=2,
             raw_source_negatives=len(cases),actual_candidate_fake_posts=2,third_attempts=0,real_orders=0,order_authorized=False,
             stage_authorized=False),sort_keys=True))
