@@ -1,0 +1,185 @@
+{
+  "refs": [
+    "trader/compact_core_v4/balance_denial_rearm.py:33:                request.inbox.metadata.tables.get(\"cc_v4_iso_advisory_reservation\")",
+    "trader/compact_core_v4/balance_denial_rearm.py:90:    j=one(g.dispatch_journal,g.dispatch_journal.c.attempt_id,prior)",
+    "trader/compact_core_v4/buy_ack_inbox.py:59:            j=c.execute(sa.select(self.g.dispatch_journal).where(self.g.dispatch_journal.c.attempt_id==attempt_id).with_for_update()).mappings().one_or_none()",
+    "trader/compact_core_v4/buy_cash_refresh.py:130:                    j=c.execute(sa.select(self.g.dispatch_journal).where(",
+    "trader/compact_core_v4/buy_cash_refresh.py:131:                        self.g.dispatch_journal.c.attempt_id==attempt_id).with_for_update()).mappings().one_or_none()",
+    "trader/compact_core_v4/buy_decision_handoff.py:41:        self.outcomes = sa.Table(\"cc_v4_iso_buy_advisory\", inbox.metadata,",
+    "trader/compact_core_v4/buy_preio_fence.py:227:            j=self.g.dispatch_journal",
+    "trader/compact_core_v4/buy_preio_fence.py:253:            j=self.g.dispatch_journal",
+    "trader/compact_core_v4/buy_settlement_inbox.py:48:            j=c.execute(sa.select(self.g.dispatch_journal).where(",
+    "trader/compact_core_v4/buy_settlement_inbox.py:49:                self.g.dispatch_journal.c.attempt_id==attempt_id).with_for_update()).mappings().one_or_none()",
+    "trader/compact_core_v4/buy_settlement_inbox.py:102:            g.dispatch_journal,g.actions,g.attempts)",
+    "trader/compact_core_v4/close_order_review.py:137:    n=g.local_no_send;binding=g.binding;j=g.dispatch_journal",
+    "trader/compact_core_v4/close_review.py:188:    reservations=g.reservations;actions=g.actions;dispatch=g.dispatch_journal",
+    "trader/compact_core_v4/decision_reservation_handoff.py:37:        self.outcomes=sa.Table(\"cc_v4_iso_advisory_reservation\",inbox.metadata,",
+    "trader/compact_core_v4/kr_infinite_exit_ledger.py:46:    a,r,t,k,o,e,j=g.actions,g.reservations,g.attempts,g.ack_bindings,outcomes,events,g.dispatch_journal",
+    "trader/compact_core_v4/kr_infinite_unit_state.py:208:        j=conn.execute(sa.select(g.dispatch_journal).where(g.dispatch_journal.c.attempt_id==r[\"attempt_id\"])).mappings().one_or_none()",
+    "trader/compact_core_v4/kr_receipt_runtime.py:60:        o,r,j,e=self.outcomes,self.g.reservations,self.g.dispatch_journal,self.events",
+    "trader/compact_core_v4/kr_receipt_runtime.py:112:        o,r,j,e=self.buy_outcomes,self.buy.buy.reserved,self.g.dispatch_journal,self.events",
+    "trader/compact_core_v4/kr_receipt_runtime.py:219:        f,o,r,j,e=self.g.receipts,self.outcomes,self.g.reservations,self.g.dispatch_journal,self.events",
+    "trader/compact_core_v4/kr_receipt_runtime.py:234:        f,o,r,j,e=self.g.receipts,self.outcomes,self.g.reservations,self.g.dispatch_journal,self.events",
+    "trader/compact_core_v4/kr_session_runtime.py:394:                for table in (outcome,r,buy,g.dispatch_journal,g.ack_bindings,g.receipts,g.cancel_proofs):",
+    "trader/compact_core_v4/local_no_send.py:34:                for table in (g.dispatch_journal,g.ack_bindings,g.receipts,g.cancel_proofs)]",
+    "trader/compact_core_v4/local_no_send.py:149:            j=conn.execute(sa.select(g.dispatch_journal).where(g.dispatch_journal.c.attempt_id==attempt_id).with_for_update()).mappings().one_or_none()",
+    "trader/compact_core_v4/order_activity_review.py:55:    a, t, k, j = g.actions, g.attempts, g.ack_bindings, g.dispatch_journal",
+    "trader/compact_core_v4/preio_fence.py:161:            prior=conn.execute(sa.select(self.g.dispatch_journal.c.attempt_id).where(self.g.dispatch_journal.c.attempt_id==attempt_id)).scalar_one_or_none()",
+    "trader/compact_core_v4/preio_fence.py:177:            conn.execute(self.g.dispatch_journal.insert().values(attempt_id=attempt_id,token_digest=sha256(permit.token.encode()).hexdigest(),action_key=identity.action_key,writer_term=writer_term,snapshot_id=custody_snapshot_id,status=\"POSSIBLE_SEND\",kr_native_intent=native_intent))",
+    "trader/compact_core_v4/preio_fence.py:195:        result=conn.execute(g.dispatch_journal.update().where(",
+    "trader/compact_core_v4/preio_fence.py:196:            g.dispatch_journal.c.attempt_id==permit.attempt_id,",
+    "trader/compact_core_v4/preio_fence.py:197:            g.dispatch_journal.c.status==\"POSSIBLE_SEND\",",
+    "trader/compact_core_v4/preio_fence.py:198:            g.dispatch_journal.c.token_digest==sha256(permit.token.encode()).hexdigest()",
+    "trader/compact_core_v4/preio_fence.py:215:            j=conn.execute(sa.select(self.g.dispatch_journal).where(self.g.dispatch_journal.c.attempt_id==permit.attempt_id).with_for_update()).mappings().one_or_none()",
+    "trader/compact_core_v4/preio_fence.py:231:            conn.execute(self.g.dispatch_journal.update().where(self.g.dispatch_journal.c.attempt_id==permit.attempt_id).values(status=result))",
+    "trader/compact_core_v4/reservation_gateway.py:142:        self.dispatch_journal = sa.Table(\"cc_v4_iso_dispatch\",self.metadata,",
+    "trader/compact_core_v4/settlement_inbox.py:142:                j=conn.execute(sa.select(self.g.dispatch_journal).where(self.g.dispatch_journal.c.attempt_id==attempt_id).with_for_update()).mappings().one_or_none()",
+    "trader/compact_core_v4/settlement_inbox.py:214:            j=conn.execute(sa.select(self.g.dispatch_journal).where(",
+    "trader/compact_core_v4/settlement_inbox.py:215:                self.g.dispatch_journal.c.attempt_id==attempt_id).with_for_update()).mappings().one_or_none()",
+    "trader/compact_core_v4/tqqq_exit_ledger.py:69:    pt,a,r,t,k,o,e,j=g.tqqq_exit_proofs,g.actions,g.reservations,g.attempts,g.ack_bindings,outcomes,events,g.dispatch_journal",
+    "trader/compact_core_v4/tqqq_exit_ledger.py:383:    pt,a,r,t,k,ct,nc,j,o,e=g.tqqq_exit_proofs,g.actions,g.reservations,g.attempts,g.ack_bindings,g.cancel_proofs,g.tqqq_cancel_proofs,g.dispatch_journal,outcomes,events",
+    "trader/compact_core_v4/us_exact_receive_proof.py:34:        j=g.dispatch_journal;p=sa.bindparam",
+    "trader/compact_core_v4/us_receipt_runtime.py:48:        journal = self.g.dispatch_journal",
+    "trader/compact_core_v4/us_runner_quote_refresh.py:83:            for table in (g.dispatch_journal,g.ack_bindings,g.receipts,g.cancel_proofs,g.us_runner_quote_refresh):",
+    "trader/compact_core_v4/us_runner_stage_ledger.py:71:    a,r,t,k,j=g.actions,g.reservations,g.attempts,g.ack_bindings,g.dispatch_journal",
+    "trader/compact_core_v4/us_runner_stage_ledger.py:152:    a,r,t,p,k,j=g.actions,g.reservations,g.attempts,g.us_runner_proofs,g.ack_bindings,g.dispatch_journal"
+  ],
+  "mut": [
+    {
+      "dynamic_values": true,
+      "function": "reserve_then_complete",
+      "kinds": [
+        "outcomes"
+      ],
+      "line": 342,
+      "operation": "insert",
+      "path": "trader/compact_core_v4/buy_decision_handoff.py",
+      "receiver": "self.outcomes",
+      "values": [
+        "identity"
+      ]
+    },
+    {
+      "dynamic_values": false,
+      "function": "arm",
+      "kinds": [
+        "dispatch_journal"
+      ],
+      "line": 234,
+      "operation": "insert",
+      "path": "trader/compact_core_v4/buy_preio_fence.py",
+      "receiver": "j",
+      "values": [
+        "attempt_id",
+        "token_digest",
+        "action_key",
+        "writer_term",
+        "snapshot_id",
+        "status",
+        "kr_native_intent"
+      ]
+    },
+    {
+      "dynamic_values": false,
+      "function": "dispatch_fake",
+      "kinds": [
+        "dispatch_journal"
+      ],
+      "line": 263,
+      "operation": "update",
+      "path": "trader/compact_core_v4/buy_preio_fence.py",
+      "receiver": "j",
+      "values": [
+        "status"
+      ]
+    },
+    {
+      "dynamic_values": false,
+      "function": "reserve_then_complete",
+      "kinds": [
+        "outcomes"
+      ],
+      "line": 255,
+      "operation": "insert",
+      "path": "trader/compact_core_v4/decision_reservation_handoff.py",
+      "receiver": "self.outcomes",
+      "values": [
+        "identity",
+        "digest",
+        "action_key",
+        "attempt_id",
+        "client_key",
+        "qty",
+        "native_kr_proof",
+        "native_kr_proof_digest",
+        "native_quote_deadline",
+        "native_quote_deadline_digest"
+      ]
+    },
+    {
+      "dynamic_values": false,
+      "function": "arm",
+      "kinds": [
+        "dispatch_journal"
+      ],
+      "line": 177,
+      "operation": "insert",
+      "path": "trader/compact_core_v4/preio_fence.py",
+      "receiver": "self.g.dispatch_journal",
+      "values": [
+        "attempt_id",
+        "token_digest",
+        "action_key",
+        "writer_term",
+        "snapshot_id",
+        "status",
+        "kr_native_intent"
+      ]
+    },
+    {
+      "dynamic_values": false,
+      "function": "_record_balance_no_transport",
+      "kinds": [
+        "dispatch_journal"
+      ],
+      "line": 195,
+      "operation": "update",
+      "path": "trader/compact_core_v4/preio_fence.py",
+      "receiver": "g.dispatch_journal",
+      "values": [
+        "status"
+      ]
+    },
+    {
+      "dynamic_values": false,
+      "function": "dispatch_fake",
+      "kinds": [
+        "dispatch_journal"
+      ],
+      "line": 231,
+      "operation": "update",
+      "path": "trader/compact_core_v4/preio_fence.py",
+      "receiver": "self.g.dispatch_journal",
+      "values": [
+        "status"
+      ]
+    }
+  ],
+  "complete": {
+    "direct_dml": 7,
+    "dynamic_formal_proof": false,
+    "journal_inserts": [
+      [
+        "trader/compact_core_v4/buy_preio_fence.py",
+        "arm"
+      ],
+      [
+        "trader/compact_core_v4/preio_fence.py",
+        "arm"
+      ]
+    ],
+    "product": false,
+    "tracked_refs": 43
+  },
+  "job": 164990098170
+}
