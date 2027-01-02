@@ -1,0 +1,130 @@
+name: Validation-only native KR current continuation with genuine original SELL history
+on:
+  push:
+    branches: ["validation-cc-v4-kr-typed-journal-history-0102"]
+permissions:
+  contents: read
+jobs:
+  actual-current-and-native-history:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+        arm: [old,typed]
+        depth: [0,5,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact held 851 plus six validation-only modules, fresh PG per case
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/held" 23f069b9394dca2d09f2a7a877154c0269263fd4
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/owned_native_minute_entry.py")" = 446c54e9e907a6e7219865e9eb1a795901a5a8cc
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/native_bar_adapter.py")" = 93701878f353221d1e130efe897bbe4a8c0a916d
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/buy_decision_handoff.py")" = df9bac1888c3470d413657f44f86a1fbdf30c546
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/buy_preio_fence.py")" = 937696dbf38d22ba01d6dea87c733e49b762bcec
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/kr_session_runtime.py")" = bf62860864554fb0a649798f1ee965efab8b5144
+          test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_owned_native_minute_entry.py")" = 90a5df47729792a99c09933d748bb9db1a5c8edc
+          test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_owned_kr_session_driver.py")" = 57f5151047289609896d56424926cfbb6c2d447a
+          test "$(git hash-object validation/test_kr_native_source_debt_baseline_0102.py)" = f29f300f7515867b053755c0ce20e22705e7aa95
+          git -C "$RUNNER_TEMP/held" diff --exit-code HEAD -- trader tests migrations
+          test "$(git rev-parse HEAD^)" = bc98696210e86f59a2a4a8678f015d485465d438
+          git diff --exit-code HEAD^ HEAD -- trader tests migrations scripts
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/kis_wrapper.py")" = 3453cdb170ee390b9c2adc4dff08692279080d0d
+          test "$(git hash-object validation/test_kr_durable_source_debt_0102.py)" = 893b2bc0325811df423bba4a06eebe4f5c5c2134
+          test "$(git hash-object validation/test_kr_active_callback_continuation_0102.py)" = 14ec8a1037cbad1971ca2d21b4f1516ca8840941
+          test "$(git hash-object validation/test_kr_typed_journal_history_0102.py)" = 10c69fe88510bc9cc287cece93c13e799ebafe60
+          test "$(git hash-object validation/test_kr_journal_predicate_sql_0102.py)" = 348cd6c54e0d477d6866c7a6922ba1e402fd9c31
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/reservation_gateway.py")" = 8fd402ba4c5ce3c85e9166af325950f57b8406e8
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/preio_fence.py")" = c3e823a3049132eea54d71b46b63138cefff76b1
+          test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_kr_native_buy_handoff.py")" = f4a8f6853ce30fed306e5169656f10b2f5134cd7
+          test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_kr_session_runtime.py")" = ced375c19d2ada18d7898e1290f3a80227f64230
+          test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_reservation_gateway.py")" = 2d53ff81c5c151b4c2ec8bb822610ca93c4135c5
+          test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_buy_cash_gate.py")" = f11757c646857f01716b30cf961a1e4ee730080c
+          test "$(git hash-object validation/kr_source_debt_candidate/trader/compact_core_v4/native_minute_source_debt_diagnostic.py)" = 1b2c8e23e711c8318317635922ef6162680a1a0d
+          cp validation/kr_source_debt_candidate/trader/compact_core_v4/native_minute_source_debt_diagnostic.py "$RUNNER_TEMP/held/trader/compact_core_v4/native_minute_source_debt_diagnostic.py"
+          test "$(git hash-object validation/kr_source_debt_candidate/trader/compact_core_v4/native_minute_overlap_diagnostic.py)" = 3522b4f07495222bc2c145a26bd68145796cce60
+          cp validation/kr_source_debt_candidate/trader/compact_core_v4/native_minute_overlap_diagnostic.py "$RUNNER_TEMP/held/trader/compact_core_v4/native_minute_overlap_diagnostic.py"
+          test "$(git hash-object validation/kr_source_debt_candidate/trader/compact_core_v4/owned_native_minute_entry.py)" = c9d3f326e60bc2ed4528afd7875a6470f1ee2500
+          cp validation/kr_source_debt_candidate/trader/compact_core_v4/owned_native_minute_entry.py "$RUNNER_TEMP/held/trader/compact_core_v4/owned_native_minute_entry.py"
+          test "$(git hash-object validation/kr_source_debt_candidate/trader/compact_core_v4/buy_cash_gate.py)" = c053cdbdcf6e053a3caf761dc1da398397158c0b
+          cp validation/kr_source_debt_candidate/trader/compact_core_v4/buy_cash_gate.py "$RUNNER_TEMP/held/trader/compact_core_v4/buy_cash_gate.py"
+          test "$(git hash-object validation/kr_source_debt_candidate/trader/compact_core_v4/buy_decision_handoff.py)" = e75e7885b94347a91cf67d624a0742fa6d0e8733
+          cp validation/kr_source_debt_candidate/trader/compact_core_v4/buy_decision_handoff.py "$RUNNER_TEMP/held/trader/compact_core_v4/buy_decision_handoff.py"
+          if [ "${{ matrix.arm }}" = typed ]; then
+            test "$(git hash-object validation/kr_journal_lineage_candidate/trader/compact_core_v4/buy_preio_fence.py)" = 6d551a3f10b3e18bef7f6ec7db2627263d6c34d8
+            cp validation/kr_journal_lineage_candidate/trader/compact_core_v4/buy_preio_fence.py "$RUNNER_TEMP/held/trader/compact_core_v4/buy_preio_fence.py"
+            test "$(git hash-object validation/kr_journal_lineage_candidate/trader/compact_core_v4/native_minute_continuation_diagnostic.py)" = fb482a2ff28d68b23f5cfb4dcfcc8768c253a12d
+            cp validation/kr_journal_lineage_candidate/trader/compact_core_v4/native_minute_continuation_diagnostic.py "$RUNNER_TEMP/held/trader/compact_core_v4/native_minute_continuation_diagnostic.py"
+            test "$(git hash-object validation/kr_journal_lineage_candidate/trader/compact_core_v4/reservation_gateway.py)" = f720134cf604be22aef70c7fa074ac337ee18244
+            cp validation/kr_journal_lineage_candidate/trader/compact_core_v4/reservation_gateway.py "$RUNNER_TEMP/held/trader/compact_core_v4/reservation_gateway.py"
+            test "$(git hash-object validation/kr_journal_lineage_candidate/trader/compact_core_v4/preio_fence.py)" = 22c17231a8a4b750e6115a27dba4cc4a40fa352d
+            cp validation/kr_journal_lineage_candidate/trader/compact_core_v4/preio_fence.py "$RUNNER_TEMP/held/trader/compact_core_v4/preio_fence.py"
+          else
+            test "$(git hash-object validation/kr_source_debt_candidate/trader/compact_core_v4/buy_preio_fence.py)" = 5394635fcefc414723eb1b7928c896a44b4e299f
+            cp validation/kr_source_debt_candidate/trader/compact_core_v4/buy_preio_fence.py "$RUNNER_TEMP/held/trader/compact_core_v4/buy_preio_fence.py"
+            test "$(git hash-object validation/kr_source_debt_candidate/trader/compact_core_v4/native_minute_continuation_diagnostic.py)" = 93647b5428d341801acc15faf9de6124262bc625
+            cp validation/kr_source_debt_candidate/trader/compact_core_v4/native_minute_continuation_diagnostic.py "$RUNNER_TEMP/held/trader/compact_core_v4/native_minute_continuation_diagnostic.py"
+          fi
+          test "$(git hash-object validation/kr_journal_lineage_candidate/trader/compact_core_v4/native_journal_lineage_diagnostic.py)" = 31d007468501295808653f6acaa3dade7eb0d647
+          cp validation/kr_journal_lineage_candidate/trader/compact_core_v4/native_journal_lineage_diagnostic.py "$RUNNER_TEMP/held/trader/compact_core_v4/native_journal_lineage_diagnostic.py"
+          cd "$RUNNER_TEMP/held"
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1
+          mkdir -p "$RUNNER_TEMP/font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: Actual same active callback bounded private source ticket continuation; no driver re-entry
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/held"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$GITHUB_WORKSPACE/validation" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice STRATEGY_ENV=practice KIS_HTTP_BLOCK=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_MINUTE_LOAD="${{ matrix.load }}" KR_SOURCE_DEBT_BOUNDARY=reserve KR_SOURCE_DEBT_MODE=controls KR_ACTIVE_CONTINUATION_MODE=coherent KR_TYPED_HISTORY_ARM="${{ matrix.arm }}" KR_TYPED_HISTORY_DEPTH="${{ matrix.depth }}" CANO=00000000 ACNT_PRDT_CD=01 SOURCE_ROOT="$PWD" python - <<'PY' | tee "$RUNNER_TEMP/inflight.log"
+          import os,sys,unittest,hashlib,requests,psycopg2
+          from pathlib import Path
+          from contextlib import closing
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          requests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError("no real HTTP"))
+          with closing(psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")) as db:
+              db.set_session(readonly=True)
+              with db.cursor() as c:
+                  c.execute("SELECT current_database(),current_user,current_setting('server_version_num'),current_setting('transaction_read_only'),to_regclass('public.cc_v4_iso_advisory_reservation')")
+                  name,user,v,ro,prior=c.fetchone()
+                  assert (name,user,ro,prior)==("cc_v4_isolated","postgres","on",None) and v.startswith("16")
+          from trader.compact_core_v4 import reservation_gateway,preio_fence,native_journal_lineage_diagnostic,native_minute_continuation_diagnostic,native_minute_source_debt_diagnostic,native_minute_overlap_diagnostic,owned_native_minute_entry,buy_cash_gate,buy_decision_handoff,buy_preio_fence
+          from trader import kis_wrapper as k
+          typed=os.environ["KR_TYPED_HISTORY_ARM"]=="typed"
+          for mod,path,blob in [(reservation_gateway,"trader/compact_core_v4/reservation_gateway.py","f720134cf604be22aef70c7fa074ac337ee18244" if typed else "8fd402ba4c5ce3c85e9166af325950f57b8406e8"),(preio_fence,"trader/compact_core_v4/preio_fence.py","22c17231a8a4b750e6115a27dba4cc4a40fa352d" if typed else "c3e823a3049132eea54d71b46b63138cefff76b1"),(native_journal_lineage_diagnostic,"trader/compact_core_v4/native_journal_lineage_diagnostic.py","31d007468501295808653f6acaa3dade7eb0d647"),(native_minute_continuation_diagnostic,"trader/compact_core_v4/native_minute_continuation_diagnostic.py","fb482a2ff28d68b23f5cfb4dcfcc8768c253a12d" if typed else "93647b5428d341801acc15faf9de6124262bc625"),(native_minute_source_debt_diagnostic,"trader/compact_core_v4/native_minute_source_debt_diagnostic.py","1b2c8e23e711c8318317635922ef6162680a1a0d"),(native_minute_overlap_diagnostic,"trader/compact_core_v4/native_minute_overlap_diagnostic.py","3522b4f07495222bc2c145a26bd68145796cce60"),(owned_native_minute_entry,"trader/compact_core_v4/owned_native_minute_entry.py","c9d3f326e60bc2ed4528afd7875a6470f1ee2500"),(buy_cash_gate,"trader/compact_core_v4/buy_cash_gate.py","c053cdbdcf6e053a3caf761dc1da398397158c0b"),(buy_decision_handoff,"trader/compact_core_v4/buy_decision_handoff.py","e75e7885b94347a91cf67d624a0742fa6d0e8733"),(buy_preio_fence,"trader/compact_core_v4/buy_preio_fence.py","6d551a3f10b3e18bef7f6ec7db2627263d6c34d8" if typed else "5394635fcefc414723eb1b7928c896a44b4e299f"),(k,"trader/kis_wrapper.py","3453cdb170ee390b9c2adc4dff08692279080d0d")]:
+              actual=Path(mod.__file__).resolve();assert actual==Path(os.environ["SOURCE_ROOT"])/path
+              b=actual.read_bytes();assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()==blob
+          from test_kr_typed_journal_history_0102 import ActiveLineageHistory
+          r=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([ActiveLineageHistory("test_actual_current_with_native_prior_history")]))
+          assert r.testsRun==1 and r.wasSuccessful() and not r.skipped
+          PY
+          test "$(grep -c '^KR_TYPED_LINEAGE_HISTORY ' "$RUNNER_TEMP/inflight.log")" = 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kr-typed-lineage-history-${{ matrix.load }}-${{ matrix.arm }}-${{ matrix.depth }}
+          path: ${{ runner.temp }}/inflight.log
