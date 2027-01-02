@@ -146,7 +146,7 @@ def test_actual_da_hard_orderable_residual(monkeypatch,tmp_path):
     assert actual_economics(db,TARGET)[0]==3 and Decimal(actual_economics(db,TARGET)[1])==282
     db.dispose();db=sa.create_engine(url)
     assert claim(db,cycle)==first and actual_position(db,TARGET)==actual
-    statuses=[]
+    statuses=[];new_target_settled=False
     for window,now in (("day",clock+timedelta(seconds=15)),("close",clock.replace(hour=15,minute=20))):
         kis.clock=now
         # New independently constructed synthetic complete rows for each actual
@@ -161,10 +161,13 @@ def test_actual_da_hard_orderable_residual(monkeypatch,tmp_path):
         if r.get("submitted",0):
             assert len(kis.orders)==2 and kis.orders[-1]["qty"]==7
             settle(db,kis,kis.orders[-1],now,7)  # original positive is permitted if actual source allows
+            assert int(actual_position(db,TARGET)["qty"])==0;new_target_settled=True
             RunsRepo(db).finish_run(kis.run_id,"FINISHED");break
         assert len(kis.orders)==1 and claim(db,cycle)==first and int(actual_position(db,TARGET)["qty"])==7
         RunsRepo(db).finish_run(kis.run_id,"FINISHED")
-    peer_source=[(s,int(actual_position(db,s)["qty"]),int(actual_position(db,s)["qty"])) for s in symbols]
+    expected_target=0 if new_target_settled else 7
+    peer_source=[(s,expected_target,expected_target) if s==TARGET else (s,10,10) for s in symbols]
+    assert {s:int(actual_position(db,s)["qty"]) for s in symbols}=={s:h for s,h,o in peer_source}
     peer=engine(db,kis,now,peer_source,window);r=tick(peer,pos_input(actual_position(db,SIBLING),10,10,plans[SIBLING]),window)
     assert r["decision_reason"]=="EXIT_HARD_STOP" and r.get("submitted")==1,r
     assert kis.orders[-1]["code"]==SIBLING and kis.orders[-1]["qty"]==10;settle(db,kis,kis.orders[-1],now,10)
