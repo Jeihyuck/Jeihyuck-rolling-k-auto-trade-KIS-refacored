@@ -39,7 +39,7 @@ jobs:
       - name: Exact original detached DA source/stock; selected transplant only when declared
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = aa38000bf3354d69cfac80ea5f7170e424a8ce50
+          test "$(git rev-parse HEAD^)" = ce54cc57bd25c288fe7e89f1809680df1ad00fef
           git diff --exit-code HEAD^ HEAD -- trader tests migrations scripts
           git worktree add --detach "$RUNNER_TEMP/da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
           test "$(git hash-object "$RUNNER_TEMP/da/trader/kis_wrapper.py")" = fbfe63b2456f7a2f247a36d0921ed003fd65f42a
@@ -101,7 +101,7 @@ jobs:
           assert code==0 and p.passed==int(os.environ["STOCK_COUNT"]),(code,p.passed)
           print("DA_KR_HARD_INITIAL_STOCK "+os.environ["STOCK_ARM"]+" "+os.environ["STOCK_PATH"]+" "+str(p.passed))
           PY
-          test "$(grep -c '^DA_KR_HARD_SOURCE_STOCK ' "$RUNNER_TEMP/da-stock.log")" = 1
+          test "$(grep -c '^DA_KR_HARD_INITIAL_STOCK ' "$RUNNER_TEMP/da-stock.log")" = 1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
