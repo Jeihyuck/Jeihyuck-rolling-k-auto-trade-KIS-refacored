@@ -170,6 +170,12 @@ def test_actual_native_hard_balance_source(monkeypatch):
         assert current(a,s1,src) is None
         a.invalidate_balance_cache(reason="isolated-cross-instance-invalidate")
         assert current(b,s2,src) is None
+        # Global selected generation invalidation does not alter the original
+        # generic OTHER instance cache. Its old cached bytes remain data only.
+        cached=fetch(b)
+        assert cached[0]==BALANCE_STATE_OK and cached[2]=="wrapper_cache" and cached[1]==s2
+        assert current(b,cached[1],cached[2]) is None;count(b,2)
+        b.invalidate_balance_cache(reason="isolated-explicit-fresh-other-instance")
         (st,s3,src),p3=good(b)
         with kw._KR_BALANCE_PROBE_LOCK:
             assert proof.generation_current_locked(p3.account_sha,p3.generation)
