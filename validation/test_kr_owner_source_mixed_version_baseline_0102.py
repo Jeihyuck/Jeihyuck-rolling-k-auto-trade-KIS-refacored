@@ -210,7 +210,7 @@ class ActualOwnerSourceBaseline(unittest.TestCase):
         self.assertTrue(self.durable(co.supervisor))
         for i,sub in enumerate(subs):
             key=co.supervisor.send_step(now_mono=float(i));self.assertEqual(sub.key("KR"),key)
-            sock.incoming.append(k.wire.ack(key))
+            sock.incoming.append(wire.wire.ack(key))
             self.assertEqual("ACK",co.bridge.receive_step(received_at=h.t.now,now_mono=i+.1).ingress_status)
         self.addCleanup(co.supervisor.stop)
         return SimpleNamespace(co=co,bridge=co.bridge,s=co.supervisor,gate=gate,socket=sock,t=len(subs)+1)
