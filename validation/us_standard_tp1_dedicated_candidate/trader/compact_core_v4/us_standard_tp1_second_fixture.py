@@ -634,19 +634,29 @@ class USStandardTP1SecondFixture:
              cancelled=first.cancel.cancelled,price=first.cumulative_notional/first.filled_qty,
              submitted_at=first.submitted_at) is not None,"exact retained prior terminal cancel in own book")
 
+    def _same_locked_second(self,c,identity,attempt):
+        _check(c.engine is self.g.engine and c.in_transaction(),"same original fixture writer connection")
+        g=self.g;key=dict(market="US",account=identity.account_id)
+        w=g._locked(c,g.writer,key,"term")
+        p=self.stored(c,identity,attempt)
+        _check(w is not None and p is not None and self.partial_mode and w["epoch"]==identity.trading_epoch_id
+            and w["term"]==json.loads(p.body)["term"],"exact original writer/partial mode")
+        inv=g._locked(c,g.custody,dict(**key,symbol=p.symbol),"holding")
+        _check(inv is not None,"same original scoped custody lock")
+        return p,inv
+
     def cancel_base(self,c,identity,attempt,proof,custody):
         try:
-            p=self.stored(c,identity,attempt)
-            if p is None or not self.partial_mode:return None
-            root,buy,first=self._active_inventory(c,p,phase="CANCEL",cancel_proof=proof,cancel_custody=custody)
+            p,inv=self._same_locked_second(c,identity,attempt)
+            _check(dict(inv)==dict(custody) and custody["symbol"]==p.symbol,"same caller original locked custody")
+            root,buy,first=self._active_inventory(c,p,phase="CANCEL",cancel_proof=proof,cancel_custody=inv)
             return first.filled_qty
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,StopIteration,sa.exc.SQLAlchemyError):return None
 
     def terminal_second(self,c,identity,attempt,cancel_proof):
         """Existing exact cancelled second lineage; read-only, no new claim."""
         try:
-            p=self.stored(c,identity,attempt)
-            if p is None or not self.partial_mode:return None
+            p,inv=self._same_locked_second(c,identity,attempt)
             return self._active_inventory(c,p,phase="TERMINAL",cancel_proof=cancel_proof)
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,StopIteration,sa.exc.SQLAlchemyError):return None
 

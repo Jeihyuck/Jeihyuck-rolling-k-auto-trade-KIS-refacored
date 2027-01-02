@@ -928,16 +928,31 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
                 own_evidence={f:getattr(obs2,f) for f in fields}|dict(evidence_id=ev_key,settlement_key=app_key,
                     broker_order_no="95",confirmed_cumulative_qty=1,evidence_type=obs2.evidence_type,evidence_digest=obs2.evidence_digest,
                     execution_price=obs2.execution_price,execution_qty=None)
+                def observed_original_drain(expected,reason=None):
+                    writes=[]
+                    def observed(conn,cursor,statement,parameters,ctx,executemany):
+                        cp=getattr(ctx,"compiled",None);st=getattr(cp,"statement",None);tab=getattr(st,"table",None)
+                        if getattr(st,"is_insert",False) is not True or (tab is not applications and tab is not settlement_evidence):return
+                        values=ctx.compiled_parameters
+                        if len(values)==1 and values[0].get("settlement_key")==app_key:
+                            if tab is settlement_evidence:self.assertEqual(ev_key,values[0].get("evidence_id"))
+                            writes.append((conn,tab.name,cursor.rowcount))
+                    sa.event.listen(self.engine,"after_cursor_execute",observed)
+                    try:
+                        if reason is None:self.assertEqual("APPLIED",rt.receipts.drain(partial2))
+                        else:
+                            with self.assertRaisesRegex(SettlementConflict,reason):rt.receipts.drain(partial2)
+                    finally:sa.event.remove(self.engine,"after_cursor_execute",observed)
+                    self.assertEqual(expected,[(x[1],x[2]) for x in writes])
+                    self.assertTrue(writes and all(x[0] is writes[0][0] for x in writes))
                 clean_pending=full_snapshot()
                 with self.engine.begin() as db:db.execute(applications.insert().values(**own_app))
                 app_only=full_snapshot()
-                with self.assertRaisesRegex(SettlementConflict,"US_STANDARD_TP1_SECOND_RECEIPT_PREFIX_UNPROVEN"):
-                    rt.receipts.drain(partial2)
+                observed_original_drain([(applications.name,0),(settlement_evidence.name,1)],"US_STANDARD_TP1_SECOND_RECEIPT_PREFIX_UNPROVEN")
                 self.assertEqual(app_only,full_snapshot())
                 with self.engine.begin() as db:db.execute(settlement_evidence.insert().values(**own_evidence))
                 app_and_evidence=full_snapshot()
-                with self.assertRaisesRegex(SettlementConflict,"US_STANDARD_TP1_SECOND_RECEIPT_REPLAY_UNPROVEN"):
-                    rt.receipts.drain(partial2)
+                observed_original_drain([(applications.name,0)],"US_STANDARD_TP1_SECOND_RECEIPT_REPLAY_UNPROVEN")
                 self.assertEqual(app_and_evidence,full_snapshot())
                 with self.engine.begin() as db:
                     db.execute(settlement_evidence.delete().where(settlement_evidence.c.evidence_id==ev_key))
@@ -953,7 +968,7 @@ class NativeUSOrdinal2Completion(PreparedLifecycle):
                         rt.receipts.drain(partial2)
                 self.assertEqual(clean_pending,full_snapshot())
                 part_start=perf_counter()
-                self.assertEqual("APPLIED",rt.receipts.drain(partial2))
+                observed_original_drain([(applications.name,1),(settlement_evidence.name,1)])
                 part_ms=(perf_counter()-part_start)*1000
                 with self.engine.connect() as db:
                     inv=dict(one(db,g.custody,physical));ar=one(db,g.actions,dict(action_key=sell.action_key));ts=one(db,g.attempts,dict(attempt_id=stage2))
