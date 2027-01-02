@@ -25,7 +25,7 @@ FIXED=MODE=="fixed"
 class ActualOverlap(f.OwnedNativeMinuteCandidate):
     def setUp(self):
         super().setUp()
-        self.phase="initial";self.stepclock=0;self.reads=[];self.read_lock=Lock()
+        self.phase="initial";self.stepclock=0;self.reads=[];self.read_lock=Lock();self.native_deltas=[]
         self.enter_overlap=Event();self.release_overlap=Event()
         self.addCleanup(self.release_overlap.set)
         # Fresh isolated numerical local account BEFORE any writer/position/claim
@@ -52,8 +52,16 @@ class ActualOverlap(f.OwnedNativeMinuteCandidate):
             if FIXED:source._enable_overlap_fixture(self.catalog)
             return source
         self.Source=fresh_source
+        original_evaluate=f.kr.OwnedKRDriver.evaluate
+        def checked_evaluate(h,claim):
+            event=claim.item.event;delta=(event.observed_at-event.source_at).total_seconds()
+            self.native_deltas.append(delta)
+            try:return original_evaluate(h,claim)
+            except BaseException as exc:
+                print("KR_OVERLAP_NATIVE_CALLBACK_ERROR "+json.dumps(dict(symbol=event.symbol,delta=delta,error=type(exc).__name__,message=str(exc)[:200]),sort_keys=True),flush=True)
+                raise
         try:
-            with patch.object(base,"Scope",scope_ctor),patch.object(IsolatedDurableDecisionInbox,"initialize",init),patch.object(wire.OwnedDriverTest,"wire_start",setup_wire):
+            with patch.object(base,"Scope",scope_ctor),patch.object(IsolatedDurableDecisionInbox,"initialize",init),patch.object(wire.OwnedDriverTest,"wire_start",setup_wire),patch.object(f.kr.OwnedKRDriver,"evaluate",checked_evaluate):
                 self.setup_market("KR")
         finally:self.Source=source_cls
         self.assertEqual(ACCOUNT,self.scope.account)
@@ -89,6 +97,7 @@ class ActualOverlap(f.OwnedNativeMinuteCandidate):
     def set_time(self,phase,clock):
         label={"initial":"initial-b","original-replay":"overlap","overlap-replay":"overlap","evicted-replay":"evicted"}.get(phase,phase)
         now=max(datetime.fromisoformat(self.capture["captures"][s][label]["original_observed_at"]) for s in NAMES)
+        if phase=="overlap-replay":now=max(now,self.h.t.now)
         self.assertGreaterEqual(now,self.h.t.now)
         self.h.t.now=now;self.h.w.now=now;self.phase=phase;self.clock[0]=clock
     def lane_rows(self):
@@ -133,6 +142,11 @@ class ActualOverlap(f.OwnedNativeMinuteCandidate):
         self.assertEqual(initial,self.lane_rows())
     def sibling(self):
         h=self.h;h.wave=1
+        # Independent current runtime fixture clock only, before NEW wire
+        # protective quotes. Native wire HHMMSS has whole-second precision;
+        # leave every original minute capture timestamp/record untouched.
+        before=h.t.now;h.t.now=before+timedelta(microseconds=(-before.microsecond)%1_000_000);h.w.now=h.t.now
+        self.assertEqual(0,h.t.now.microsecond);self.assertLess(h.t.now-before,timedelta(seconds=1))
         for s in h.symbols:h.push(s,100)
         self.until(lambda:len([r for r in h.results if r[0]==1 and r[3].status=="KR_NATIVE_PROTECTION_NOT_TRIGGERED"])==self.load,seconds=20)
         h.wave=2;s=h.symbols[0];start=monotonic();h.push(s,94)
@@ -151,6 +165,7 @@ class ActualOverlap(f.OwnedNativeMinuteCandidate):
                     return db.execute(sa.select(h.g.reservations.c.filled).where(h.g.reservations.c.attempt_id==selected.attempt_id)).scalar_one()==qty
             self.until(settled,seconds=15)
         self.assertEqual(2,len(set(digests)))
+        self.assertEqual([1.0]*(self.load+1),self.native_deltas)
         self.assertEqual([],h.buy_fake.requests);self.assertEqual(0,h.count(h.buy.reserved))
         with h.engine.connect() as db:
             self.assertEqual([("SELL",10,Decimal(940))],db.execute(sa.select(applications.c.side,applications.c.applied_qty,applications.c.applied_notional)).all())
@@ -225,7 +240,7 @@ class ActualOverlap(f.OwnedNativeMinuteCandidate):
             self.assertEqual(initial,self.lane_rows())
             print("KR_COHERENT_OVERLAP_RESULT "+json.dumps(dict(arm=MODE,holds=self.load,active_candidates=8,initial_rows=8,
                 exact_replay=True,overlap_blocked=8,forward_progress=0,final_rows=8,sibling_ms=boundary,fake_sell=1,
-                native_sell_qty=10,native_sell_gross=940,source_auth=False,target_orders=0,phase_ms=timings,whole_ms=(monotonic()-start)*1000),sort_keys=True))
+                native_sell_qty=10,native_sell_gross=940,source_auth=False,target_orders=0,phase_ms=timings,whole_ms=(monotonic()-start)*1000,native_exact_one_second=len(self.native_deltas)),sort_keys=True))
         else:
             self.assertTrue(all(self.health()[s]["status"]=="MINUTE_NO_NEW_COMPLETION" and not self.health()[s]["rebuild_required"] for s in NAMES))
             self.original_prior(initial)
@@ -291,7 +306,7 @@ class ActualOverlap(f.OwnedNativeMinuteCandidate):
                 exact_replay=True,overlap_blocked=0,coherent_progress=8,evicted_overlap=8,forward_progress=7,
                 actual_correction_sticky=True,actual_full_capture_omitted_correction_sticky=True,no_partial_source_update=True,restart_denied=True,
                 source_fault_controls=True,stop_stage_no_publish=True,pre_stop_rows=38,sibling_ms=boundary,
-                fake_sell=1,native_sell_qty=10,native_sell_gross=940,source_auth=False,target_orders=0,phase_ms=timings,whole_ms=(monotonic()-start)*1000),sort_keys=True))
+                fake_sell=1,native_sell_qty=10,native_sell_gross=940,source_auth=False,target_orders=0,phase_ms=timings,whole_ms=(monotonic()-start)*1000,native_exact_one_second=len(self.native_deltas)),sort_keys=True))
         for d in digests:self.assertEqual("APPLIED",self.rt.receipts.drain_sell(d))
         self.assertEqual(1,self.h.count(applications));self.assertEqual(2,self.h.count(evidence))
         self.assertEqual(1,self.h.count(self.h.g.dispatch_journal));self.assertEqual(0,self.h.count(self.h.buy.reserved))
