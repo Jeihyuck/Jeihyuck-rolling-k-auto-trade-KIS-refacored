@@ -103,9 +103,14 @@ def observe_allocations(*,variant):
     def around(phase,fn,*,template=False):
         @wraps(fn)
         def wrapped(*a,**k):
-            observer_depth[0]+=1
-            try:before=_sa_ids()
-            finally:observer_depth[0]-=1
+            # The broad all-source census previously timed out after 10/12.
+            # Observe births only in actual statement-template construction;
+            # other original native calls retain timing/counts, no census.
+            before=None
+            if template:
+                observer_depth[0]+=1
+                try:before=_sa_ids()
+                finally:observer_depth[0]-=1
             call_id=len(calls)+1
             row=dict(id=call_id,phase=phase,boundary=label[0]);calls.append(row)
             scopes.append(call_id)
@@ -118,9 +123,12 @@ def observe_allocations(*,variant):
                 if template:
                     roots=tuple(id(x) for x in (result.first,*result.flags,
                         result.target_seed_statement,result.receipt_seed_statement,result.projection_statement))
-                observer_depth[0]+=1
-                try:row.update(register_after(before,phase,call_id,roots))
-                finally:observer_depth[0]-=1
+                if template:
+                    observer_depth[0]+=1
+                    try:row.update(register_after(before,phase,call_id,roots))
+                    finally:observer_depth[0]-=1
+                else:
+                    row.update(new_visible_by_exact_type={},first_weakref_observed_by_type={},nonweakref_by_type={},direct_new_template_root_types=[])
                 return result
             finally:
                 assert scopes.pop()==call_id
@@ -132,8 +140,10 @@ def observe_allocations(*,variant):
             if open_gc:errors.append("overlapping gen2");return
             # Census first; timestamp after observer bookkeeping so interval
             # excludes the largest start-observer cost.
-            census=_tracked_ids()
-            alive=tuple(k for k,entry in observed.items() if entry[0]() is not None)
+            census=_tracked_ids() if label[0]=="done" and project_stack and observer_depth[0]==0 else None
+            # Retain exact weakref object and labels, not just an id which a
+            # destructor might reuse. No referent retained across collection.
+            alive=tuple(entry for entry in observed.values() if entry[0]() is not None)
             open_gc.update(census=census,alive=alive,boundary=label[0],scope=current_scope(),
                 project=project_stack[-1] if project_stack else None,observer_snapshot_active=observer_depth[0]>0,
                 start=perf_counter_ns(),cpu=thread_time_ns())
@@ -141,9 +151,10 @@ def observe_allocations(*,variant):
             stop=perf_counter_ns();cpu=thread_time_ns()
             if not open_gc:errors.append("missing gen2 start");return
             # Compare exact weakref objects independent of possibly reused IDs.
-            gone=[observed[k] for k in open_gc["alive"] if observed[k][0]() is None]
-            now=_tracked_ids();former=open_gc["census"]
-            disappeared=[ty for k,ty in former.items() if now.get(k)!=ty]
+            gone=[entry for entry in open_gc["alive"] if entry[0]() is None]
+            former=open_gc["census"]
+            now=_tracked_ids() if former is not None else None
+            disappeared=[ty for k,ty in former.items() if now.get(k)!=ty] if former is not None else []
             events.append(dict(boundary=open_gc["boundary"],source_scope=open_gc["scope"],done_project=open_gc["project"],observer_snapshot_active=open_gc["observer_snapshot_active"],
                 observer_interval_wall_ms=(stop-open_gc["start"])/1e6,
                 observer_interval_thread_cpu_ms=(cpu-open_gc["cpu"])/1e6,
@@ -153,7 +164,8 @@ def observe_allocations(*,variant):
                 weakref_deaths_by_birth_call=_counts(str(e[2]) for e in gone),
                 weakref_deaths_by_exact_type=_counts(e[3] for e in gone),
                 direct_template_root_weakref_deaths=_counts(e[3] for e in gone if e[4]),
-                tracked_list_id_type_disappearance_count=len(disappeared),
+                tracked_list_census_performed=former is not None,
+                tracked_list_id_type_disappearance_count=len(disappeared) if former is not None else None,
                 tracked_list_id_type_disappearance_top40=Counter(disappeared).most_common(40)))
             open_gc.clear()
 
@@ -204,4 +216,7 @@ def observe_allocations(*,variant):
             tracked_list_disappearance_is_not_death=True,source_birth_is_after_call_observation_not_total_allocations=True,
             known_deaths_not_total_gc_collected=True,observer_perturbs_timing=True,
             observer_snapshot_gc_not_source_attribution=True,
+            birth_capture_scope="statement_template_build_only",
+            tracked_list_census_scope="actual_done_project_only",
+            previous_timeout=53299126849,
             diagnostic_only=True,no_performance_acceptance=True))
