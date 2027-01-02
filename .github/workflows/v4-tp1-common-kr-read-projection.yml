@@ -1,0 +1,66 @@
+name: V4 TP1 common KR read projection parity (never merge)
+on:
+  push:
+    branches: [cc-v4-tp1-common-kr-read-projection-20270102]
+    paths: ['.github/workflows/v4-tp1-common-kr-read-projection.yml']
+permissions:
+  contents: read
+jobs:
+  profile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [0,1]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: isolated dependencies
+        run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11
+      - name: original KR fixture bounded read projection parity
+        run: |
+          test "$(git rev-parse HEAD^)" = e759ade5f7b0dd8746b4d77538be0ebcf205af62
+          test "$(git rev-parse HEAD^^)" = dd151928397cf319c1568b7e78054162c6dfa912
+          test "$(git hash-object tests/compact_core_v4_validation/tp1_native_buy_enrollment_probe.py)" = f7af3a5ac8f4fab6d2833edceec230f0406f9d5f
+          test "$(git hash-object tests/compact_core_v4_validation/tp1_common_target_fixture_registry.py)" = 3cc7202538baa33d050948849c6d4f9f43cde33e
+          test "$(git hash-object tests/compact_core_v4_validation/tp1_common_typed_contract_bridge.py)" = b8851e57d7029834c6312e1a27e2175329f1104f
+          test "$(git hash-object tests/compact_core_v4_validation/test_tp1_native_buy_enrollment_fixture.py)" = e4e7ba571d8a0a3d41d9fcfbee3ab04f95a5dbce
+          test "$(git hash-object tests/compact_core_v4_validation/test_tp1_typed_common_read_profile.py)" = fca37270c0818799219a686d8aa7d6395a806553
+          test "$(git hash-object tests/compact_core_v4_validation/tp1_common_kr_read_projection.py)" = ebbec26188c3db55d6b14aae11813c8dcf0a35c0
+          test "$(git hash-object tests/compact_core_v4_validation/test_tp1_kr_projection_audit.py)" = 2c73b8be53fae68d64dc7b0fb6420727c7593aa4
+          git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 -- trader/ migrations/ scripts/
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/tests/compact_core_v4_validation" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=${{ matrix.pg }} python - <<'PY'
+          import os
+          import sys
+          import unittest
+          def guard(event,args):
+              if event in {"subprocess.Popen","os.system","socket.sendto"}:
+                  raise RuntimeError("External process/transport prohibited")
+              if event in {"socket.connect","socket.connect_ex"}:
+                  if not (os.getenv("CC_V4_ISOLATED_PG")=="1" and isinstance(args[1],tuple) and args[1][:2]==("127.0.0.1",5432)):
+                      raise RuntimeError("Only dedicated local PG permitted")
+              if event=="socket.getaddrinfo" and args[0] not in {"127.0.0.1","localhost"}:
+                  raise RuntimeError("No external DNS")
+          sys.addaudithook(guard)
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_tp1_kr_projection_audit.KRProjectionAudit")
+          assert suite.countTestCases()==1
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          raise SystemExit(0 if result.wasSuccessful() and result.testsRun==1 and not result.skipped else 1)
+          PY
