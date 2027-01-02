@@ -42,10 +42,10 @@ jobs:
         run: |
           set -euo pipefail
           git worktree add --detach "$RUNNER_TEMP/held" 23f069b9394dca2d09f2a7a877154c0269263fd4
-          test "$(git rev-parse HEAD^)" = 2c4e1e229067eb0579b3c0efba8a12966cc74c75
+          test "$(git rev-parse HEAD^)" = 12b575a276e8743428c45b302e44859445d06d88
           git diff --exit-code HEAD^ HEAD -- trader tests migrations scripts
           test "$(git hash-object validation/test_kr_owner_source_mixed_version_baseline_0102.py)" = 24cfb094689d80d178be2b8717b8b2a1fdcfa85a
-          test "$(git hash-object validation/test_kr_atomic_native_advisory_owner_0102.py)" = e9f4ccd873dcc68c92b8c2811610b4b1f85b3e9f
+          test "$(git hash-object validation/test_kr_atomic_native_advisory_owner_0102.py)" = 1e7ed0b6dea73ee35901b5fd39684e6d3ed5e0d0
           test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/durable_decision_inbox.py")" = 9c96a67a5226ec8332101a3c9ae560a70eaf8311
           test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/isolated_kr_session_driver.py")" = 0359757ec7ccbfabb6e0aed8326d7f31c66ed4a7
           test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/isolated_us_session_driver.py")" = 3373cc2ba91a107a0ebbe85cd4770d5628b2e1e8
