@@ -1,0 +1,31 @@
+name: Read-only exact held native owner and advisory lock inventory
+on:
+  push:
+    branches: ["validation-cc-v4-kr-native-owner-lane-lock-audit-0102"]
+permissions:
+  contents: read
+jobs:
+  exact-lock-inventory:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original held tree read-only source inventory
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/held" 23f069b9394dca2d09f2a7a877154c0269263fd4
+          git -C "$RUNNER_TEMP/held" diff --exit-code HEAD -- trader tests scripts migrations
+          test "$(git hash-object validation/audit_kr_native_owner_lane_locks_0102.py)" = f93814a4208415f9f26ab2a1a4dbe6f7a52cccd6
+          cd "$RUNNER_TEMP/held"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" python "$GITHUB_WORKSPACE/validation/audit_kr_native_owner_lane_locks_0102.py" | tee "$RUNNER_TEMP/lock-audit.log"
+          test "$(grep -c '^KR_OWNER_LOCK_INVENTORY_DONE ' "$RUNNER_TEMP/lock-audit.log")" = 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kr-native-owner-lane-lock-inventory
+          path: ${{ runner.temp }}/lock-audit.log
