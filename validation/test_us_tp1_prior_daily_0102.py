@@ -15,7 +15,7 @@ import copy,json,os,unittest
 import requests
 
 from trader.us.execution.kis_us_client import KisUSClient
-from trader.us.market_calendar import previous_completed_us_session,regular_close_time_for_date
+from trader.us.market_calendar import previous_completed_us_session,regular_close_time_for_date,us_calendar_supported_years,is_us_trading_day
 from trader.compact_core_v4.decision_events import Scope
 from trader.compact_core_v4.us_tp1_prior_daily import (freeze_captured_page,project_original_prior,
     read_prior_feature,AdjustmentWitness,RAW_BASIS,NY)
@@ -178,6 +178,17 @@ class PriorDailyNative(unittest.TestCase):
             self.assertIsNone(project(self.scope,"EARLY",self.now,cap))
             cap=n.history("FUTCLOCK",self.map(),capture_at=self.now+timedelta(seconds=1))
             self.assertIsNone(project(self.scope,"FUTCLOCK",self.now,cap))
+        # The first supported trading day cannot certify a previous session
+        # in an unsupported calendar year from the native weekday heuristic.
+        earliest=date(min(us_calendar_supported_years()),1,1)
+        while not is_us_trading_day(earliest):earliest+=timedelta(days=1)
+        prior=previous_completed_us_session(earliest);self.assertNotIn(prior.year,us_calendar_supported_years())
+        s=Scope("US","fixture-account",earliest,"fixture-epoch")
+        dt=datetime.combine(earliest,datetime.min.time(),NY)+timedelta(hours=10)
+        with ExitStack() as stack:
+            n=NativeSource(scope=s,now=dt);n.enter(stack)
+            cap=n.history("YEARBOUND",{prior.strftime("%Y%m%d"):[row(prior)]},required=1,max_pages=1)
+            self.assertEqual(1,len(cap[1]));self.assertIsNone(project(s,"YEARBOUND",dt,cap))
 
     def test_prepared_source_reuse_held_and_eight_candidates_cost(self):
         nload=int(os.environ["CC_V4_TP1_LOAD"]);symbols=[f"S{i:02}" for i in range(nload+8)]
