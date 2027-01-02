@@ -38,7 +38,7 @@ jobs:
       - name: Exact original and validation files only; ephemeral candidate copy
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 19b991bfeff6be533a7e7ec09a8705ada011c9cc
+          test "$(git rev-parse HEAD^)" = 09e119d6d97fac38041088581e832c54cad57ba5
           git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests migrations scripts
           test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = ef880405bdcae2e2d039238459074cd029978af9
           test "$(git hash-object trader/compact_core_v4/decision_reservation_handoff.py)" = d3eec09a685d3b22bf03e6dd334fb5f1c48b9b59
@@ -108,18 +108,18 @@ jobs:
           test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/cancel_recovery.py)" = b04c4f69d3697a9e002d187bb66df22ad9d5cf4f
           cp validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/cancel_recovery.py trader/compact_core_v4/cancel_recovery.py
           test "$(git hash-object trader/compact_core_v4/cancel_recovery.py)" = b04c4f69d3697a9e002d187bb66df22ad9d5cf4f
-          test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_standard_tp1_third_fixture.py)" = 367ad3ace5f5e35944e3267a808e01e31c20a1d3
+          test "$(git hash-object validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_standard_tp1_third_fixture.py)" = 947597a8e3b9980985d26de4b832e97c208fd40e
           test "$(git hash-object validation/us_tp1_third_historical_optimized_fixture.py)" = 801e74589b7ffa0093f1e9705b2cb209ae287f74
           test "$(git hash-object validation/tp1_common_terminal2_raw_prefix.py)" = 0a80dd9bc73853b8c533384af512427f30874ae7
           test "$(git hash-object validation/us_tp1_history_paired_profiler_0102.py)" = 5b43378672096707f25dd0035ef90c4b8e953601
           if [[ "${{ matrix.variant }}" == A ]]; then
             cp validation/us_standard_tp1_dedicated_candidate/trader/compact_core_v4/us_standard_tp1_third_fixture.py trader/compact_core_v4/us_standard_tp1_third_fixture.py
-            test "$(git hash-object trader/compact_core_v4/us_standard_tp1_third_fixture.py)" = 367ad3ace5f5e35944e3267a808e01e31c20a1d3
+            test "$(git hash-object trader/compact_core_v4/us_standard_tp1_third_fixture.py)" = 947597a8e3b9980985d26de4b832e97c208fd40e
           else
             cp validation/us_tp1_third_historical_optimized_fixture.py trader/compact_core_v4/us_standard_tp1_third_fixture.py
             test "$(git hash-object trader/compact_core_v4/us_standard_tp1_third_fixture.py)" = 801e74589b7ffa0093f1e9705b2cb209ae287f74
           fi
-          test "$(git hash-object validation/us_tp1_history_paired_cold_receipt_worker_0102.py)" = bac95597ec6b61ad1132e4f7a01c4fd5cc941169
+          test "$(git hash-object validation/us_tp1_history_paired_cold_receipt_worker_0102.py)" = 634dd8325b6d359577f8f4b14c87dac9bfeb68ee
           test "$(git hash-object validation/us_tp1_cold_history_receipt_0102.py)" = 3b4932166681424f45b20f1a5b921d761d8df01b
           test "$(git hash-object validation/us_tp1_prospective_history_0102.py)" = 2e30e4e048dff6032026c5890095dc7149c312e5
           python -m pip install -r requirements.txt
@@ -181,7 +181,7 @@ jobs:
               ("trader.compact_core_v4.us_standard_tp1_second_fixture","trader/compact_core_v4/us_standard_tp1_second_fixture.py","3fe07a0713479d898aaa39577acc84c5a6b87f25"),
               ("tp1_common_locked_continuation","validation/tp1_common_locked_continuation.py","3390fe5cbf713ecdc74db10a5efa967033497c77"),
               ("us_tp1_completion_audit","validation/us_tp1_completion_audit.py","d850f291c6eca7a2b1444e966f0efa66ef1bf198"),
-              ("trader.compact_core_v4.us_standard_tp1_third_fixture","trader/compact_core_v4/us_standard_tp1_third_fixture.py","367ad3ace5f5e35944e3267a808e01e31c20a1d3" if os.environ["CC_V4_PROFILE_VARIANT"]=="A" else "801e74589b7ffa0093f1e9705b2cb209ae287f74"),
+              ("trader.compact_core_v4.us_standard_tp1_third_fixture","trader/compact_core_v4/us_standard_tp1_third_fixture.py","947597a8e3b9980985d26de4b832e97c208fd40e" if os.environ["CC_V4_PROFILE_VARIANT"]=="A" else "801e74589b7ffa0093f1e9705b2cb209ae287f74"),
               ("trader.execution_claims","trader/execution_claims.py","c0f28353f75a197d09d0644d65cb8095f1e8d4a9"),
               ("trader.us.entry_exit_contract","trader/us/entry_exit_contract.py","d84e58e89c664e0176ad42c8dfa7757e8afb7fd7"),
               ("trader.us.market_state_overlay","trader/us/market_state_overlay.py","89ce9b24c99506b95db712e4c04f785a87968694")):
