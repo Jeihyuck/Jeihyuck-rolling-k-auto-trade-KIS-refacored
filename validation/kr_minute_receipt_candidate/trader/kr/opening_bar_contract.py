@@ -694,16 +694,28 @@ def _receipt_high(p,key):
 
 def _validate_high(bound,*,account_scope,code,key):
     if bound is None:return
+    common={"v","kind","account_sha","code","minute"}
     if (type(bound) is not dict or type(bound.get("v")) is not int or bound["v"]!=2
             or bound.get("kind") not in ("ACTUAL","DENIAL","UNPROVEN")
             or bound.get("account_sha")!=hashlib.sha256(account_scope.encode()).hexdigest()
             or bound.get("code")!=str(code).zfill(6) or bound.get("minute")!=key):
         raise ValueError("KR_MINUTE_HIGHWATER_UNPROVEN")
-    if bound["kind"]=="UNPROVEN":return
-    if (not isinstance(bound.get("domain"),str) or type(bound.get("receipt_mono")) is not int
-            or bound["receipt_mono"]<0 or not isinstance(bound.get("receipt_at"),str)
-            or datetime.fromisoformat(bound["receipt_at"]).tzinfo is None):
+    if bound["kind"]=="UNPROVEN":
+        if set(bound)!=common:raise ValueError("KR_MINUTE_HIGHWATER_UNPROVEN")
+        return
+    common|={"domain","receipt_at","receipt_mono"}
+    def hexstr(v,n):return type(v) is str and len(v)==n and all(c in "0123456789abcdef" for c in v)
+    at=datetime.fromisoformat(bound.get("receipt_at") or "")
+    if (not hexstr(bound.get("domain"),32) or type(bound.get("receipt_mono")) is not int
+            or bound["receipt_mono"]<0 or at.tzinfo is None or at.utcoffset()!=timedelta(0)
+            or at.isoformat()!=bound["receipt_at"]):
         raise ValueError("KR_MINUTE_HIGHWATER_UNPROVEN")
+    if bound["kind"]=="ACTUAL":
+        common|={"id","normalized_sha","full_response_conflict"}
+        if (not hexstr(bound.get("id"),32) or not hexstr(bound.get("normalized_sha"),64)
+                or type(bound.get("full_response_conflict")) is not bool):
+            raise ValueError("KR_MINUTE_HIGHWATER_UNPROVEN")
+    if set(bound)!=common:raise ValueError("KR_MINUTE_HIGHWATER_UNPROVEN")
 
 
 def _receipt_barrier(before,*,account_scope,code,key):
@@ -821,11 +833,15 @@ def _save_opening_proof_v2(*, env: str, account_scope: str, code: str,
             for selected_bar in new_bars:
                 key=selected_bar["timestamp"];current=merged.get(key);prev=observations.get(key) or {}
                 before=highwaters.get(key);_validate_high(before,account_scope=account_scope,code=code,key=key)
+                # Do not treat an over-cap source as an empty conflict set:
+                # a repeated signed conflicting subset can otherwise hide debt.
+                # Abort this symbol's entire save before any durable write.
+                if len(raw_by_key[key])>16:
+                    raise ValueError("KR_MINUTE_RECEIPT_INPUT_LIMIT")
                 pairs=[]
-                if len(raw_by_key[key])<=16:
-                    for raw,one in raw_by_key[key]:
-                        pair=_receipt_row(raw,one,account_scope=account_scope,code=code,now=now)
-                        if pair is not None:pairs.append(pair)
+                for raw,one in raw_by_key[key]:
+                    pair=_receipt_row(raw,one,account_scope=account_scope,code=code,now=now)
+                    if pair is not None:pairs.append(pair)
                 pairs.sort(key=lambda x:(x[0]["receipt_mono"],x[0]["receipt_at"],x[0]["id"]))
                 # Source-reported whole-response contradiction survives a
                 # later caller dropping other rows from that response.
@@ -959,10 +975,16 @@ def save_opening_proof(*, env: str, account_scope: str, code: str,
     # Exact numeric practice account only. Existing real/noncanonical legacy
     # writer behavior stays outside this new source-certification scope.
     import re
-    fn=(_save_opening_proof_v2 if env=="practice" and type(account_scope) is str
-        and re.fullmatch(r"practice:[0-9]{8}:[0-9]{2}",account_scope)
-        else _save_opening_proof_legacy)
-    return fn(env=env,account_scope=account_scope,code=code,now=now,raw_bars=raw_bars,vwap=vwap,vwap_source=vwap_source)
+    scoped=(type(account_scope) is str and re.fullmatch(r"practice:[0-9]{8}:[0-9]{2}",account_scope) is not None)
+    if scoped:
+        # Same lowercase path/loader namespace can never enter legacy v1
+        # through a case alias or inconsistent environment argument.
+        if type(env) is not str or env.lower()!="practice":
+            raise ValueError("KR_MINUTE_PRACTICE_SCOPE_UNPROVEN")
+        return _save_opening_proof_v2(env="practice",account_scope=account_scope,code=code,now=now,
+            raw_bars=raw_bars,vwap=vwap,vwap_source=vwap_source)
+    return _save_opening_proof_legacy(env=env,account_scope=account_scope,code=code,now=now,
+        raw_bars=raw_bars,vwap=vwap,vwap_source=vwap_source)
 
 
 
