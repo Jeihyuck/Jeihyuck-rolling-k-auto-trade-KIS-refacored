@@ -131,6 +131,21 @@ class RawWindow:
                 # full unfiltered exact table snapshot.
                 key={k:h[k] for k in pk}
                 need([x for x in rows if all(x[k]==v for k,v in key.items())]==[dict(h)])
+            if t is g.writer:
+                wr=[x for x in rows if all(x[k]==v for k,v in m.account.items())]
+                need(len(wr)==1 and wr[0]["epoch"]==m.scope.epoch and wr[0]["term"]==1)
+            if t is g.binding:
+                owner=[x for x in rows if all(x[k]==v for k,v in m.physical.items())]
+                need(len(owner)==1 and owner[0]["epoch"]==m.scope.epoch and owner[0]["owner"]=="PB1"
+                    and owner[0]["lifecycle"]==m.identity.lifecycle_id)
+            if t is g.balance_poll_state:
+                # Independently bind the very same current account-generation
+                # row already validated by the original native proof. No
+                # later SQL or cached generation granted.
+                polls=[x for x in rows if all(x[k]==v for k,v in m.account.items())];bp=h["account_source_proof"]
+                need(len(polls)==1 and type(bp) is dict and polls[0]["verified_token"]==bp["source_token"]
+                    and polls[0]["verified_source_digest"]==bp["source_digest"] and polls[0]["failures"]==0
+                    and polls[0]["next_ms"]==0 and polls[0]["active_token"] is None)
             fingerprints.append((t.name,len(rows),_fingerprint_rows(rows,cols,pk,t.name)))
         return tuple(fingerprints),source_state(m),dict(h)
 
