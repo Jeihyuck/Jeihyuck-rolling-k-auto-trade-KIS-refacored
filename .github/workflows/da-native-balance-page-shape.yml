@@ -1,0 +1,102 @@
+name: DA native balance page shape candidate (validation only)
+on:
+  push:
+    branches: ["validation-da-balance-page-shape-candidate-0101"]
+permissions:
+  contents: read
+jobs:
+  page-shape:
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original source and isolated two-file candidate
+        run: |
+          set -euo pipefail
+          DA=206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test -z "$(git diff --name-only "$DA" HEAD -- trader migrations tests)"
+          git worktree add --detach "$RUNNER_TEMP/shape-old" "$DA"
+          git worktree add --detach "$RUNNER_TEMP/shape-fixed" "$DA"
+          python validation/da_native_balance_shape_patch.py "$RUNNER_TEMP/shape-fixed"
+          test "$(git hash-object "$RUNNER_TEMP/shape-fixed/trader/us/execution/kis_us_client.py")" = "b88430a919f26bf29d084753978c27f41c43eeb7"
+          test "$(git hash-object "$RUNNER_TEMP/shape-fixed/trader/us/runner/protection_balance_observation.py")" = "b8a4bb7200b644f95c189657676fa05d3057e15e"
+          test "$(git -C "$RUNNER_TEMP/shape-fixed" diff --name-only HEAD -- trader migrations tests)" = "$(printf '%s\n' trader/us/execution/kis_us_client.py trader/us/runner/protection_balance_observation.py)"
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 pytest
+          mkdir -p "$RUNNER_TEMP/font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: Real native page shape and current observer old versus candidate
+        run: |
+          set -euo pipefail
+          for arm in old fixed; do
+            cd "$RUNNER_TEMP/shape-$arm"
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" MPLCONFIGDIR="$RUNNER_TEMP/font" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice KIS_HTTP_BLOCK=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 US_BALANCE_EXCHANGES="NASD,NYSE,AMEX" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" SHAPE_ARM="$arm" python - <<'PY' | tee "$RUNNER_TEMP/shape-$arm.log"
+          import os,sys,runpy
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn","sqlite3.connect"}:raise RuntimeError("no external network DB or process")
+          sys.addaudithook(guard)
+          runpy.run_path(os.environ["GITHUB_WORKSPACE"]+"/validation/da_native_balance_shape_candidate.py",run_name="__main__")
+          PY
+          done
+          python - "$RUNNER_TEMP" <<'PY'
+          import json,sys
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          def get(arm,prefix):
+              return [json.loads(x.split(prefix,1)[1]) for x in (p/f"shape-{arm}.log").read_text().splitlines() if x.startswith(prefix)]
+          a,b=[get(x,"DA_BALANCE_NATIVE_CASE ") for x in ("old","fixed")]
+          assert len(a)==len(b)==18
+          for x,y in zip(a,b):
+              for k in ("case","gets","a_holding_orderable","readonly_resolved_qty","healthy_peer","real_orders"):assert x[k]==y[k],(x,y)
+          for arm in ("old","fixed"):
+              assert len(get(arm,"DA_BALANCE_SHAPE_TRANSITION "))==1
+              assert len(get(arm,"DA_BALANCE_SHAPE_SOURCE_PERF "))==3
+          print("DA_BALANCE_SHAPE_SAME_GENERIC_ROWS",len(a),"all readonly quantity outputs retained; only source qualification changes")
+          PY
+      - name: Original unmodified stock controls (retain raw candidate legacy failures)
+        if: always()
+        run: |
+          set -euo pipefail
+          status=0
+          for arm in old fixed; do
+            cd "$RUNNER_TEMP/shape-$arm"
+            set +e
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" MPLCONFIGDIR="$RUNNER_TEMP/font" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice KIS_HTTP_BLOCK=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 RUNNER_TEMP="$RUNNER_TEMP" SHAPE_ARM="$arm" python - <<'PY' | tee "$RUNNER_TEMP/shape-stock-$arm.log"
+          import os,sys
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network or process")
+          sys.addaudithook(guard)
+          import pytest
+          arm=os.environ["SHAPE_ARM"]
+          raise SystemExit(pytest.main(["-q","--basetemp="+os.environ["RUNNER_TEMP"]+"/shape-stock-tmp-"+arm,"--junitxml="+os.environ["RUNNER_TEMP"]+"/shape-stock-"+arm+".xml",
+              "tests/us/test_us_balance_exchanges.py","tests/us/test_us_balance_pagination_and_dedupe.py",
+              "tests/us/test_trading_epoch_broker_pagination.py","tests/us/test_us_protection_coverage_20261230.py"]))
+          PY
+            rc=$?
+            set -e
+            if [ "$rc" -ne 0 ]; then status=1; fi
+          done
+          # Do not mask any prior raw stock failures. The independent
+          # producer-backed adapted original coverage control below runs even
+          # when old handcrafted source-less fixtures fail.
+          exit "$status"
+      - name: Original coverage semantics via actual native producer, both arms
+        if: always()
+        run: |
+          set -euo pipefail
+          for arm in old fixed; do
+            cd "$RUNNER_TEMP/shape-$arm"
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" MPLCONFIGDIR="$RUNNER_TEMP/font" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice KIS_HTTP_BLOCK=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 US_BALANCE_EXCHANGES="NASD,NYSE,AMEX" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" SHAPE_ARM="$arm" python - <<'PY'
+          import os,sys,runpy
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn","sqlite3.connect"}:raise RuntimeError("no external network DB or process")
+          sys.addaudithook(guard)
+          runpy.run_path(os.environ["GITHUB_WORKSPACE"]+"/validation/da_native_balance_shape_coverage_adapter.py",run_name="__main__")
+          PY
+          done
