@@ -136,7 +136,7 @@ class PriorDailyFeature:
 def _calendar(scope):
     if us_calendar_load_error() or scope.trading_date.year not in us_calendar_supported_years() or not is_us_trading_day(scope.trading_date):raise ValueError("calendar")
     day=previous_completed_us_session(scope.trading_date)
-    if not is_us_trading_day(day):raise ValueError("prior day")
+    if day.year not in us_calendar_supported_years() or not is_us_trading_day(day):raise ValueError("prior day calendar unsupported")
     return day,datetime.combine(day,regular_close_time_for_date(day),NY)
 
 def project_original_prior(*,scope,symbol,exchange,expected_owner_digest,pages,expected_page_digests,
