@@ -127,20 +127,15 @@ def _retired_tp_digest(conn,g,row,*,scope,symbol,cycle,native_lifecycle,portfoli
         return None
 
 
-def read_stage_ledger(conn,g,*,scope,symbol,cycle,native_lifecycle,portfolio_epoch,contract_sha,outcomes,events,include_runner=False):
-    """Return only a contiguous prefix of completely settled, priced stages.
+class _StageReadDenied(ValueError):
+    """Exact original row failure classification; not an order authority."""
+    def __init__(self,status):
+        super().__init__(status);self.status=status
 
-    Called once for decision and again under the existing account writer and
-    physical inventory lock before reservation. A newly changed stage or
-    contradictory evidence fails the compare, rather than using stale state.
-    """
+
+def _collect_stage_rows(conn,g,*,scope,symbol,cycle,native_lifecycle,portfolio_epoch,contract_sha,outcomes,events,stages):
+    """Original bounded native stage rows and economic join (read only)."""
     blocked=lambda reason:KRStageLedger(reason,{})
-    if (not isinstance(scope,Scope) or scope.market!="KR" or
-            not isinstance(symbol,str) or len(symbol)!=6 or not symbol.isascii() or not symbol.isdecimal()
-            or symbol=="122630" or any(not isinstance(v,str) or not v for v in (cycle,native_lifecycle,portfolio_epoch))
-            or not _sha(contract_sha)):
-        return blocked("KR_NATIVE_STAGE_SCOPE_UNPROVEN")
-    stages=STAGES+RUNNER_STAGES if include_runner else STAGES
     keys={stage_identity(scope,cycle,stage).action_key:stage for stage in stages}
     a,r,t,k,o,e,app,ev,rec=g.actions,g.reservations,g.attempts,g.ack_bindings,outcomes,events,applications,evidence,g.receipts
     # First use exactly three TP or five V3 indexed semantic action keys. A pending
@@ -220,79 +215,127 @@ def read_stage_ledger(conn,g,*,scope,symbol,cycle,native_lifecycle,portfolio_epo
             combined={col:row[col] for table in (a,r,t,k,o,e) for col in table.c}
             combined.update({col:match[col] for table in (app,ev,rec) for col in table.c})
             rows.append(combined)
+    return rows,retired,keys
+
+
+def _exact_terminal_stage_identity(row,*,g,scope,symbol,cycle,stage,outcomes,events):
+    """Original common exact terminal native action/attempt/ACK identity."""
+    a,r,t,k,o,e,app,ev,rec=g.actions,g.reservations,g.attempts,g.ack_bindings,outcomes,events,applications,evidence,g.receipts
+    requested=row[r.c.requested];day=row[a.c.trade_date];account=sha256(scope.account.encode()).hexdigest()
+    if (row[a.c.env]!="practice" or row[a.c.market]!="KR" or row[a.c.account_id]!=account
+            or row[a.c.trading_epoch_id]!=scope.epoch or row[a.c.strategy_owner]!="PB1"
+            or row[a.c.lifecycle_id]!=cycle or row[a.c.action]!=stage_identity(scope,cycle,stage).action
+            or row[a.c.action_instance] is not None or type(day) is not date or day>scope.trading_date
+            or type(requested) is not int or requested<=0
+            or row[a.c.target_qty]!=requested or row[a.c.cumulative_filled_qty]!=requested
+            or row[a.c.action_state]!="SATISFIED" or row[a.c.active_attempt_id] is not None
+            or row[r.c.market]!="KR" or row[r.c.account]!=account or row[r.c.symbol]!=symbol
+            or row[r.c.terminal] is not True or row[r.c.filled]!=requested
+            or row[r.c.native_economics_mode]!="KR_EXACT_CUMULATIVE_V1"
+            or row[t.c.action_key]!=row[a.c.action_key] or row[t.c.requested_qty]!=requested
+            or row[t.c.attempt_state]!="FILLED" or row[t.c.authoritative] is not True
+            or row[t.c.cumulative_filled_qty]!=requested or row[t.c.client_order_key]!=row[r.c.client_key]
+            or row[k.c.account]!=account or row[k.c.market]!="KR" or row[k.c.symbol]!=symbol
+            or row[k.c.side]!="SELL" or row[k.c.trade_date]!=day or row[k.c.exchange]!="KRX"
+            or row[k.c.client_key]!=row[r.c.client_key] or not _sha(row[k.c.native_receipt_digest])):
+        raise _StageReadDenied("KR_NATIVE_STAGE_TERMINAL_UNPROVEN")
+    return requested,day,account
+
+
+def _exact_terminal_stage_legacy_proof(row,*,g,scope,symbol,cycle,native_lifecycle,portfolio_epoch,contract_sha,stage,outcomes,events,requested,day):
+    """Original V2-only native proposal. No typed or caller override."""
+    a,r,t,k,o,e,app,ev,rec=g.actions,g.reservations,g.attempts,g.ack_bindings,outcomes,events,applications,evidence,g.receipts
+    native=row[o.c.native_kr_proof]
+    if (not isinstance(native,dict) or native.get("kind")!="KR_PB1_NATIVE_PROTECTION_V2"
+            or native.get("action_key")!=row[a.c.action_key] or native.get("cycle")!=cycle
+            or native.get("native_lifecycle")!=native_lifecycle or native.get("portfolio_epoch")!=portfolio_epoch
+            or native.get("symbol")!=symbol or native.get("stage")!="KR_US_"+stage
+            or native.get("contract_sha")!=contract_sha or native.get("qty")!=requested
+            or not _sha(native.get("stage_ledger_digest"))
+            or native.get("event_id")!=row[o.c.identity] or native.get("event_digest")!=row[o.c.digest]
+            or kr_proof_digest(native)!=row[o.c.native_kr_proof_digest]
+            or row[o.c.action_key]!=row[a.c.action_key] or row[o.c.client_key]!=row[r.c.client_key] or row[o.c.qty]!=requested
+            or row[e.c.state]!="DONE" or row[e.c.digest]!=row[o.c.digest] or row[e.c.symbol]!=symbol
+            or row[e.c.lane_key]!=IsolatedDurableDecisionInbox.key(Scope("KR",scope.account,day,scope.epoch),Lane.PB1_PROTECTION)):
+        raise _StageReadDenied("KR_NATIVE_STAGE_ORIGINAL_PROPOSAL_UNPROVEN")
+    return native
+
+
+def _exact_terminal_stage_economics(row,*,g,scope,symbol,cycle,stage,outcomes,events,requested,day,account):
+    """Original exact settled native receipt and cumulative economic proof."""
+    a,r,t,k,o,e,app,ev,rec=g.actions,g.reservations,g.attempts,g.ack_bindings,outcomes,events,applications,evidence,g.receipts
+    body=row[rec.c.body]
+    if (not isinstance(body,dict) or row[rec.c.market]!="KR" or row[rec.c.account]!=account
+            or row[rec.c.attempt_id]!=row[r.c.attempt_id] or row[rec.c.symbol]!=symbol
+            or row[rec.c.state]!="APPLIED" or _digest(body)!=row[rec.c.digest]
+            or body.get("symbol")!=symbol or body.get("attempt_id")!=row[r.c.attempt_id]
+            or not verify_native_kr_book_proof(row[rec.c.native_kr_book_proof],body=body)):
+        raise _StageReadDenied("KR_NATIVE_STAGE_ORIGINAL_RECEIPT_UNPROVEN")
+    raw_id=dict(body["identity"]);raw_id["trade_date"]=date.fromisoformat(raw_id["trade_date"])
+    same_id=SemanticActionIdentity(**raw_id)
+    q=dict(body["observation"]);q["broker_trade_date"]=date.fromisoformat(q["broker_trade_date"])
+    q["execution_price"]=Decimal(q["execution_price"]);q["cumulative_notional"]=Decimal(q["cumulative_notional"])
+    obs=ExactKRCumulativeSellObservation(**q)
+    if (same_id.action_key!=row[a.c.action_key] or same_id.trade_date!=day
+            or obs.account_scope!=account or obs.trading_epoch_id!=scope.epoch or obs.strategy_owner!="PB1"
+            or obs.position_cycle_id!=cycle or obs.side!="SELL" or obs.currency!="KRW"
+            or obs.broker_trade_date!=day or obs.exchange!="KRX" or obs.broker_order_no!=row[k.c.broker_order_no]
+            or obs.client_order_key!=row[r.c.client_key] or obs.requested_qty!=requested or obs.cumulative_qty!=requested
+            or row[app.c.settlement_key]!=canonical_settlement_key(obs)
+            or row[app.c.requested_qty]!=requested or row[app.c.applied_qty]!=requested
+            or row[app.c.priced_qty]!=requested or row[app.c.applied_notional]!=obs.cumulative_notional
+            or row[app.c.currency]!="KRW" or row[app.c.price_status]!="CONFIRMED" or row[app.c.settlement_status]!="SETTLED"
+            or row[ev.c.evidence_id]!=_evidence_id(obs) or row[ev.c.evidence_digest]!=obs.evidence_digest
+            or row[ev.c.confirmed_cumulative_qty]!=requested or row[ev.c.broker_order_no]!=obs.broker_order_no
+            or row[ev.c.settlement_key]!=row[app.c.settlement_key]
+            or row[ev.c.env]!="practice" or row[ev.c.market]!="KR" or row[ev.c.account_scope]!=account
+            or row[ev.c.trading_epoch_id]!=scope.epoch or row[ev.c.strategy_owner]!="PB1"
+            or row[ev.c.position_cycle_id]!=cycle or row[ev.c.client_order_key]!=obs.client_order_key
+            or row[ev.c.broker_trade_date]!=day or row[ev.c.exchange]!="KRX"
+            or row[ev.c.side]!="SELL" or row[ev.c.currency]!="KRW"
+            or row[ev.c.evidence_type]!="KIS_ORDER_CUMULATIVE_ACTUAL"):
+        raise _StageReadDenied("KR_NATIVE_STAGE_ECONOMICS_UNPROVEN")
+    return obs
+
+
+def read_stage_ledger(conn,g,*,scope,symbol,cycle,native_lifecycle,portfolio_epoch,contract_sha,outcomes,events,include_runner=False):
+    """Return only a contiguous prefix of completely settled, priced stages.
+
+    Called once for decision and again under the existing account writer and
+    physical inventory lock before reservation. A newly changed stage or
+    contradictory evidence fails the compare, rather than using stale state.
+    """
+    blocked=lambda reason:KRStageLedger(reason,{})
+    if (not isinstance(scope,Scope) or scope.market!="KR" or
+            not isinstance(symbol,str) or len(symbol)!=6 or not symbol.isascii() or not symbol.isdecimal()
+            or symbol=="122630" or any(not isinstance(v,str) or not v for v in (cycle,native_lifecycle,portfolio_epoch))
+            or not _sha(contract_sha)):
+        return blocked("KR_NATIVE_STAGE_SCOPE_UNPROVEN")
+    stages=STAGES+RUNNER_STAGES if include_runner else STAGES
+    keys={stage_identity(scope,cycle,stage).action_key:stage for stage in stages}
+    a,r,t,k,o,e,app,ev,rec=g.actions,g.reservations,g.attempts,g.ack_bindings,outcomes,events,applications,evidence,g.receipts
+    collected=_collect_stage_rows(conn,g,scope=scope,symbol=symbol,cycle=cycle,native_lifecycle=native_lifecycle,
+        portfolio_epoch=portfolio_epoch,contract_sha=contract_sha,outcomes=outcomes,events=events,stages=stages)
+    if isinstance(collected,KRStageLedger):return collected
+    rows,retired,keys=collected
     states={};proofs={};prior_digests={}
     for row in rows:
         try:
             stage=keys[row[a.c.action_key]]
             if stage in states:return blocked("KR_NATIVE_STAGE_ATTEMPT_AMBIGUOUS")
-            requested=row[r.c.requested];day=row[a.c.trade_date];account=sha256(scope.account.encode()).hexdigest()
-            if (row[a.c.env]!="practice" or row[a.c.market]!="KR" or row[a.c.account_id]!=account
-                    or row[a.c.trading_epoch_id]!=scope.epoch or row[a.c.strategy_owner]!="PB1"
-                    or row[a.c.lifecycle_id]!=cycle or row[a.c.action]!=stage_identity(scope,cycle,stage).action
-                    or row[a.c.action_instance] is not None or type(day) is not date or day>scope.trading_date
-                    or type(requested) is not int or requested<=0
-                    or row[a.c.target_qty]!=requested or row[a.c.cumulative_filled_qty]!=requested
-                    or row[a.c.action_state]!="SATISFIED" or row[a.c.active_attempt_id] is not None
-                    or row[r.c.market]!="KR" or row[r.c.account]!=account or row[r.c.symbol]!=symbol
-                    or row[r.c.terminal] is not True or row[r.c.filled]!=requested
-                    or row[r.c.native_economics_mode]!="KR_EXACT_CUMULATIVE_V1"
-                    or row[t.c.action_key]!=row[a.c.action_key] or row[t.c.requested_qty]!=requested
-                    or row[t.c.attempt_state]!="FILLED" or row[t.c.authoritative] is not True
-                    or row[t.c.cumulative_filled_qty]!=requested or row[t.c.client_order_key]!=row[r.c.client_key]
-                    or row[k.c.account]!=account or row[k.c.market]!="KR" or row[k.c.symbol]!=symbol
-                    or row[k.c.side]!="SELL" or row[k.c.trade_date]!=day or row[k.c.exchange]!="KRX"
-                    or row[k.c.client_key]!=row[r.c.client_key] or not _sha(row[k.c.native_receipt_digest])):
-                return blocked("KR_NATIVE_STAGE_TERMINAL_UNPROVEN")
-            native=row[o.c.native_kr_proof]
-            if (not isinstance(native,dict) or native.get("kind")!="KR_PB1_NATIVE_PROTECTION_V2"
-                    or native.get("action_key")!=row[a.c.action_key] or native.get("cycle")!=cycle
-                    or native.get("native_lifecycle")!=native_lifecycle or native.get("portfolio_epoch")!=portfolio_epoch
-                    or native.get("symbol")!=symbol or native.get("stage")!="KR_US_"+stage
-                    or native.get("contract_sha")!=contract_sha or native.get("qty")!=requested
-                    or not _sha(native.get("stage_ledger_digest"))
-                    or native.get("event_id")!=row[o.c.identity] or native.get("event_digest")!=row[o.c.digest]
-                    or kr_proof_digest(native)!=row[o.c.native_kr_proof_digest]
-                    or row[o.c.action_key]!=row[a.c.action_key] or row[o.c.client_key]!=row[r.c.client_key] or row[o.c.qty]!=requested
-                    or row[e.c.state]!="DONE" or row[e.c.digest]!=row[o.c.digest] or row[e.c.symbol]!=symbol
-                    or row[e.c.lane_key]!=IsolatedDurableDecisionInbox.key(Scope("KR",scope.account,day,scope.epoch),Lane.PB1_PROTECTION)):
-                return blocked("KR_NATIVE_STAGE_ORIGINAL_PROPOSAL_UNPROVEN")
-            body=row[rec.c.body]
-            if (not isinstance(body,dict) or row[rec.c.market]!="KR" or row[rec.c.account]!=account
-                    or row[rec.c.attempt_id]!=row[r.c.attempt_id] or row[rec.c.symbol]!=symbol
-                    or row[rec.c.state]!="APPLIED" or _digest(body)!=row[rec.c.digest]
-                    or body.get("symbol")!=symbol or body.get("attempt_id")!=row[r.c.attempt_id]
-                    or not verify_native_kr_book_proof(row[rec.c.native_kr_book_proof],body=body)):
-                return blocked("KR_NATIVE_STAGE_ORIGINAL_RECEIPT_UNPROVEN")
-            raw_id=dict(body["identity"]);raw_id["trade_date"]=date.fromisoformat(raw_id["trade_date"])
-            same_id=SemanticActionIdentity(**raw_id)
-            q=dict(body["observation"]);q["broker_trade_date"]=date.fromisoformat(q["broker_trade_date"])
-            q["execution_price"]=Decimal(q["execution_price"]);q["cumulative_notional"]=Decimal(q["cumulative_notional"])
-            obs=ExactKRCumulativeSellObservation(**q)
-            if (same_id.action_key!=row[a.c.action_key] or same_id.trade_date!=day
-                    or obs.account_scope!=account or obs.trading_epoch_id!=scope.epoch or obs.strategy_owner!="PB1"
-                    or obs.position_cycle_id!=cycle or obs.side!="SELL" or obs.currency!="KRW"
-                    or obs.broker_trade_date!=day or obs.exchange!="KRX" or obs.broker_order_no!=row[k.c.broker_order_no]
-                    or obs.client_order_key!=row[r.c.client_key] or obs.requested_qty!=requested or obs.cumulative_qty!=requested
-                    or row[app.c.settlement_key]!=canonical_settlement_key(obs)
-                    or row[app.c.requested_qty]!=requested or row[app.c.applied_qty]!=requested
-                    or row[app.c.priced_qty]!=requested or row[app.c.applied_notional]!=obs.cumulative_notional
-                    or row[app.c.currency]!="KRW" or row[app.c.price_status]!="CONFIRMED" or row[app.c.settlement_status]!="SETTLED"
-                    or row[ev.c.evidence_id]!=_evidence_id(obs) or row[ev.c.evidence_digest]!=obs.evidence_digest
-                    or row[ev.c.confirmed_cumulative_qty]!=requested or row[ev.c.broker_order_no]!=obs.broker_order_no
-                    or row[ev.c.settlement_key]!=row[app.c.settlement_key]
-                    or row[ev.c.env]!="practice" or row[ev.c.market]!="KR" or row[ev.c.account_scope]!=account
-                    or row[ev.c.trading_epoch_id]!=scope.epoch or row[ev.c.strategy_owner]!="PB1"
-                    or row[ev.c.position_cycle_id]!=cycle or row[ev.c.client_order_key]!=obs.client_order_key
-                    or row[ev.c.broker_trade_date]!=day or row[ev.c.exchange]!="KRX"
-                    or row[ev.c.side]!="SELL" or row[ev.c.currency]!="KRW"
-                    or row[ev.c.evidence_type]!="KIS_ORDER_CUMULATIVE_ACTUAL"):
-                return blocked("KR_NATIVE_STAGE_ECONOMICS_UNPROVEN")
+            requested,day,account=_exact_terminal_stage_identity(row,g=g,scope=scope,symbol=symbol,cycle=cycle,stage=stage,outcomes=o,events=e)
+            native=_exact_terminal_stage_legacy_proof(row,g=g,scope=scope,symbol=symbol,cycle=cycle,native_lifecycle=native_lifecycle,
+                portfolio_epoch=portfolio_epoch,contract_sha=contract_sha,stage=stage,outcomes=o,events=e,requested=requested,day=day)
+            obs=_exact_terminal_stage_economics(row,g=g,scope=scope,symbol=symbol,cycle=cycle,stage=stage,
+                outcomes=o,events=e,requested=requested,day=day,account=account)
             states[stage]=dict(status="FILLED",broker_fill_proven=True,target_qty=requested,filled_qty=requested)
             if stage in RUNNER_STAGES:
                 states[stage].update(cumulative_filled_qty=requested,broker_odno=obs.broker_order_no)
             prior_digests[stage]=native["stage_ledger_digest"]
             proofs[stage]=[row[a.c.action_key],row[r.c.attempt_id],row[k.c.native_receipt_digest],
                 row[o.c.native_kr_proof_digest],row[rec.c.digest],row[ev.c.evidence_id],requested,str(int(obs.cumulative_notional))]
+        except _StageReadDenied as exc:
+            return blocked(exc.status)
         except (ValueError,TypeError,ArithmeticError,KeyError,AttributeError):
             return blocked("KR_NATIVE_STAGE_EVIDENCE_UNPROVEN")
     prefix=tuple(stage for stage in STAGES if stage in states)
