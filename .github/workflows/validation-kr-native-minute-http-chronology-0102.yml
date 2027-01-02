@@ -1,0 +1,172 @@
+name: Validation-only KR actual minute HTTP chronology, approved V4 and held owned source
+on:
+  push:
+    branches: ["validation-cc-v4-kr-native-minute-http-chronology-0102"]
+permissions:
+  contents: read
+jobs:
+  original-http-producer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original DA source and existing tests
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = d232515e7375610fc4e94e9bcbdd788dbb818827
+          git diff --exit-code HEAD^ HEAD -- trader tests migrations scripts
+          git worktree add --detach "$RUNNER_TEMP/da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/kis_wrapper.py")" = fbfe63b2456f7a2f247a36d0921ed003fd65f42a
+          test "$(git hash-object "$RUNNER_TEMP/da/trader/kr/opening_bar_contract.py")" = 2552bb70dec99c203e52a7469bc4f2287254c447
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/kr/test_kr_pb1_minute_egw_final_retry.py")" = 1a3d14a7561b74027a8203a99aebeec088d1e84a
+          test "$(git hash-object "$RUNNER_TEMP/da/tests/kr/test_kr_pb1_minute_native_conflicts.py")" = 01cb272ceb07aadd75f425c03b9be8dcddfa9fa7
+          test "$(git hash-object validation/kr_native_http_minute_chronology.py)" = 82288d2d1937a55c4b356bb938b2b9ec2efdc776
+          cd "$RUNNER_TEMP/da"
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1 pytest
+          mkdir -p "$RUNNER_TEMP/font" "$RUNNER_TEMP/capture"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: Actual original fake session GET and durable quarantine, two genuine 61s wall spacings
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/da"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" MPLCONFIGDIR="$RUNNER_TEMP/font" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice STRATEGY_ENV=practice KIS_HTTP_BLOCK=1 PYTHON_DOTENV_DISABLED=1 KR_MINUTE_CAPTURE="$RUNNER_TEMP/capture/chronology.json" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" python - <<'PY'
+          import os,sys,runpy,requests
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          requests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError("no real HTTP"))
+          runpy.run_path(os.environ["GITHUB_WORKSPACE"]+"/validation/kr_native_http_minute_chronology.py",run_name="__main__")
+          PY
+      - name: Exact original same-ID and native source stock
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/da"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" MPLCONFIGDIR="$RUNNER_TEMP/font" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice STRATEGY_ENV=practice KIS_HTTP_BLOCK=1 PYTHON_DOTENV_DISABLED=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python - <<'PY'
+          import sys,requests
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          requests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError("no real HTTP"))
+          import pytest
+          raise SystemExit(pytest.main(["-q","tests/kr/test_kr_pb1_minute_egw_final_retry.py","tests/kr/test_kr_pb1_minute_native_conflicts.py"]))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exact-synthetic-native-minute-http-chronology
+          path: ${{ runner.temp }}/capture/chronology.json
+          if-no-files-found: error
+  approved-v4:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: original-http-producer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: exact-synthetic-native-minute-http-chronology
+          path: ${{ runner.temp }}/capture
+      - name: Exact approved source and actual original native HTTP shapes, no order
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/v4" d232515e7375610fc4e94e9bcbdd788dbb818827
+          test "$(git hash-object "$RUNNER_TEMP/v4/trader/compact_core_v4/native_bar_adapter.py")" = 93701878f353221d1e130efe897bbe4a8c0a916d
+          test "$(git hash-object "$RUNNER_TEMP/v4/trader/compact_core_v4/completed_bars.py")" = 24151aeab4d9db7a9727de079fca877c6113d127
+          test "$(git hash-object "$RUNNER_TEMP/v4/trader/kr/opening_bar_contract.py")" = c5f5b3447cdca1372a9100c14aec4c1efe0e1df9
+          test "$(git hash-object validation/kr_v4_minute_chronology.py)" = 147519af906f1830922ce825fd09bd245ac0309f
+          cd "$RUNNER_TEMP/v4"
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 pytest
+          mkdir -p "$RUNNER_TEMP/font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" PYTHONPATH="$PWD" GITHUB_ACTIONS=true KIS_HTTP_BLOCK=1 ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice STRATEGY_ENV=practice PYTHON_DOTENV_DISABLED=1 KR_MINUTE_CAPTURE="$RUNNER_TEMP/capture/chronology.json" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" python - <<'PY'
+          import os,sys,runpy
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          runpy.run_path(os.environ["GITHUB_WORKSPACE"]+"/validation/kr_v4_minute_chronology.py",run_name="__main__")
+          PY
+  detached-held-851:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    needs: original-http-producer
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: exact-synthetic-native-minute-http-chronology
+          path: ${{ runner.temp }}/capture
+      - name: Exact held 851, no product source changes
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/held" 23f069b9394dca2d09f2a7a877154c0269263fd4
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/owned_native_minute_entry.py")" = 446c54e9e907a6e7219865e9eb1a795901a5a8cc
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/native_bar_adapter.py")" = 93701878f353221d1e130efe897bbe4a8c0a916d
+          test "$(git hash-object "$RUNNER_TEMP/held/trader/compact_core_v4/completed_bars.py")" = 24151aeab4d9db7a9727de079fca877c6113d127
+          test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_owned_native_minute_entry.py")" = 90a5df47729792a99c09933d748bb9db1a5c8edc
+          test "$(git hash-object "$RUNNER_TEMP/held/tests/compact_core_v4_db/test_owned_kr_session_driver.py")" = 57f5151047289609896d56424926cfbb6c2d447a
+          test "$(git hash-object validation/test_kr_851_actual_http_overlap.py)" = 8f202d695079b7d3b83494eb8ddc0d173209f6c5
+          cd "$RUNNER_TEMP/held"
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 "psycopg[binary]" websockets==15.0.1
+          mkdir -p "$RUNNER_TEMP/font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" python -c 'import matplotlib.font_manager'
+      - name: Actual held native source worker, unchanged prior record versus new HTTP observation/correction
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/held"
+          status=0
+          for mode in coherent correction; do
+            set +e
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/font" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$GITHUB_WORKSPACE/validation" GITHUB_ACTIONS=true ALLOW_REAL_ORDER=0 DRY_RUN=1 DISABLE_REAL_TRADING=1 KIS_ENV=practice STRATEGY_ENV=practice KIS_HTTP_BLOCK=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_MINUTE_LOAD="${{ matrix.load }}" KR_OWNED_MINUTE_MODE="$mode" KR_MINUTE_CAPTURE="$RUNNER_TEMP/capture/chronology.json" python - <<'PY' | tee -a "$RUNNER_TEMP/owned.log"
+          import sys,unittest,requests
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("no external network/process")
+          sys.addaudithook(guard)
+          requests.sessions.Session.request=lambda *a,**k: (_ for _ in ()).throw(AssertionError("no real HTTP"))
+          from test_kr_851_actual_http_overlap import ActualProducerOwnedMinute
+          r=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([ActualProducerOwnedMinute("test_actual_http_overlap")]))
+          assert r.testsRun==1 and r.wasSuccessful() and not r.skipped
+          PY
+            rc=$?
+            set -e
+            if [ "$rc" -ne 0 ]; then status=1; fi
+          done
+          test "$(grep -c '^KR_851_ACTUAL_HTTP_OVERLAP ' "$RUNNER_TEMP/owned.log")" = 2
+          exit "$status"
