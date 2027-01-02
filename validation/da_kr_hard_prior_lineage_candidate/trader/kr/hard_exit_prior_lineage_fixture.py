@@ -57,7 +57,7 @@ def inspect_prior(mode,runtime,proof,identity,conn):
         logical,physical=root["target"],root["physical"]
         require(logical>physical>0 and proof.holding==logical-physical,"RESIDUAL")
         historic=body["source"]
-        require(historic["account_sha"]==proof.account_sha and historic["symbol"]==proof.symbol
+        require(historic["account_sha"]==proof.account_sha and historic["scope_digest"]==proof.scope_digest and historic["symbol"]==proof.symbol
             and historic["holding"]==logical and historic["orderable"]==physical
             and historic["generation"]!=list(proof.generation) and not set(historic["page_ids"])&set(proof.page_ids)
             and _stamp(proof.earliest_at)>_stamp(historic["latest_at"]),"NEW_SOURCE")
@@ -74,6 +74,7 @@ def inspect_prior(mode,runtime,proof,identity,conn):
         require(type(req) is dict and type(ack) is dict and _digest(req)==body["request_sha"]
             and order["client_order_key"]==root["client_key"] and order["env"]=="practice" and order["code"]==mode.code
             and order["strategy"]=="pb1_pullback_close" and order["sid"]==1 and order["mode"]==1 and order["side"]=="SELL"
+            and order["market"]=="J" and order["ord_type"]=="RECONCILED" and str(order["run_id"])==body["run_id"]
             and str(order["position_cycle_id"])==mode.cycle and str(order["portfolio_epoch_id"])==mode.portfolio
             and str(order["trading_epoch_id"])==mode.epoch and order["stage"]=="FULL_EXIT" and order["status"]=="FILLED"
             and order["qty"]==physical and req.get("semantic_action")==identity.action and req.get("strategy_owner")=="PB1"
@@ -86,10 +87,10 @@ def inspect_prior(mode,runtime,proof,identity,conn):
         # root in this single-original-SELL selected diagnostic denies.
         other_orders=conn.execute(sa.select(o.c.order_id).where(o.c.env=="practice",o.c.side=="SELL",sa.or_(
             o.c.client_order_key==root["client_key"],sa.and_(_idcol(o.c.position_cycle_id,mode.cycle),_idcol(o.c.trading_epoch_id,mode.epoch)),
-            sa.and_(o.c.kis_odno==odno,_idcol(o.c.trading_epoch_id,mode.epoch),o.c.code==mode.code)))).scalars().all()
+            sa.and_(sa.or_(o.c.kis_odno==odno,o.c.broker_order_id==odno),_idcol(o.c.trading_epoch_id,mode.epoch))))).scalars().all()
         require(len(other_orders)==1 and str(other_orders[0])==str(order["order_id"]),"ORDER_INVENTORY")
         position=conn.execute(sa.select(p).where(_idcol(p.c.position_id,body["position_id"]),p.c.env=="practice",
-            p.c.strategy=="pb1_pullback_close",p.c.code==mode.code,_idcol(p.c.position_cycle_id,mode.cycle),
+            p.c.strategy=="pb1_pullback_close",p.c.sid==1,p.c.mode==1,p.c.market=="J",p.c.code==mode.code,_idcol(p.c.position_cycle_id,mode.cycle),
             _idcol(p.c.portfolio_epoch_id,mode.portfolio),_idcol(p.c.trading_epoch_id,mode.epoch),p.c.status=="OPEN")).mappings().one_or_none()
         require(position is not None and position["qty"]==proof.holding,"POSITION_RESIDUAL")
         when=_stamp(order["submitted_at"]);intent=_stamp(req["order_intent_ts"]);ack_at=_stamp(order["acked_at"])
