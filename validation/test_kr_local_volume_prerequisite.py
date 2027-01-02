@@ -151,12 +151,12 @@ class LocalContinuity(KRVolumeContinuity):
         self.read_trade(self.target,12000);self.advance()
         oldq=self.read_trade(self.target,13000)
         self.assertEqual("NOT_LOWER_THAN_RETAINED_HIGH",self.current().state)
-        current_read=threading.Event();captured=[]
+        current_read=threading.Event();captured=[];worker_threads=[]
         original_proof=handoff.native_volume_proof
         def observe(*a,**k):
             result=original_proof(*a,**k)
             self.assertIs(oldq,result[0]);self.assertEqual("VERIFIED",result[1]["confirmation_state"])
-            captured.append(result[0]);current_read.set()
+            captured.append(result[0]);worker_threads.append(threading.get_ident());current_read.set()
             return result
         old_seq=oldq.event.sequence
         def regression():
@@ -168,22 +168,33 @@ class LocalContinuity(KRVolumeContinuity):
         blocker_edge=False
         with patch.object(handoff,"native_volume_proof",observe):
             if mode=="writer-wait":
-                with ThreadPoolExecutor(max_workers=1) as pool:
-                    with self.engine.begin() as lock:
-                        blocker=lock.execute(sa.text("SELECT pg_backend_pid()")).scalar_one()
-                        self.assertIsNotNone(self.g._locked(lock,self.g.writer,dict(market="KR",account=self.account),"term"))
-                        future=pool.submit(self.rt.reserve_verified_entry,claim,**self.args())
-                        self.assertTrue(current_read.wait(3))
-                        deadline=time.monotonic()+3
-                        with self.engine.connect() as monitor:
-                            while time.monotonic()<deadline:
-                                blocker_edge=monitor.execute(sa.text("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE :b=ANY(pg_blocking_pids(pid)) AND query LIKE :q)"),
-                                    dict(b=blocker,q="%"+self.g.writer.name+"%")).scalar_one()
-                                if blocker_edge:break
-                                time.sleep(.01)
-                        self.assertTrue(blocker_edge)
-                        regression()
-                    out=future.result(timeout=10)
+                writer_entered=threading.Event();worker_pids=[]
+                def actual_writer(conn,cursor,statement,params,context,many):
+                    if (worker_threads and threading.get_ident()==worker_threads[0]
+                            and self.g.writer.name in statement and "FOR UPDATE" in statement.upper()
+                            and not worker_pids):
+                        worker_pids.append(cursor.connection.get_backend_pid());writer_entered.set()
+                sa.event.listen(self.engine,"before_cursor_execute",actual_writer)
+                try:
+                    with ThreadPoolExecutor(max_workers=1) as pool:
+                        with self.engine.begin() as lock:
+                            blocker=lock.execute(sa.text("SELECT pg_backend_pid()")).scalar_one()
+                            self.assertIsNotNone(self.g._locked(lock,self.g.writer,dict(market="KR",account=self.account),"term"))
+                            future=pool.submit(self.rt.reserve_verified_entry,claim,**self.args())
+                            self.assertTrue(current_read.wait(3));self.assertTrue(writer_entered.wait(3))
+                            self.assertNotEqual(blocker,worker_pids[0])
+                            deadline=time.monotonic()+3
+                            with self.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as monitor:
+                                while time.monotonic()<deadline:
+                                    blocker_edge=monitor.execute(sa.text("SELECT :b=ANY(pg_blocking_pids(:w))"),
+                                        dict(b=blocker,w=worker_pids[0])).scalar_one()
+                                    if blocker_edge:break
+                                    time.sleep(.01)
+                            self.assertTrue(blocker_edge)
+                            regression()
+                        out=future.result(timeout=10)
+                finally:
+                    sa.event.remove(self.engine,"before_cursor_execute",actual_writer)
             else:
                 original_reserve=self.buy.reserve_initial_buy
                 events=[]
