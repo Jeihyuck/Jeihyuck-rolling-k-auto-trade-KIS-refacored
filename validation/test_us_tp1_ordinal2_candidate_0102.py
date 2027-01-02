@@ -807,6 +807,7 @@ class NativeUSOrdinal2Candidate(PreparedLifecycle):
             self.assertTrue(route.final_source_current((p2,ctx2)),"pure final native source")
             self.assertTrue(account_balance_current(inv,self.us,sell,1,lambda:self.now),"pure final account source")
             self.assertTrue(rt._protection_gate.allows(self.us,entry=False),"original session")
+        healthy_preio=full_snapshot()
         # Corrupted old BUY partial evidence retains its economic quantity
         # but disagrees with original native cumulative evidence semantics.
         with self.engine.begin() as db:
@@ -818,9 +819,11 @@ class NativeUSOrdinal2Candidate(PreparedLifecycle):
                 settlement_evidence.c.confirmed_cumulative_qty==1).values(execution_qty=None))
         # Exact retained root/cash fingerprint after the market leg callback,
         # not just the digest values returned by that callback before mutation.
+        mutation_calls=[]
         def source_mutation(kind):
             def after_leg(db,rr,linked,prefix):
                 got=common_leg(db,rr,linked,prefix)
+                mutation_calls.append(kind)
                 if kind in ("TARGET","ENROLLMENT"):
                     table=reg.targets if kind=="TARGET" else reg.native_enrollment
                     row=dict(db.execute(sa.select(table)).mappings().one())
@@ -835,13 +838,15 @@ class NativeUSOrdinal2Candidate(PreparedLifecycle):
                                proof={"fixture_only":True},original_digest="e"*64))
                 return got
             return replace(src,read_leg=after_leg)
-        for kind in ("TARGET","ENROLLMENT","CASH_REFRESH","ORPHAN_RUNNER_REFRESH"):
+        for mutation_case in ("TARGET","ENROLLMENT","CASH_REFRESH","ORPHAN_RUNNER_REFRESH"):
             with self.engine.begin() as db:
                 self.assertIsNotNone(g._locked(db,g.writer,dict(market="US",account=sell.account_id),"term"))
                 inv=g._locked(db,g.custody,physical,"holding")
                 with db.begin_nested() as sp:
-                    with patch.object(second_route,"source",source_mutation(kind)):
+                    calls0=len(mutation_calls)
+                    with patch.object(second_route,"source",source_mutation(mutation_case)):
                         self.assertIsNone(second_route.verify_preio(db,sell,stage2,inv))
+                    self.assertEqual([mutation_case],mutation_calls[calls0:])
                     sp.rollback()
         self.assertEqual(2,self.count(g.dispatch_journal))
         # Apparent cumulative zero before ACK (even a coherent claimed
@@ -853,6 +858,12 @@ class NativeUSOrdinal2Candidate(PreparedLifecycle):
         with self.engine.begin() as db:
             db.execute(g.attempts.update().where(g.attempts.c.attempt_id==stage2).values(cumulative_filled_qty=None))
             db.execute(g.actions.update().where(g.actions.c.action_key==sell.action_key).values(cumulative_filled_qty=None,remaining_target_qty=None))
+        self.assertEqual("US_STANDARD_TP1_NATIVE_VALIDATION_V1",kind,"immutable first proof kind")
+        self.assertEqual(healthy_preio,full_snapshot(),"all adverse preIO controls restored exact source/state")
+        with self.engine.begin() as db:
+            self.assertIsNotNone(g._locked(db,g.writer,dict(market="US",account=sell.account_id),"term"))
+            inv=g._locked(db,g.custody,physical,"holding")
+            self.assertEqual((p2,ctx2),second_route.verify_preio(db,sell,stage2,inv),"healthy actual preIO restored")
         t_start=perf_counter();pmt=rt.arm_sell(**arm2);arm2_ms=(perf_counter()-t_start)*1000
         self.assertIsNotNone(pmt);fake2=FakeTransport("lost_ack");second_at=self.now.replace(microsecond=0)
         t_start=perf_counter()
@@ -929,10 +940,12 @@ class NativeUSOrdinal2Candidate(PreparedLifecycle):
         # Same callback mutation controls in actual original receipt drain;
         # application/evidence were staged in the same transaction. Each
         # prefix rejection must roll the malicious fixture mutation back too.
-        for kind in ("TARGET","ENROLLMENT","CASH_REFRESH","ORPHAN_RUNNER_REFRESH"):
-            with patch.object(second_route,"source",source_mutation(kind)):
+        for mutation_case in ("TARGET","ENROLLMENT","CASH_REFRESH","ORPHAN_RUNNER_REFRESH"):
+            calls0=len(mutation_calls)
+            with patch.object(second_route,"source",source_mutation(mutation_case)):
                 with self.assertRaisesRegex(SettlementConflict,"US_STANDARD_TP1_SECOND_RECEIPT_PREFIX_UNPROVEN"):
                     rt.receipts.drain(rec2)
+            self.assertEqual([mutation_case],mutation_calls[calls0:])
             self.assertEqual(before2,full_snapshot())
         original_record=g.claims.record_observation
         trace=[]
