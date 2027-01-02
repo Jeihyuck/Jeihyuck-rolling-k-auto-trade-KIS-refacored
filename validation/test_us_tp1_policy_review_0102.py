@@ -85,8 +85,11 @@ class PolicyReview(unittest.TestCase):
         for mode in ("BASELINE","FULL","SELECTIVE"):
             m=base("entry_momentum");rr=review(m,mode)
             self.assertEqual(2 if mode=="BASELINE" else 10,calc(m,rr,daily=None).target_qty)
-        unknown=base(None);rr=review(unknown)
-        self.assertEqual(2,calc(unknown,rr).target_qty)
+        for style in (None,"entry_breakout","entry_vcp"):
+            unknown=base(style)
+            for mode in ("FULL","SELECTIVE"):
+                rr=review(unknown,mode)
+                self.assertEqual(2,calc(unknown,rr).target_qty)
 
     def test_scope_frozen_hash_new_cycle_only(self):
         b=base();r=review(b)
