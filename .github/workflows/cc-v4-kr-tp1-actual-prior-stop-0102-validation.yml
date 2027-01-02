@@ -27,15 +27,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 5
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11
       - name: Original BUY and legacy native soft-stop settlement to selective TP1 review
         run: |
-          test "$(git rev-parse HEAD^)" = "4bf4bceadb2fa7dbdb17524c6f806af1cd24b774"
-          test "$(git rev-parse HEAD^^)" = "d232515e7375610fc4e94e9bcbdd788dbb818827"
+          test "$(git rev-parse HEAD^)" = "86c0b486cdf78cae18372549780daa66fe35ebf2"
+          test "$(git rev-parse HEAD^^^^)" = "d232515e7375610fc4e94e9bcbdd788dbb818827"
           test "$(git hash-object trader/compact_core_v4/kr_selective_tp1_review.py)" = "f4be9d1804a5c2f0ffde9817fd32466c2b20b4b9"
           test "$(git hash-object tests/compact_core_v4_validation/tp1_native_buy_enrollment_probe.py)" = "f7af3a5ac8f4fab6d2833edceec230f0406f9d5f"
           test "$(git hash-object tests/compact_core_v4_validation/tp1_common_target_fixture_registry.py)" = "3cc7202538baa33d050948849c6d4f9f43cde33e"
@@ -44,7 +44,7 @@ jobs:
           test "$(git hash-object tests/compact_core_v4_validation/kr_tp1_candidate_bridge.py)" = "d5206dae158409a083040348193e0b6be41ad85d"
           test "$(git hash-object tests/compact_core_v4_validation/test_kr_tp1_actual_typed_union_fixture.py)" = "3d8374c82f38ced63c748d7c2a6340a6f5091661"
           test "$(git hash-object tests/compact_core_v4_validation/kr_tp1_prior_stop_fixture_proof.py)" = "4dc461e8225042403f8844431a62133b4e5349fd"
-          test "$(git hash-object tests/compact_core_v4_validation/test_kr_tp1_actual_prior_stop_fixture.py)" = "3f76df3a55a7022ba7aeea1fde7a1407a7ce0d79"
+          test "$(git hash-object tests/compact_core_v4_validation/test_kr_tp1_actual_prior_stop_fixture.py)" = "7e23ada36a197fbe1ac04ae6148e6e9b9c3a1de8"
           test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations scripts)" = "trader/compact_core_v4/kr_selective_tp1_review.py"
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/tests/compact_core_v4_validation" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=${{ matrix.pg }} python - <<'PY'
           import os,sys,unittest
