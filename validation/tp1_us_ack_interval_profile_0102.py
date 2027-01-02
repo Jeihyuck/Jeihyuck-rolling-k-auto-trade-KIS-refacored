@@ -19,12 +19,12 @@ import psycopg2
 
 def profile_ack_interval(engine,call):
     if engine.dialect.name!="postgresql":raise AssertionError("local isolated PG only")
-    state={"start":None,"backend":(0,None),"txn":0};events=[];queries=[];pending={};witness=[];errors=[]
+    state={"start":None,"stop":None,"backend":(0,None),"txn":0};events=[];queries=[];pending={};witness=[];errors=[]
     main_ident=get_ident();gc_starts={};gc_events=[];alias_events=[]
     original_gc_enabled=gc.isenabled();original_gc_threshold=gc.get_threshold();original_gc_callbacks=tuple(gc.callbacks)
     native_alias=ack_identity.original_ack_filter
     def gc_observed(phase,info):
-        if state["start"] is None:return
+        if state["start"] is None or state["stop"] is not None:return
         thread=get_ident();generation=info["generation"];key=(thread,generation)
         now=perf_counter_ns();cpu=thread_time_ns()
         if phase=="start":
@@ -104,7 +104,7 @@ def profile_ack_interval(engine,call):
     state["start"]=perf_counter_ns();cpu=thread_time_ns();begun.set()
     try:
         result=call()
-        end=perf_counter_ns();thread_cpu=thread_time_ns()-cpu
+        end=perf_counter_ns();thread_cpu=thread_time_ns()-cpu;state["stop"]=end
     finally:
         alias_patch.stop()
         gc.callbacks.remove(gc_observed)
